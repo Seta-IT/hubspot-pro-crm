@@ -15,6 +15,7 @@ import { RecordIdConflictError, assertNewRecordId, formatProposalCode, nextFreeC
 import { stripLeanMarker } from '../modules/bootstrap/lean-payload';
 import { parseBillingRecipientEmails } from '../modules/erp/billing-recipient-emails';
 import { DEFAULT_COMPANY_EMITTER_SETTINGS, LEGACY_INVALID_COMPANY_CNPJ_DIGITS } from '../modules/erp/daily-sync-service';
+import { appendServiceOrderDocumentEntry } from '../modules/erp/service-order-document';
 import { isLegacyProposalCode, migrateLegacyProposalCodes, nextGcProposalNumber } from '../app/lib/proposal-number';
 import { DEFAULT_PROPOSAL_INTRODUCTION, displayProposalTitle } from '../app/lib/proposal-title';
 import { applyProposalCommercialNotesDefault, proposalNoteDefaultTypeKey } from '../app/lib/proposal-note-defaults';
@@ -77,6 +78,7 @@ import {
   ErpInvoiceEmailHistoryEntry,
   GestaoClickConfig,
   ErpServiceOrder,
+  ErpServiceOrderDocumentEntry,
   ErpSaleOrder,
   ErpSupplierRecord,
   ErpEmployeeRecord,
@@ -6493,6 +6495,23 @@ export class CrmRepository {
       return true;
     }
     return false;
+  }
+
+  /** OS pelo id ou pelo numero (somente leitura). */
+  findServiceOrderByRef(ref: string): ErpServiceOrder | undefined {
+    const key = String(ref || '').trim();
+    if (!key) return undefined;
+    const erp = this.ensureErp();
+    return (erp.serviceOrders || []).find((os) => os && (os.id === key || String(os.code) === key));
+  }
+
+  /** Acrescenta um registro ao historico de documentos da OS (ultimos 50). */
+  appendServiceOrderDocument(ref: string, entry: ErpServiceOrderDocumentEntry): ErpServiceOrder | undefined {
+    const os = this.findServiceOrderByRef(ref);
+    if (!os) return undefined;
+    os.documentHistory = appendServiceOrderDocumentEntry(os.documentHistory, entry);
+    this.save();
+    return os;
   }
 
   upsertErpCollectionRecord(
