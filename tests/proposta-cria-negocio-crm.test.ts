@@ -181,9 +181,18 @@ describe('t226u proposta cria negócio no CRM', () => {
         contactName: 'Carla Mendes',
         contactEmail: 'carla.mendes.api@teste.example',
         sellerName: 'Marcelo Lopes Mira',
-        totalContractValue: 36000,
-        monthlyRecurringTotal: 1500,
         contractMonths: 24,
+        items: [
+          {
+            description: 'Locação mensal',
+            quantity: 1,
+            unitPrice: 1500,
+            itemType: 'PRODUCT',
+            isRecurring: true,
+            discountPercent: 0,
+            discountAmount: 0,
+          },
+        ],
         createCrmDeal: true,
       },
     });

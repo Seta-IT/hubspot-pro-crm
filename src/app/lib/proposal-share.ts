@@ -1642,6 +1642,7 @@ export function decodeProposalFromQueryParam(encoded: string | null | undefined)
           const tm = Number(it.tm ?? it.sb ?? fallbackTotal);
           return {
             id: `item-${idx + 1}`,
+            // SKU de fallback na proposta pública: ITEM-1, ITEM-2, ... quando o item não tem código (CISO 19/11, 11.5).
             sku: it.k || `ITEM-${idx + 1}`,
             description: it.d || 'Item da Proposta',
             itemType,

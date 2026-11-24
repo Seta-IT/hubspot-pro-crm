@@ -1628,7 +1628,7 @@ export default function DealRecordDrawer({
                 },
                 {
                   id: 'tickets',
-                  title: 'Tickets/Chamados',
+                  title: 'STI HUB Desk Service',
                   count: canViewChamados ? associatedTickets.length : 0,
                   visible: true,
                   emptyHint: 'Acompanhe as solicitações dos clientes associadas a este registro.',

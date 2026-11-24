@@ -576,15 +576,15 @@ Diretrizes do Marcéllo: *"nao tem o botão salvar, veja como funciona no hubspo
 - [ ] **Próxima rodada** (Marcéllo, `[t291u]`: *"manter um historico das conversas assim posso continuar em determinda conversa e ter mais de uma conversa em andamento, isso deve ser separado por USER"*): histórico de conversas salvo no banco, separado por usuário (cada um vê só as suas), lista de conversas com título e data, nova conversa, retomar qualquer uma, várias em andamento; respeitar LGPD (retenção e exclusão pelo próprio usuário).
 
 ### 11.5. Ressalvas do CISO (19/11/2026)
-- [ ] PATCH geral de propostas: bloquear edição de campos em Aprovada, Convertida e Recusada (incluir RECUSADA em `PROPOSAL_LOCKED_STATUSES`).
-- [ ] Allowlist do PATCH: não aceitar `code`, `companyCnpj` nem totais vindos do cliente.
-- [ ] Pílulas da busca global respeitarem `moduleAccess`.
-- [ ] Remanescentes da troca de nomes: "GestãoClick" no painel em tempo real do ERP e parêntese faltando em Contatos & Empresas (em andamento); confirmar SKU de fallback `ITEM-n` na proposta pública.
+- [x] PATCH geral de propostas: bloquear edição de campos em Aprovada, Convertida e Recusada (incluir RECUSADA em `PROPOSAL_LOCKED_STATUSES`).
+- [x] Allowlist do PATCH: não aceitar `code`, `companyCnpj` nem totais vindos do cliente (totais recalculados no servidor).
+- [x] Pílulas da busca global respeitarem `moduleAccess`.
+- [x] Remanescentes da troca de nomes: "GestãoClick" no painel em tempo real do ERP e parêntese faltando em Contatos & Empresas; SKU de fallback `ITEM-n` na proposta pública confirmado (`proposal-share.ts`: `it.k || ITEM-n`).
 
 ### 11.6. Pendências abertas (regra do Marcéllo, `[pt293u]`: todo item pendente vai para o roadmap)
 - [ ] Carga dos contatos do HubSpot (branch `nova/carga-contatos-hubspot`, commit `b85ba82`): bloqueada até liberar a leitura de contatos e empresas no conector do HubSpot ou chegarem os CSVs exportados; o CISO avalia o risco de o bloco de dados do CRM passar de 7,7 MB para cerca de 17,5 MB.
-- [ ] Título "Tickets/Chamados" que sobrou em `DealRecordDrawer.tsx:1473` deve virar **STI HUB Desk Service**.
-- [ ] GET de sessão de `/api/contacts` e `/api/deals` não aplica o escopo de carteira (`portfolioScope`).
+- [x] Título "Tickets/Chamados" que sobrou em `DealRecordDrawer.tsx` virou **STI HUB Desk Service**.
+- [x] GET de sessão de `/api/contacts` e `/api/deals` aplica o escopo de carteira (`portfolioScope`).
 - [ ] Botões e cartões de atividade também em Contatos, Empresas e Chamados (hoje só na ficha do Negócio).
 - [ ] E-mail da ficha no editor novo (janela flutuante).
 - [ ] Reordenar os botões de atividade.

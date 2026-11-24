@@ -62,6 +62,8 @@ export interface SearchResultEntry {
   rawRecord?: unknown;
 }
 
+export type SearchModuleAccess = { crm?: boolean; erp?: boolean; chamados?: boolean };
+
 interface GlobalHeaderSearchProps {
   contacts: Contact[];
   companies: Company[];
@@ -79,6 +81,8 @@ interface GlobalHeaderSearchProps {
    * busca consulta a MESMA rota da tela de Orcamentos (GET /api/erp/proposals?q=).
    */
   proposalsServerSearch?: boolean;
+  /** Quando informado, as pílulas e os resultados respeitam o moduleAccess da sessão. */
+  moduleAccess?: SearchModuleAccess | null;
   onSelectResult: (result: SearchResultEntry) => void;
   onNavigateToCategory?: (category: SearchCategoryKey, query: string) => void;
 }
@@ -184,6 +188,31 @@ export const SEARCH_CATEGORY_PILLS: Array<{
   },
 ];
 
+const MODULE_FLAG: Record<'CRM' | 'ERP' | 'CHAMADOS', keyof SearchModuleAccess> = {
+  CRM: 'crm',
+  ERP: 'erp',
+  CHAMADOS: 'chamados',
+};
+
+export function searchCategoryAllowedByModule(
+  category: SearchCategoryKey,
+  moduleAccess?: SearchModuleAccess | null
+): boolean {
+  if (!moduleAccess) return true;
+  const pill = SEARCH_CATEGORY_PILLS.find((p) => p.key === category);
+  if (!pill) return true;
+  const systems = pill.allowedSystems.filter((s): s is 'CRM' | 'ERP' | 'CHAMADOS' => s !== 'ALL');
+  return systems.some((s) => moduleAccess[MODULE_FLAG[s]] === true);
+}
+
+export function searchSystemAllowedByModule(
+  sys: SearchSystemFilter,
+  moduleAccess?: SearchModuleAccess | null
+): boolean {
+  if (sys === 'ALL' || !moduleAccess) return true;
+  return moduleAccess[MODULE_FLAG[sys]] === true;
+}
+
 const RECENT_STORAGE_KEY = 'stihub_global_recent_searches_v1';
 
 export function normalizeSearchText(v: unknown): string {
@@ -256,12 +285,14 @@ export function filterGlobalSearchEntries(params: {
   query: string;
   systemFilter: SearchSystemFilter;
   selectedCategories: SearchCategoryKey[];
+  moduleAccess?: SearchModuleAccess | null;
 }): SearchResultEntry[] {
-  const { allEntries, query, systemFilter, selectedCategories } = params;
+  const { allEntries, query, systemFilter, selectedCategories, moduleAccess } = params;
   const q = normalizeSearchText(query);
   const qDigits = query.replace(/\D+/g, '');
 
   return allEntries.filter((entry) => {
+    if (!searchCategoryAllowedByModule(entry.category, moduleAccess)) return false;
     // 1. Respect systemFilter if not ALL (unless user explicitly picked a category pill from another system)
     if (systemFilter !== 'ALL') {
       const explicitlyPickedCategory =
@@ -307,6 +338,7 @@ export default function GlobalHeaderSearch({
   salesOrders = [],
   tickets,
   proposalsServerSearch = false,
+  moduleAccess = null,
   onSelectResult,
   onNavigateToCategory,
 }: GlobalHeaderSearchProps) {
@@ -606,9 +638,11 @@ export default function GlobalHeaderSearch({
   ]);
 
   const visibleCategoryPills = useMemo(() => {
-    if (systemFilter === 'ALL') return SEARCH_CATEGORY_PILLS;
-    return SEARCH_CATEGORY_PILLS.filter((p) => p.allowedSystems.includes(systemFilter));
-  }, [systemFilter]);
+    return SEARCH_CATEGORY_PILLS.filter((p) => {
+      if (systemFilter !== 'ALL' && !p.allowedSystems.includes(systemFilter)) return false;
+      return searchCategoryAllowedByModule(p.key, moduleAccess);
+    });
+  }, [systemFilter, moduleAccess]);
 
   const categoryCounts = useMemo(() => {
     const counts: Record<SearchCategoryKey, number> = {
@@ -649,8 +683,9 @@ export default function GlobalHeaderSearch({
         query,
         systemFilter,
         selectedCategories,
+        moduleAccess,
       }),
-    [allIndexedEntries, query, systemFilter, selectedCategories]
+    [allIndexedEntries, query, systemFilter, selectedCategories, moduleAccess]
   );
 
   const filteredEntries = useMemo(() => {
@@ -780,7 +815,9 @@ export default function GlobalHeaderSearch({
                     { id: 'ERP', label: 'ERP' },
                     { id: 'CHAMADOS', label: 'STI HUB Desk Service' },
                   ] as Array<{ id: SearchSystemFilter; label: string }>
-                ).map((sys) => {
+                )
+                  .filter((sys) => searchSystemAllowedByModule(sys.id, moduleAccess))
+                  .map((sys) => {
                   const isAct = systemFilter === sys.id;
                   return (
                     <button

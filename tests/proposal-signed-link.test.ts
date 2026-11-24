@@ -1098,9 +1098,11 @@ describe('Mudanca de status por sessao (CISO 30/10)', () => {
     assert.equal(p.convertedContractId ?? null, null);
     assert.equal(repo.listRentalContracts().length, contracts, 'aprovacao manual nao gera contrato');
     assert.ok(audits(repo).some((l) => l.action === 'PROPOSAL_MANUAL_APPROVAL' && l.status === 'SUCCESS' && l.resource.endsWith(own.id)));
-    // Mesmo status reenviado (editor da UI) nao e transicao: vendedora dona edita o titulo.
+    // CISO 19/11: em APROVADA a sessao nao edita campos (mesmo reenviando o status).
     r = await call(router, 'PATCH', `/api/erp/proposals/${own.id}`, sm, { title: 'S editada', status: 'APROVADA' });
-    assert.equal(r.status, 200);
+    assert.equal(r.status, 403);
+    assert.equal((r.body as { code: string }).code, 'PROPOSAL_FIELDS_LOCKED');
+    assert.equal(repo.listProposals().find((x) => x.id === own.id)!.title, 'S');
     // Sair de APROVADA: vendedora e gerente FULL/TODOS 403; admin 200 auditado.
     assert.equal((await call(router, 'PATCH', `/api/erp/proposals/${own.id}`, sm, { status: 'ENVIADA' })).status, 403);
     assert.equal((await call(router, 'PATCH', `/api/erp/proposals/${own.id}`, sessionFor(repo, 'usr-seta-02'), { status: 'ENVIADA' })).status, 403);

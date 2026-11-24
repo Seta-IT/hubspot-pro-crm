@@ -1927,6 +1927,7 @@ export default function HubSpotProCrmApp() {
             salesOrders={erpData?.salesOrders || []}
             proposalsServerSearch={erpData?.proposalsStorage === 'table'}
             tickets={tickets}
+            moduleAccess={userModuleAccess}
             onSelectResult={(entry: SearchResultEntry) => {
               if (entry.category === 'CONTACTS') {
                 setInitialContactIdForDrawer(entry.entityId);

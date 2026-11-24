@@ -5013,6 +5013,18 @@ export class CrmApiRouter {
     }, ref);
   }
 
+  /** GET de sessao: aplica portfolioScope (PROPRIOS/EQUIPE) com a mesma regra das outras rotas. */
+  private filterRecordsBySessionPortfolio<T>(
+    records: T[],
+    query: Record<string, string | undefined>,
+    ctx: { trustedInternal: boolean; serviceAccount?: boolean },
+    refOf: (row: T) => { contactId?: string | null; companyId?: string | null; dealId?: string | null }
+  ): T[] {
+    if (ctx.trustedInternal || ctx.serviceAccount) return records;
+    if (!query._sessionToken) return records;
+    return records.filter((row) => this.sessionCanSeeCrmRecord(query, ctx, refOf(row)));
+  }
+
   /** Se o usuário reaproveita companyId/contactId que não enxerga, não leva CNPJ nem e-mail desses registros. */
   private redactHiddenLinkedCrmPii(
     proposal: ErpCommercialProposal,
@@ -5484,8 +5496,10 @@ export class CrmApiRouter {
   // ==========================================================================
   /** Status de conversao/faturamento do enum ErpProposalStatus: so approve com token ou contexto interno. */
   static readonly PROPOSAL_CONVERSION_STATUSES: readonly string[] = ['CONVERTIDA_CONTRATO'];
-  /** Status "travados": sair deles para outro status, por sessao, so admin (auditado). */
-  static readonly PROPOSAL_LOCKED_STATUSES: readonly string[] = ['APROVADA', 'CONVERTIDA_CONTRATO'];
+  /** Status travados (CISO 19/11): sessao nao edita campos; sair do status so admin (auditado). Inclui RECUSADA. */
+  static readonly PROPOSAL_LOCKED_STATUSES: readonly string[] = ['APROVADA', 'CONVERTIDA_CONTRATO', 'RECUSADA'];
+  /** Journal nao atribui estes status (exigem PATCH auditado ou aceite pelo link). RECUSADA pode ser gravada a partir de status aberto. */
+  static readonly PROPOSAL_JOURNAL_BLOCKED_STATUSES: readonly string[] = ['APROVADA', 'CONVERTIDA_CONTRATO'];
   static readonly PROPOSAL_APPROVAL_JUSTIFICATION_MIN = 10;
   /** A5: lista FECHADA (= ErpProposalStatus). */
   static readonly PROPOSAL_STATUSES: readonly ErpCommercialProposal['status'][] = [
@@ -5592,7 +5606,7 @@ export class CrmApiRouter {
         return deny(
           403,
           'PROPOSAL_STATUS_LOCKED',
-          'Esta proposta já foi aprovada/convertida. Somente um administrador pode alterar a situação dela.'
+          'Esta proposta já foi aprovada, convertida ou recusada. Somente um administrador pode alterar a situação dela.'
         );
       }
       if (requested !== 'APROVADA') {
@@ -5692,10 +5706,10 @@ export class CrmApiRouter {
    * servidor acima) e descartado em chamadas de sessao. Contexto interno confiavel nao passa aqui.
    */
   private static readonly CLIENT_EDITABLE_PROPOSAL_FIELDS: ReadonlySet<string> = new Set([
-    'code', 'title', 'serviceType', 'budgetType', 'storeName', 'salesChannel', 'costCenter', 'chartOfAccounts',
+    'title', 'serviceType', 'budgetType', 'storeName', 'salesChannel', 'costCenter', 'chartOfAccounts',
     'proposalDate', 'deliveryLeadTime', 'deliveryForecast', 'careOf', 'introductionText', 'internalNotes',
-    'shippingCost', 'shippingCarrier', 'deliveryAddress', 'discountPercentGlobal', 'productsSubtotal',
-    'servicesSubtotal', 'installments', 'companyId', 'companyName', 'companyCnpj', 'contactId',
+    'shippingCost', 'shippingCarrier', 'deliveryAddress', 'discountPercentGlobal',
+    'installments', 'companyId', 'companyName', 'contactId',
     'contactName', 'contactEmail', 'dealId', 'sellerName', 'sellerEmail', 'sellerPhone', 'status',
     'modality', 'templateStyle', 'setupFee', 'slaTier', 'slaResponseHours', 'slaAvailabilityPercent',
     'deliveryDays', 'warrantyTerms', 'technicalScopeNotes', 'readjustmentIndex', 'discountAmount',
@@ -5719,6 +5733,12 @@ export class CrmApiRouter {
     return out;
   }
 
+  /** Status APROVADA, CONVERTIDA_CONTRATO ou RECUSADA: sessao nao edita campos comerciais. */
+  static isProposalFieldsLocked(status: unknown): boolean {
+    const n = CrmApiRouter.normalizeProposalStatus(status);
+    return n.kind === 'ok' && CrmApiRouter.PROPOSAL_LOCKED_STATUSES.includes(n.value);
+  }
+
   private stripServerOnlyProposalFields(
     input: Record<string, unknown>,
     query: Record<string, string | undefined>,
@@ -5728,7 +5748,8 @@ export class CrmApiRouter {
     if (ctx.trustedInternal) return input;
     const out = CrmApiRouter.pickClientProposalFields(input, [
       ...CrmApiRouter.CLIENT_PROPOSAL_CONTROL_FIELDS,
-      ...(mode === 'create' ? ['id'] : []),
+      // CISO 19/11: code e companyCnpj não entram no PATCH; na criação (POST) o cliente pode informar.
+      ...(mode === 'create' ? ['id', 'code', 'companyCnpj'] : []),
     ]);
     for (const k of CrmApiRouter.SERVER_ONLY_PROPOSAL_FIELDS) delete out[k];
     out.updatedBy = this.sessionActorName(query);
@@ -6096,7 +6117,7 @@ export class CrmApiRouter {
           // Item 4: allowlist (id/updatedAt para o merge; createdAt so em proposta nova).
           const rest: Record<string, unknown> = CrmApiRouter.pickClientProposalFields(
             inc as unknown as Record<string, unknown>,
-            cur ? ['id', 'updatedAt'] : ['id', 'updatedAt', 'createdAt']
+            cur ? ['id', 'updatedAt'] : ['id', 'updatedAt', 'createdAt', 'code', 'companyCnpj']
           );
           for (const k of CrmApiRouter.SERVER_ONLY_PROPOSAL_FIELDS) delete rest[k];
           delete rest.version;
@@ -6105,11 +6126,15 @@ export class CrmApiRouter {
             rest.updatedBy = this.sessionActorName(query);
           }
           // Status (CISO 30/10): o journal nunca muda situacao para/de APROVADA/CONVERTIDA (nem
-          // admin: isso exige PATCH com justificativa/auditoria). Demais transicoes seguem.
+          // admin: isso exige PATCH com justificativa/auditoria). RECUSADA pode ser atribuida a
+          // partir de status aberto; se a proposta ja estiver travada, o journal nao altera nada.
           // A5: status normalizado (NFKC, sem invisiveis, maiusculas) e da lista fechada; o journal
           // nunca grava minusculas nem valor fora da lista (existente: mantem o atual; nova: RASCUNHO).
           if (scope.kind === 'session') {
             const norm = CrmApiRouter.normalizeProposalStatus(rest.status);
+            if (cur && CrmApiRouter.isProposalFieldsLocked(cur.status)) {
+              return cur;
+            }
             if (cur) {
               const curNorm = CrmApiRouter.normalizeProposalStatus(cur.status);
               const curSt = curNorm.kind === 'ok' ? curNorm.value : String(cur.status || '');
@@ -6118,13 +6143,14 @@ export class CrmApiRouter {
               } else if (
                 norm.kind === 'invalid' ||
                 (norm.value !== curSt &&
-                  (CrmApiRouter.PROPOSAL_LOCKED_STATUSES.includes(norm.value) || CrmApiRouter.PROPOSAL_LOCKED_STATUSES.includes(curSt)))
+                  (CrmApiRouter.PROPOSAL_JOURNAL_BLOCKED_STATUSES.includes(norm.value) ||
+                    CrmApiRouter.PROPOSAL_JOURNAL_BLOCKED_STATUSES.includes(curSt)))
               ) {
                 rest.status = cur.status;
               } else {
                 rest.status = norm.value;
               }
-            } else if (norm.kind !== 'ok' || CrmApiRouter.PROPOSAL_LOCKED_STATUSES.includes(norm.value)) {
+            } else if (norm.kind !== 'ok' || CrmApiRouter.PROPOSAL_JOURNAL_BLOCKED_STATUSES.includes(norm.value)) {
               rest.status = 'RASCUNHO';
             } else {
               rest.status = norm.value;
@@ -7776,13 +7802,18 @@ export class CrmApiRouter {
       // ======================================================================
       if (cleanPath === '/api/deals') {
         if (method === 'GET') {
-          const deals = this.repo.listDeals({
-            pipelineId: query.pipelineId,
-            stageId: query.stageId,
-            status: query.status,
-            contactId: query.contactId,
-            companyId: query.companyId,
-          });
+          const deals = this.filterRecordsBySessionPortfolio(
+            this.repo.listDeals({
+              pipelineId: query.pipelineId,
+              stageId: query.stageId,
+              status: query.status,
+              contactId: query.contactId,
+              companyId: query.companyId,
+            }),
+            query,
+            ctx,
+            (d) => ({ dealId: d.id })
+          );
           const contacts = new Map(this.repo.listContacts().map((c) => [c.id, c]));
           const companies = new Map(this.repo.listCompanies().map((c) => [c.id, c]));
           const pipelines = this.repo.listPipelines();
@@ -10737,6 +10768,21 @@ export class CrmApiRouter {
           // justificativa; sair de APROVADA/CONVERTIDA so admin; mesmo status nao e transicao).
           const statusCheck = this.checkProposalStatusChange(query, ctx, current, body.status, body.approvalJustification);
           if (!statusCheck.ok) return statusCheck.response;
+          // CISO 19/11: em Aprovada/Convertida/Recusada a sessao nao edita campos (so transicao de status, se permitida).
+          if (current && !ctx.trustedInternal && CrmApiRouter.isProposalFieldsLocked(current.status)) {
+            const attempted = CrmApiRouter.pickClientProposalFields(patch);
+            const fieldKeys = Object.keys(attempted).filter((k) => k !== 'status');
+            if (fieldKeys.length) {
+              return {
+                status: 403,
+                body: {
+                  error: 'Esta proposta está aprovada, convertida ou recusada e não pode mais ser editada.',
+                  code: 'PROPOSAL_FIELDS_LOCKED',
+                  fields: fieldKeys,
+                },
+              };
+            }
+          }
           // D2: autoria/historico/aceite do corpo ignorados; autor = sessao.
           const updatedRaw = this.repo.updateProposal(propId, {
             ...this.stripServerOnlyProposalFields(patch, query, ctx),
