@@ -585,6 +585,7 @@ Diretrizes do Marcéllo: *"nao tem o botão salvar, veja como funciona no hubspo
 - [ ] Carga dos contatos do HubSpot (branch `nova/carga-contatos-hubspot`, commit `b85ba82`): bloqueada até liberar a leitura de contatos e empresas no conector do HubSpot ou chegarem os CSVs exportados; o CISO avalia o risco de o bloco de dados do CRM passar de 7,7 MB para cerca de 17,5 MB.
 - [x] Título "Tickets/Chamados" que sobrou em `DealRecordDrawer.tsx` virou **STI HUB Desk Service**.
 - [x] GET de sessão de `/api/contacts` e `/api/deals` aplica o escopo de carteira (`portfolioScope`).
+- [x] Sync do ERP de origem (24/11): o principal continua no GC, porém a sync não recria nem apaga sozinha um registro em `recordTombstones` — pergunta ao admin se deve manter (recria com dados de origem e o tombstone sai) ou apagar (o tombstone permanece e a sync ignora).
 - [ ] Botões e cartões de atividade também em Contatos, Empresas e Chamados (hoje só na ficha do Negócio).
 - [ ] E-mail da ficha no editor novo (janela flutuante).
 - [ ] Reordenar os botões de atividade.

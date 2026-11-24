@@ -12544,8 +12544,125 @@ export class CrmApiRouter {
           body: {
             data: toGestaoClickConfigView(cfg, true),
             erp: { ...syncOv, gestaoClickConfig: toGestaoClickConfigView(syncOv.gestaoClickConfig, true) },
+            tombstoneDecisionsPending: this.repo.listErpSyncTombstoneDecisions({ status: 'PENDING' }),
           },
         };
+      }
+
+
+      if (cleanPath === '/api/erp/sync/tombstone-decisions' && method === 'GET') {
+        if (!ctx.trustedInternal) {
+          const sess = query._sessionToken ? this.repo.resolveSessionFromToken(query._sessionToken) : null;
+          const allowed = Boolean(
+            sess && sess.authenticated && sess.mfaVerified && sess.effectiveActionGuards.canManageUsersRbac
+          );
+          if (!allowed) {
+            return {
+              status: sess && sess.authenticated ? 403 : 401,
+              body: {
+                error: 'Somente administradores podem ver as pendências de sincronização (apagar ou manter).',
+                code: 'ERP_SYNC_TOMBSTONE_FORBIDDEN',
+              },
+            };
+          }
+        }
+        const includeDecided = String(query.includeDecided || '') === '1';
+        const decisions = includeDecided
+          ? this.repo.listErpSyncTombstoneDecisions()
+          : this.repo.listErpSyncTombstoneDecisions({ status: 'PENDING' });
+        return {
+          status: 200,
+          body: {
+            data: {
+              decisions,
+              pendingCount: this.repo.countPendingErpSyncTombstoneDecisions(),
+            },
+          },
+        };
+      }
+
+      {
+        const decideMatch = cleanPath.match(/^\/api\/erp\/sync\/tombstone-decisions\/([^/]+)$/);
+        if (decideMatch && method === 'POST') {
+          let actorEmail = 'sistema@sti-hub.local';
+          let actorName = 'Sistema STI-hub';
+          let actorRole = 'SYSTEM';
+          const ip = String(query._clientIp || 'sem-ip').slice(0, 64);
+          if (!ctx.trustedInternal) {
+            const sess = query._sessionToken ? this.repo.resolveSessionFromToken(query._sessionToken) : null;
+            const authed = sess && sess.authenticated ? sess : null;
+            const allowed = Boolean(
+              authed && authed.mfaVerified && authed.effectiveActionGuards.canManageUsersRbac
+            );
+            if (!allowed || !authed) {
+              if (authed) {
+                try {
+                  this.repo.appendSecurityAuditLog({
+                    actorEmail: authed.user.email,
+                    actorName: authed.user.name,
+                    actorRole: authed.user.roleId,
+                    action: 'ERP_SYNC_TOMBSTONE_DECIDE_DENIED',
+                    module: 'ERP',
+                    resource: decodeURIComponent(decideMatch[1]),
+                    status: 'BLOCKED',
+                    ipAddress: ip,
+                    details: 'Decisão de sincronização (apagar ou manter) recusada: exige administrador com 2FA.',
+                  });
+                } catch {
+                  // auditoria nunca derruba a resposta
+                }
+              }
+              return {
+                status: authed ? 403 : 401,
+                body: {
+                  error: 'Somente administradores podem decidir se o registro deve ser apagado ou mantido.',
+                  code: 'ERP_SYNC_TOMBSTONE_FORBIDDEN',
+                },
+              };
+            }
+            actorEmail = authed.user.email;
+            actorName = authed.user.name;
+            actorRole = authed.user.roleId;
+          }
+          const raw = String((body as { decision?: unknown } | null)?.decision || '').trim().toUpperCase();
+          if (raw !== 'KEEP' && raw !== 'DELETE') {
+            return {
+              status: 400,
+              body: {
+                error: 'Informe decision: KEEP (manter e recriar) ou DELETE (apagar e ignorar na sync).',
+                code: 'ERP_SYNC_TOMBSTONE_DECISION_INVALID',
+                fields: ['decision'],
+              },
+            };
+          }
+          const decisionId = decodeURIComponent(decideMatch[1]);
+          const result = this.repo.decideErpSyncTombstone(decisionId, raw, {
+            email: actorEmail,
+            name: actorName,
+          });
+          if (!result.ok) {
+            return { status: result.code === 'ERP_SYNC_TOMBSTONE_NOT_FOUND' ? 404 : 409, body: { error: result.error, code: result.code } };
+          }
+          try {
+            this.repo.appendSecurityAuditLog({
+              actorEmail,
+              actorName,
+              actorRole,
+              action: raw === 'KEEP' ? 'ERP_SYNC_TOMBSTONE_KEEP' : 'ERP_SYNC_TOMBSTONE_DELETE',
+              module: 'ERP',
+              resource: decisionId,
+              status: 'SUCCESS',
+              ipAddress: ip,
+              details:
+                raw === 'KEEP'
+                  ? `Admin manteve o registro ${result.decision.entityTypeLabel} ${result.decision.entityLabel} (${result.decision.collection}:${result.decision.recordId}); tombstone removido e dados do ERP de origem recriados.`
+                  : `Admin apagou o registro ${result.decision.entityTypeLabel} ${result.decision.entityLabel} (${result.decision.collection}:${result.decision.recordId}); tombstone mantido e a sync passa a ignorá-lo.`,
+            });
+          } catch {
+            // auditoria nunca derruba a resposta
+          }
+          return { status: 200, body: { data: result.decision } };
+        }
       }
 
       if (cleanPath === '/api/erp/gestaoclick/config' && (method === 'PATCH' || method === 'POST')) {

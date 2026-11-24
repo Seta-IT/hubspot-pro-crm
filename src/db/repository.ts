@@ -160,7 +160,18 @@ import {
   fetchLiveGestaoClickSnapshot,
   maskSecretToken,
   setRuntimeGestaoClickCredentials,
+  type GestaoClickLiveSnapshot,
 } from '../modules/erp/gestaoclick-client';
+import {
+  erpSyncTombstoneDecisionId,
+  publicErpSyncTombstoneDecision,
+  uniqueCandidateIds,
+  TOMBSTONE_ENTITY_TYPE_LABELS,
+  type ErpSyncTombstoneAdminDecision,
+  type ErpSyncTombstoneDecision,
+  type ErpSyncTombstoneDecisionPublic,
+} from '../modules/erp/erp-sync-tombstone-decisions';
+import type { GcIncomingCompany } from '../modules/erp/gestaoclick-merge';
 import { createInitialSeedState } from './seed';
 import {
   formatSetaDeskTicketKey,
@@ -1132,6 +1143,306 @@ export class CrmRepository {
     const lower = id.toLowerCase();
     if (lower === id) return false;
     return Object.prototype.hasOwnProperty.call(bucket, lower);
+  }
+
+  private isAnyCandidateTombstoned(key: TombstoneCollection, ids: string[]): string | null {
+    for (const id of ids) if (this.isRecordTombstoned(key, id)) return id;
+    return null;
+  }
+
+  removeRecordTombstones(key: TombstoneCollection, ids: string[]): void {
+    const bucket = this.state.recordTombstones?.[key];
+    if (!bucket || !ids.length) return;
+    const drop = new Set(ids.map((id) => id.toLowerCase()));
+    for (const k of Object.keys(bucket)) if (drop.has(k.toLowerCase())) delete bucket[k];
+  }
+
+  private ensureErpSyncTombstoneDecisions(): ErpSyncTombstoneDecision[] {
+    if (!Array.isArray(this.state.erpSyncTombstoneDecisions)) this.state.erpSyncTombstoneDecisions = [];
+    return this.state.erpSyncTombstoneDecisions;
+  }
+
+  listErpSyncTombstoneDecisions(filter?: {
+    status?: ErpSyncTombstoneDecision['status'];
+  }): ErpSyncTombstoneDecisionPublic[] {
+    const all = this.ensureErpSyncTombstoneDecisions();
+    const wanted = filter?.status;
+    return all
+      .filter((d) => (wanted ? d.status === wanted : true))
+      .map(publicErpSyncTombstoneDecision);
+  }
+
+  countPendingErpSyncTombstoneDecisions(): number {
+    return this.ensureErpSyncTombstoneDecisions().filter((d) => d.status === 'PENDING').length;
+  }
+
+  private findErpSyncTombstoneDecision(
+    collection: string,
+    ids: string[]
+  ): ErpSyncTombstoneDecision | undefined {
+    const all = this.ensureErpSyncTombstoneDecisions();
+    const set = new Set(ids.map((id) => id.toLowerCase()));
+    return all.find(
+      (d) =>
+        d.collection === collection &&
+        (set.has(d.recordId.toLowerCase()) ||
+          (d.candidateIds || []).some((id) => set.has(String(id).toLowerCase())) ||
+          set.has(String(d.gcId || '').toLowerCase()))
+    );
+  }
+
+  /**
+   * Marcéllo 24/11: se o registro do ERP de origem está em recordTombstones, não recria
+   * nem apaga sozinho. Abre (ou atualiza) uma pendência para o admin decidir.
+   * DELETE já decidido: a sync ignora. KEEP: o tombstone já deveria ter saído.
+   */
+  private gateGcIncomingAgainstTombstones<T>(
+    collection: TombstoneCollection,
+    incoming: T[] | undefined,
+    idsOf: (item: T) => Array<string | undefined | null>,
+    labelOf: (item: T) => string,
+    typeLabel?: string
+  ): T[] {
+    const list = Array.isArray(incoming) ? incoming : [];
+    const out: T[] = [];
+    const entityTypeLabel = typeLabel || TOMBSTONE_ENTITY_TYPE_LABELS[collection] || collection;
+    const now = new Date().toISOString();
+    for (const item of list) {
+      const candidateIds = uniqueCandidateIds(idsOf(item));
+      const tombstonedId = this.isAnyCandidateTombstoned(collection, candidateIds);
+      if (!tombstonedId) {
+        out.push(item);
+        continue;
+      }
+      const existing = this.findErpSyncTombstoneDecision(collection, candidateIds);
+      if (existing?.status === 'DELETE') continue;
+      if (existing?.status === 'KEEP') {
+        out.push(item);
+        continue;
+      }
+      if (existing?.status === 'PENDING') {
+        existing.gcPayload = item;
+        existing.entityLabel = labelOf(item) || existing.entityLabel;
+        existing.candidateIds = uniqueCandidateIds([...(existing.candidateIds || []), ...candidateIds]);
+        continue;
+      }
+      const canonical = candidateIds[0] || tombstonedId;
+      const decisions = this.ensureErpSyncTombstoneDecisions();
+      decisions.unshift({
+        id: erpSyncTombstoneDecisionId(collection, canonical),
+        collection,
+        recordId: canonical,
+        candidateIds,
+        gcId: candidateIds.find((id) => /^\d+$/.test(id)),
+        entityLabel: labelOf(item) || canonical,
+        entityTypeLabel,
+        detectedAt: now,
+        status: 'PENDING',
+        gcPayload: item,
+      });
+    }
+    return out;
+  }
+
+  decideErpSyncTombstone(
+    decisionId: string,
+    action: ErpSyncTombstoneAdminDecision,
+    actor: { email?: string; name?: string }
+  ): { ok: true; decision: ErpSyncTombstoneDecisionPublic } | { ok: false; code: string; error: string } {
+    const all = this.ensureErpSyncTombstoneDecisions();
+    const found = all.find((d) => d.id === decisionId);
+    if (!found) return { ok: false, code: 'ERP_SYNC_TOMBSTONE_NOT_FOUND', error: 'Pendência não encontrada.' };
+    if (found.status !== 'PENDING') {
+      return { ok: false, code: 'ERP_SYNC_TOMBSTONE_ALREADY_DECIDED', error: 'Esta pendência já foi decidida.' };
+    }
+    const now = new Date().toISOString();
+    found.decidedAt = now;
+    found.decidedByEmail = actor.email;
+    found.decidedByName = actor.name;
+    const collection = found.collection as TombstoneCollection;
+    if (action === 'DELETE') {
+      found.status = 'DELETE';
+      this.save();
+      return { ok: true, decision: publicErpSyncTombstoneDecision(found) };
+    }
+    this.removeRecordTombstones(collection, uniqueCandidateIds([found.recordId, ...(found.candidateIds || []), found.gcId]));
+    const recreated = this.recreateFromErpSyncTombstoneDecision(found);
+    if (!recreated) {
+      // Mesmo sem payload, o tombstone saiu: a próxima sync pode recriar com os dados de origem.
+      found.status = 'KEEP';
+      this.save();
+      return { ok: true, decision: publicErpSyncTombstoneDecision(found) };
+    }
+    found.status = 'KEEP';
+    this.save();
+    return { ok: true, decision: publicErpSyncTombstoneDecision(found) };
+  }
+
+  private buildCompanyFromGcSnapshot(gcComp: GcIncomingCompany): Company {
+    const now = new Date().toISOString();
+    return {
+      id: gcComp.id || `comp-gc-${gcComp.gestaoClickClientId}`,
+      name: gcComp.name,
+      domain: gcComp.domain || null,
+      cnpj: gcComp.cnpj || null,
+      industry: gcComp.industry || 'B2B & Locação Telecom (STI HUB ERP)',
+      size: gcComp.size || '51-200 funcionários',
+      annualRevenue: gcComp.annualRevenue || 15_000_000,
+      city: gcComp.city || 'São Paulo',
+      state: gcComp.state || 'SP',
+      country: 'Brasil',
+      completenessScore: 88,
+      enrichedAt: now,
+      lastActivityAt: now,
+      enrichmentSource: 'STI HUB ERP',
+      ownerName: gcComp.ownerName || 'Marcelo Lopes Mira',
+      isTargetAccount: true,
+      icpTier: 'TIER_1',
+      customProperties: {
+        gestaoClickClientId: gcComp.gestaoClickClientId,
+        accountExecutive: gcComp.ownerName || 'Marcelo Lopes Mira',
+        tier: 'ENTERPRISE',
+      },
+      createdAt: now,
+      updatedAt: now,
+    };
+  }
+
+  private pushIfMissingById<T extends { id: string }>(list: T[], record: T): void {
+    if (!record?.id) return;
+    if (list.some((r) => r.id === record.id)) return;
+    list.push(record);
+  }
+
+  private recreateFromErpSyncTombstoneDecision(d: ErpSyncTombstoneDecision): boolean {
+    const payload = d.gcPayload;
+    if (!payload || typeof payload !== 'object') return false;
+    const erp = this.ensureErp();
+    switch (d.collection) {
+      case 'companies': {
+        const company = this.buildCompanyFromGcSnapshot(payload as GcIncomingCompany);
+        this.pushIfMissingById(this.state.companies, company);
+        return true;
+      }
+      case 'contacts': {
+        const gcCont = payload as {
+          firstName: string;
+          lastName: string;
+          email: string;
+          phone: string | null;
+          companyName: string;
+          gestaoClickClientId: string;
+          ownerName: string;
+        };
+        const now = new Date().toISOString();
+        const contact = {
+          id: `cont-gc-${gcCont.gestaoClickClientId}`,
+          email: String(gcCont.email || '').toLowerCase(),
+          firstName: gcCont.firstName,
+          lastName: gcCont.lastName,
+          phone: gcCont.phone,
+          normalizedPhone: gcCont.phone,
+          jobTitle: 'Gestor Comercial / TI',
+          seniority: 'DIRECTOR' as const,
+          department: 'OPERAÇÕES',
+          lifecycleStage: 'CUSTOMER' as const,
+          leadStatus: 'CONNECTED' as const,
+          leadScore: 86,
+          completenessScore: 90,
+          isValidEmail: true,
+          isCorporateEmail: true,
+          isValidPhone: Boolean(gcCont.phone),
+          ownerId: String(gcCont.ownerName || '').toLowerCase().includes('evelyn') ? 'owner-evelyn' : 'owner-marcello',
+          ownerName: gcCont.ownerName,
+          buyingRole: 'DECISOR' as const,
+          isUnworked: false,
+          companyId: null,
+          enrichedAt: now,
+          enrichmentSource: 'STI HUB ERP',
+          nextBestAction: null,
+          customProperties: {
+            gestaoClickClientId: gcCont.gestaoClickClientId,
+            ownerName: gcCont.ownerName,
+          },
+          lastActivityAt: now,
+          createdAt: now,
+          updatedAt: now,
+        };
+        this.pushIfMissingById(this.state.contacts, contact as Contact);
+        return true;
+      }
+      case 'erp.catalog':
+        this.pushIfMissingById(erp.catalog, payload as ErpCatalogItem);
+        return true;
+      case 'erp.rentalContracts':
+        this.pushIfMissingById(erp.rentalContracts, payload as ErpRentalContract);
+        return true;
+      case 'erp.invoices':
+        this.pushIfMissingById(erp.invoices, payload as ErpFiscalInvoice);
+        return true;
+      case 'erp.suppliers':
+        if (!Array.isArray(erp.suppliers)) erp.suppliers = [];
+        this.pushIfMissingById(erp.suppliers, payload as ErpSupplierRecord);
+        return true;
+      case 'erp.employees':
+        if (!Array.isArray(erp.employees)) erp.employees = [];
+        this.pushIfMissingById(erp.employees, payload as ErpEmployeeRecord);
+        return true;
+      case 'erp.salesOrders':
+        if (!Array.isArray(erp.salesOrders)) erp.salesOrders = [];
+        this.pushIfMissingById(erp.salesOrders, payload as ErpSaleOrder);
+        return true;
+      case 'erp.serviceOrders':
+        if (!Array.isArray(erp.serviceOrders)) erp.serviceOrders = [];
+        this.pushIfMissingById(erp.serviceOrders, payload as ErpServiceOrder);
+        return true;
+      case 'erp.purchaseOrders':
+        if (!Array.isArray(erp.purchaseOrders)) erp.purchaseOrders = [];
+        this.pushIfMissingById(erp.purchaseOrders, payload as ErpPurchaseOrder);
+        return true;
+      default:
+        return false;
+    }
+  }
+
+  /**
+   * Testes e o daily-sync compartilham este caminho com o sync ao vivo, sem chamar a API de origem.
+   */
+  applyFetchedGestaoClickSnapshotForTests(snapshot: Partial<GestaoClickLiveSnapshot>): void {
+    const emptyTotals = {
+      lojas: 0,
+      usuarios: 0,
+      clientes: 0,
+      produtos: 0,
+      servicos: 0,
+      orcamentos: 0,
+      vendas: 0,
+      contratos: 0,
+      recebimentos: 0,
+      pagamentos: 0,
+      contasBancarias: 0,
+    };
+    this.applyFetchedGestaoClickSnapshot({
+      fetchedAt: snapshot.fetchedAt || new Date().toISOString(),
+      liveConnected: snapshot.liveConnected ?? true,
+      mcpStatus: snapshot.mcpStatus || 'NOT_CONFIGURED',
+      store: snapshot.store || { id: '0', nome: 'Teste' },
+      users: snapshot.users || [],
+      totals: { ...emptyTotals, ...(snapshot.totals || {}) },
+      mappedCompanies: snapshot.mappedCompanies || [],
+      mappedContacts: snapshot.mappedContacts || [],
+      mappedCatalog: snapshot.mappedCatalog || [],
+      mappedProposals: snapshot.mappedProposals || [],
+      mappedRentalContracts: snapshot.mappedRentalContracts || [],
+      mappedInvoices: snapshot.mappedInvoices || [],
+      mappedFinancialEntries: snapshot.mappedFinancialEntries || [],
+      mappedBankAccounts: snapshot.mappedBankAccounts || [],
+      mappedSalesOrders: snapshot.mappedSalesOrders || [],
+      mappedServiceOrders: snapshot.mappedServiceOrders || [],
+      mappedSuppliers: snapshot.mappedSuppliers || [],
+      mappedEmployees: snapshot.mappedEmployees || [],
+      mappedPurchaseOrders: snapshot.mappedPurchaseOrders || [],
+    } as GestaoClickLiveSnapshot);
   }
 
   private tombstoneKeyForArray(target: unknown[]): TombstoneCollection | null {
@@ -8067,37 +8378,29 @@ export class CrmRepository {
       return this.syncGestaoClick();
     }
 
+    return this.applyFetchedGestaoClickSnapshot(snapshot, options);
+  }
+
+  /**
+   * Marcéllo 24/11: o ERP de origem continua a fonte principal. Registros em
+   * recordTombstones não são recriados nem apagados sozinhos — viram pendência.
+   * Usado pelo sync ao vivo e pelo daily-sync (runIncrementalDailySync).
+   */
+  private applyFetchedGestaoClickSnapshot(snapshot: GestaoClickLiveSnapshot, options?: { apiBaseUrl?: string; mcpServerUrl?: string }): GestaoClickConfig {
+    const erp = this.ensureErp();
     // 1. Merge real GestãoClick Companies (upsert não destrutivo: id GC ->
     //    CNPJ/CPF -> nome; Trava Fiscal: nunca mescla documentos diferentes)
-    const companyMerge = mergeGcCompanies(this.state.companies, snapshot.mappedCompanies, (gcComp) => {
-      const now = new Date().toISOString();
-      return {
-        id: gcComp.id || `comp-gc-${gcComp.gestaoClickClientId}`,
-        name: gcComp.name,
-        domain: gcComp.domain || null,
-        cnpj: gcComp.cnpj || null,
-        industry: gcComp.industry || 'B2B & Locação Telecom (STI HUB ERP)',
-        size: gcComp.size || '51-200 funcionários',
-        annualRevenue: gcComp.annualRevenue || 15_000_000,
-        city: gcComp.city || 'São Paulo',
-        state: gcComp.state || 'SP',
-        country: 'Brasil',
-        completenessScore: 88,
-        enrichedAt: now,
-        lastActivityAt: now,
-        enrichmentSource: 'STI HUB ERP',
-        ownerName: gcComp.ownerName || 'Marcelo Lopes Mira',
-        isTargetAccount: true,
-        icpTier: 'TIER_1',
-        customProperties: {
-          gestaoClickClientId: gcComp.gestaoClickClientId,
-          accountExecutive: gcComp.ownerName || 'Marcelo Lopes Mira',
-          tier: 'ENTERPRISE',
-        },
-        createdAt: now,
-        updatedAt: now,
-      };
-    });
+    const companyMerge = mergeGcCompanies(
+      this.state.companies,
+      this.gateGcIncomingAgainstTombstones(
+        'companies',
+        snapshot.mappedCompanies,
+        (gcComp) => [gcComp.id, `comp-gc-${gcComp.gestaoClickClientId}`, String(gcComp.gestaoClickClientId || '')],
+        (gcComp) => gcComp.name || 'Empresa',
+        'Empresa'
+      ),
+      (gcComp) => this.buildCompanyFromGcSnapshot(gcComp)
+    );
     const compByGcId = companyMerge.byGcId;
     const existingCompByName = new Map(
       this.state.companies.map((c) => [normalizeSearchText(c.name), c])
@@ -8107,7 +8410,14 @@ export class CrmRepository {
     const existingContactByEmail = new Set(
       this.state.contacts.map((c) => c.email.toLowerCase())
     );
-    for (const gcCont of snapshot.mappedContacts) {
+    const gatedContacts = this.gateGcIncomingAgainstTombstones(
+      'contacts',
+      snapshot.mappedContacts,
+      (gcCont) => [`cont-gc-${gcCont.gestaoClickClientId}`, String(gcCont.gestaoClickClientId || '')],
+      (gcCont) => `${gcCont.firstName || ''} ${gcCont.lastName || ''}`.trim() || gcCont.email || 'Contato',
+      'Contato'
+    );
+    for (const gcCont of gatedContacts) {
       if (!existingContactByEmail.has(gcCont.email.toLowerCase())) {
         const comp =
           compByGcId.get(String(gcCont.gestaoClickClientId || '')) ||
@@ -8153,7 +8463,16 @@ export class CrmRepository {
 
     // 3. Merge Catalog (produtos e serviços): só insere o que falta, casando por
     //    id, id GC ou código; nunca substitui nem apaga itens existentes.
-    mergeGcCatalog(erp.catalog, snapshot.mappedCatalog);
+    mergeGcCatalog(
+      erp.catalog,
+      this.gateGcIncomingAgainstTombstones(
+        'erp.catalog',
+        snapshot.mappedCatalog,
+        (it) => [it.id, it.gestaoClickId, it.gestaoClickCode],
+        (it) => it.name || it.gestaoClickCode || it.id || 'Item do catálogo',
+        'Item do catálogo'
+      )
+    );
 
     // 4. Merge Proposals (modo tabela erp_proposals: os orcamentos GC entram pelo script de
     // importacao/tabela, nunca por esta copia em memoria — evita inflar o bootstrap).
@@ -8168,11 +8487,28 @@ export class CrmRepository {
     }
 
     // 5. Merge Rental Contracts (todos os tipos; chave = id do GestaoClick, sem duplicar)
-    mergeGestaoClickContracts(erp.rentalContracts, snapshot.mappedRentalContracts, this.state.companies);
+    mergeGestaoClickContracts(
+      erp.rentalContracts,
+      this.gateGcIncomingAgainstTombstones(
+        'erp.rentalContracts',
+        snapshot.mappedRentalContracts,
+        (c) => [c.id, (c as { gestaoClickId?: string }).gestaoClickId],
+        (c) => c.title || c.companyName || c.id || 'Contrato',
+        'Contrato'
+      ),
+      this.state.companies
+    );
 
     // 6. Merge Invoices
     const existingInvIds = new Set(erp.invoices.map((i) => i.id));
-    for (const inv of snapshot.mappedInvoices) {
+    const gatedInvoices = this.gateGcIncomingAgainstTombstones(
+      'erp.invoices',
+      snapshot.mappedInvoices,
+      (inv) => [inv.id],
+      (inv) => inv.documentNumber || inv.id || 'Documento fiscal',
+      'Documento fiscal'
+    );
+    for (const inv of gatedInvoices) {
       if (!existingInvIds.has(inv.id)) {
         erp.invoices.push(inv);
         existingInvIds.add(inv.id);
@@ -8200,12 +8536,30 @@ export class CrmRepository {
       );
     }
     if (snapshot.mappedSalesOrders && snapshot.mappedSalesOrders.length > 0) {
-      erp.salesOrders = upsertRecordsById(erp.salesOrders || [], snapshot.mappedSalesOrders);
+      erp.salesOrders = upsertRecordsById(
+        erp.salesOrders || [],
+        this.gateGcIncomingAgainstTombstones(
+          'erp.salesOrders',
+          snapshot.mappedSalesOrders,
+          (o) => [o.id],
+          (o) => o.code || o.companyName || o.id || 'Venda',
+          'Venda'
+        )
+      );
     }
     if (snapshot.mappedServiceOrders && snapshot.mappedServiceOrders.length > 0) {
       // Upsert por id (nunca por CNPJ). CNPJ do cliente divergente do ja gravado => conflito: a OS
       // existente fica intacta (Trava Fiscal; erp-service-orders-table.ts).
-      const merged = mergeGcServiceOrders(erp.serviceOrders || [], snapshot.mappedServiceOrders);
+      const merged = mergeGcServiceOrders(
+        erp.serviceOrders || [],
+        this.gateGcIncomingAgainstTombstones(
+          'erp.serviceOrders',
+          snapshot.mappedServiceOrders,
+          (o) => [o.id, o.code],
+          (o) => o.code || o.id || 'Ordem de serviço',
+          'Ordem de serviço'
+        )
+      );
       erp.serviceOrders = merged.list;
       this.lastGcServiceOrderConflicts = merged.conflicts;
       if (merged.conflicts.length) {
@@ -8217,13 +8571,34 @@ export class CrmRepository {
       // substitui a lista: fornecedores/transportadoras migrados ou criados no
       // STI-hub continuam intactos.
       if (!Array.isArray(erp.suppliers)) erp.suppliers = [];
-      mergeGcSuppliers(erp.suppliers, snapshot.mappedSuppliers);
+      mergeGcSuppliers(
+        erp.suppliers,
+        this.gateGcIncomingAgainstTombstones(
+          'erp.suppliers',
+          snapshot.mappedSuppliers,
+          (s) => [s.id, s.gestaoClickId, s.gestaoClickId ? `forn-gc-${s.gestaoClickId}` : ''],
+          (s) => s.name || s.legalName || s.id || 'Fornecedor',
+          'Fornecedor'
+        )
+      );
     }
     if (snapshot.mappedEmployees && snapshot.mappedEmployees.length > 0) {
-      erp.employees = snapshot.mappedEmployees;
+      erp.employees = this.gateGcIncomingAgainstTombstones(
+        'erp.employees',
+        snapshot.mappedEmployees,
+        (e) => [e.id],
+        (e) => e.name || e.id || 'Funcionário',
+        'Funcionário'
+      );
     }
     if (snapshot.mappedPurchaseOrders && snapshot.mappedPurchaseOrders.length > 0) {
-      erp.purchaseOrders = snapshot.mappedPurchaseOrders;
+      erp.purchaseOrders = this.gateGcIncomingAgainstTombstones(
+        'erp.purchaseOrders',
+        snapshot.mappedPurchaseOrders,
+        (o) => [o.id],
+        (o) => o.code || o.supplierName || o.id || 'Compra',
+        'Compra'
+      );
     }
 
     const totalAccountRecords =
@@ -8249,7 +8624,12 @@ export class CrmRepository {
     erp.gestaoClickConfig.users = snapshot.users;
     erp.gestaoClickConfig.lastSyncAt = snapshot.fetchedAt;
 
-    const historySummary = `Sincronização Ao Vivo STI HUB ERP [Loja ${snapshot.store.nome} #${snapshot.store.id} • MCP ${snapshot.mcpStatus}]: ${snapshot.totals.clientes} clientes, ${snapshot.totals.produtos} produtos, ${snapshot.totals.servicos} serviços, ${snapshot.totals.orcamentos} orçamentos, ${snapshot.totals.contratos} contratos de locação, ${snapshot.totals.recebimentos} recebimentos e ${snapshot.totals.pagamentos} pagamentos na base real.`;
+    const pendingTombstones = this.countPendingErpSyncTombstoneDecisions();
+    const pendingNote =
+      pendingTombstones > 0
+        ? ` ${pendingTombstones} pendência${pendingTombstones === 1 ? '' : 's'} de decisão (apagar ou manter).`
+        : '';
+    const historySummary = `Sincronização Ao Vivo STI HUB ERP [Loja ${snapshot.store.nome} #${snapshot.store.id} • MCP ${snapshot.mcpStatus}]: ${snapshot.totals.clientes} clientes, ${snapshot.totals.produtos} produtos, ${snapshot.totals.servicos} serviços, ${snapshot.totals.orcamentos} orçamentos, ${snapshot.totals.contratos} contratos de locação, ${snapshot.totals.recebimentos} recebimentos e ${snapshot.totals.pagamentos} pagamentos na base real.${pendingNote}`;
 
     if (
       !erp.gestaoClickConfig.syncHistory.length ||

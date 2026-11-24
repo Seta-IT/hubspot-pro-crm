@@ -16,6 +16,7 @@ import {
   ArrowRight,
 } from 'lucide-react';
 import { ErpBankAccount, ErpDashboardSummary, GestaoClickConfig } from '../../db/types';
+import type { ErpSyncTombstoneDecisionPublic } from '../../modules/erp/erp-sync-tombstone-decisions';
 import type { ErpLiveDashboard } from '../../modules/erp/dashboard-metrics';
 import { formatBRL } from './ui-helpers';
 
@@ -238,6 +239,10 @@ interface Props {
   syncing: boolean;
   config: GestaoClickConfig;
   serviceOrdersUpcoming: Array<{ code: string; companyName: string; entryDate: string; status: string }>;
+  /** Somente admin: registros do ERP de origem que estão tombstoned e aguardam manter ou apagar. */
+  tombstoneDecisions?: ErpSyncTombstoneDecisionPublic[];
+  onDecideTombstone?: (id: string, decision: 'KEEP' | 'DELETE') => void;
+  tombstoneDecidingId?: string | null;
 }
 
 export default function GestaoClickDashboard({
@@ -255,6 +260,9 @@ export default function GestaoClickDashboard({
   syncing,
   config,
   serviceOrdersUpcoming,
+  tombstoneDecisions = [],
+  onDecideTombstone,
+  tombstoneDecidingId = null,
 }: Props) {
   const s = live?.summary || EMPTY_DASHBOARD_SUMMARY;
   const financeVisible = live ? live.financeVisible : true;
@@ -323,6 +331,60 @@ export default function GestaoClickDashboard({
           </button>
         )}
       </div>
+
+      {tombstoneDecisions.length > 0 && (
+        <div className="bg-white rounded-md border border-slate-200 shadow-xs p-3.5 space-y-3" data-testid="erp-sync-tombstone-pending">
+          <div>
+            <h2 className="text-sm font-semibold text-slate-800">Pendências de sincronização</h2>
+            <p className="text-[11px] text-slate-500 mt-0.5">
+              O ERP de origem ainda tem estes registros que foram apagados no STI HUB ERP. Escolha se deve manter
+              (recriar com os dados de origem) ou apagar (a sincronização passa a ignorá-los).
+            </p>
+          </div>
+          <ul className="divide-y divide-slate-100">
+            {tombstoneDecisions.map((d) => {
+              const detected = d.detectedAt
+                ? new Date(d.detectedAt).toLocaleString('pt-BR', {
+                    dateStyle: 'short',
+                    timeStyle: 'short',
+                    timeZone: 'America/Sao_Paulo',
+                  })
+                : '—';
+              const busy = tombstoneDecidingId === d.id;
+              return (
+                <li key={d.id} className="py-2.5 first:pt-0 last:pb-0 flex flex-wrap items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="text-xs font-semibold text-slate-800 truncate">
+                      {d.entityTypeLabel}: {d.entityLabel}
+                    </div>
+                    <div className="text-[11px] text-slate-500">Detectado em {detected}</div>
+                  </div>
+                  {onDecideTombstone && (
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => onDecideTombstone(d.id, 'KEEP')}
+                        className="inline-flex items-center px-2.5 py-1 rounded-md bg-[#1e3a6e] hover:bg-[#162d57] text-white text-[11px] font-semibold cursor-pointer disabled:opacity-50"
+                      >
+                        {busy ? 'Salvando...' : 'Manter'}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => onDecideTombstone(d.id, 'DELETE')}
+                        className="inline-flex items-center px-2.5 py-1 rounded-md bg-white border border-slate-300 hover:bg-slate-50 text-[11px] font-semibold text-slate-700 cursor-pointer disabled:opacity-50"
+                      >
+                        Apagar
+                      </button>
+                    </div>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+        </div>
+      )}
 
       {/* LINHA 1: 5 FLASHCARDS FINANCEIROS CLICÁVEIS */}
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-5 gap-3">

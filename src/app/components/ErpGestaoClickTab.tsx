@@ -2,7 +2,7 @@
 import { findSalesForProposal, proposalHasSaleMessage } from '../../modules/erp/proposal-sale-lock';
 import { CATALOG_QUICK_CREATE_TITLE, catalogQuickCreateInitialValues } from './GenericRecordEditModal';
 
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { RowKebabMenu } from './FixedPortalMenu';
 import ListRefreshButton from './ListRefreshButton';
 import {
@@ -191,6 +191,7 @@ import {
   isErpConfigItemVisible,
 } from '../lib/erp-config-access';
 import { useErpConfigAccess } from './useErpConfigAccess';
+import type { ErpSyncTombstoneDecisionPublic } from '../../modules/erp/erp-sync-tombstone-decisions';
 import GestaoClickCompanyModal from './GestaoClickCompanyModal';
 import { planOpenErpCustomer } from '../lib/open-erp-customer';
 import DataHealthTab from './DataHealthTab';
@@ -471,6 +472,30 @@ export default function ErpGestaoClickTab({
   const erpConfigAccess = useErpConfigAccess(activeUser?.id ?? null);
   // Sync GestãoClick e regime/parâmetros fiscais: mesma regra do gestaoClickPrivilege do servidor (2FA + admin ou ERP FULL).
   const canSyncGestaoClick = erpConfigAccess?.canSyncGestaoClick === true;
+  const isErpAdmin = erpConfigAccess?.isAdmin === true;
+  const [tombstoneDecisions, setTombstoneDecisions] = useState<ErpSyncTombstoneDecisionPublic[]>([]);
+  const [tombstoneDecidingId, setTombstoneDecidingId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!isErpAdmin) {
+      setTombstoneDecisions([]);
+      return;
+    }
+    let cancelled = false;
+    void (async () => {
+      try {
+        const res = await fetch('/api/erp/sync/tombstone-decisions', { cache: 'no-store' });
+        if (!res.ok) return;
+        const body = (await res.json()) as { data?: { decisions?: ErpSyncTombstoneDecisionPublic[] } };
+        if (!cancelled) setTombstoneDecisions(body.data?.decisions || []);
+      } catch {
+        // lista auxiliar: falha não derruba o painel
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [isErpAdmin]);
   const visibleMenuTree = useMemo(() => filterErpMenuTree(GESTAO_CLICK_MENU_TREE, erpConfigAccess), [erpConfigAccess]);
   const cfgScreenAllowed = activeSection !== 'CONFIGURACOES' || isErpConfigItemVisible(erpConfigAccess, activeSubId);
   // Relatórios: indicadores para quem tem 'erp.relatorios_logs' na matriz; administração (empresa, regime,
@@ -1308,6 +1333,32 @@ export default function ErpGestaoClickTab({
       ? String(erpData.proposalsNextNumber || '')
       : String(nextGcProposalNumber(proposals.map((p) => showCode(p))));
 
+  const handleDecideTombstone = async (id: string, decision: 'KEEP' | 'DELETE') => {
+    setTombstoneDecidingId(id);
+    try {
+      const res = await fetch(`/api/erp/sync/tombstone-decisions/${encodeURIComponent(id)}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ decision }),
+      });
+      if (res.ok) {
+        onShowToast(
+          decision === 'KEEP'
+            ? 'Registro mantido e recriado com os dados do ERP de origem.'
+            : 'Registro permanece apagado. A sincronização vai ignorá-lo.'
+        );
+        setTombstoneDecisions((cur) => cur.filter((d) => d.id !== id));
+        await onRefresh();
+      } else {
+        onShowToast('Não foi possível registrar a decisão agora.');
+      }
+    } catch {
+      onShowToast('Não foi possível registrar a decisão agora.');
+    } finally {
+      setTombstoneDecidingId(null);
+    }
+  };
+
   const handleSyncGestaoClick = async () => {
     setSyncingGc(true);
     try {
@@ -1315,6 +1366,17 @@ export default function ErpGestaoClickTab({
       if (res.ok) {
         onShowToast('Sincronização do STI HUB ERP concluída!');
         await onRefresh();
+        if (isErpAdmin) {
+          try {
+            const pendingRes = await fetch('/api/erp/sync/tombstone-decisions', { cache: 'no-store' });
+            if (pendingRes.ok) {
+              const pendingBody = (await pendingRes.json()) as { data?: { decisions?: ErpSyncTombstoneDecisionPublic[] } };
+              setTombstoneDecisions(pendingBody.data?.decisions || []);
+            }
+          } catch {
+            // a lista será recarregada na próxima visita ao painel
+          }
+        }
       } else {
         onShowToast(gestaoClickDeniedMessage(res.status, 'sync') || 'Não foi possível sincronizar o STI HUB ERP agora.');
       }
@@ -5836,6 +5898,9 @@ export default function ErpGestaoClickTab({
               syncing={syncingGc}
               config={gestaoClickConfig}
               serviceOrdersUpcoming={serviceOrders}
+              tombstoneDecisions={isErpAdmin ? tombstoneDecisions : []}
+              onDecideTombstone={isErpAdmin ? handleDecideTombstone : undefined}
+              tombstoneDecidingId={tombstoneDecidingId}
             />
           )}
 

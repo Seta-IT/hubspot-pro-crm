@@ -2721,6 +2721,11 @@ export interface CrmDatabaseState {
   recordTombstones?: Record<string, Record<string, string>>;
   /** Log de auditoria de ações do usuário em contatos/empresas/negócios (criar, editar, excluir, mesclar, reatribuir dono, higienizar). */
   crmRecordAuditLogs?: CrmRecordAuditEntry[];
+  /**
+   * Marcéllo 24/11: pendências (apagar ou manter) quando a sync encontra no ERP de origem
+   * um registro que está em recordTombstones. Sem DDL (mesmo bloco dos tombstones).
+   */
+  erpSyncTombstoneDecisions?: import('../modules/erp/erp-sync-tombstone-decisions').ErpSyncTombstoneDecision[];
   emailTemplates?: CrmEmailTemplate[];
   proposalFollowupEnrollments?: ProposalFollowupEnrollment[];
   snippets?: CrmSnippet[];

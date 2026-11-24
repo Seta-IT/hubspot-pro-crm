@@ -256,8 +256,11 @@ describe('syncLiveGestaoClick: upsert não destrutivo', () => {
   it('repository.syncLiveGestaoClick não substitui mais erp.suppliers', () => {
     const src = fs.readFileSync(path.join(process.cwd(), 'src/db/repository.ts'), 'utf8');
     assert.ok(!/erp\.suppliers\s*=\s*snapshot\.mappedSuppliers/.test(src));
-    assert.match(src, /mergeGcSuppliers\(erp\.suppliers, snapshot\.mappedSuppliers\)/);
-    assert.match(src, /mergeGcCompanies\(this\.state\.companies, snapshot\.mappedCompanies/);
-    assert.match(src, /mergeGcCatalog\(erp\.catalog, snapshot\.mappedCatalog\)/);
+    assert.match(src, /mergeGcSuppliers\(\s*erp\.suppliers,/);
+    assert.match(src, /gateGcIncomingAgainstTombstones\(\s*'erp\.suppliers'/);
+    assert.match(src, /mergeGcCompanies\(\s*this\.state\.companies,/);
+    assert.match(src, /gateGcIncomingAgainstTombstones\(\s*'companies'/);
+    assert.match(src, /mergeGcCatalog\(\s*erp\.catalog,/);
+    assert.match(src, /gateGcIncomingAgainstTombstones\(\s*'erp\.catalog'/);
   });
 });
