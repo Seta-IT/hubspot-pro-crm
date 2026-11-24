@@ -2572,6 +2572,8 @@ export interface StiHubUserRecord {
   homeScreen?: string | null;
   /** Versao (ISO) do campo homeScreen; vai no selo IAM e o mais recente vence. */
   homeScreenUpdatedAt?: string | null;
+  /** Ordem dos botoes de atividade da ficha, persistida por usuario (lote 2). */
+  activityButtonOrder?: string[] | null;
   lastLoginAt: string | null;
   createdAt: string;
   updatedAt: string;

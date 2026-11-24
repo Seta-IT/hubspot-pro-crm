@@ -1,14 +1,18 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
+import React, { useMemo, useState, useEffect } from 'react';
 import { Sparkles, CheckCircle2, X, Pencil } from 'lucide-react';
-import { Company, Contact } from '../../db/types';
+import { Company, Contact, Deal, ServiceTicket } from '../../db/types';
+import RecordActivityDock from './RecordActivityDock';
+import RecordAssociationCards from './RecordAssociationCards';
+import { buildOriginAssociationPatch, listAssociatedIds, type AssociationKind } from '../lib/association-panel';
+import type { TaskPayload, TimelinePayload } from './ActivityWindows';
 import { HubSpotCardEmailComposer, HubSpotRecordTasksSection } from './HubSpotEmailAndTasksPanel';
 import CrmRecordAuditHistory from './CrmRecordAuditHistory';
 import CrmRecordEmailSection from './email/CrmRecordEmailSection';
 import AssocRecordCard from './AssocRecordCard';
 import { contactEmailForRead } from '../../modules/data-health/invented-contact-email';
-import { formatDateTimeBR, getBuyingRoleBadge, getLifecycleBadge } from './ui-helpers';
+import { formatDateTimeBR, getBuyingRoleBadge, getLifecycleBadge, SETA_OWNER_OPTIONS } from './ui-helpers';
 import {
   ContactAbmEditForm,
   ContactInsightCards,
@@ -22,6 +26,9 @@ interface ContactDetailDrawerProps {
   contactDetail: DetailedContactResponse | null;
   companies: Company[];
   allContacts?: Contact[];
+  allDeals?: Deal[];
+  allTickets?: ServiceTicket[];
+  currentUserName?: string | null;
   onRefreshContact?: () => Promise<void> | void;
   loadingDetail: boolean;
   enrichingId: string | null;
@@ -54,6 +61,9 @@ export default function ContactDetailDrawer({
   contactDetail,
   companies,
   allContacts = [],
+  allDeals = [],
+  allTickets = [],
+  currentUserName = null,
   onRefreshContact,
   loadingDetail,
   enrichingId,
@@ -102,6 +112,66 @@ export default function ContactDetailDrawer({
     } finally {
       setSavingActivity(false);
     }
+  };
+
+
+  const associatedCompanies = useMemo(() => {
+    if (!contactDetail) return [] as Company[];
+    const ids = listAssociatedIds('contact', contactDetail, 'companies');
+    const byId = new Map(companies.map((c) => [c.id, c]));
+    if (contactDetail.company) byId.set(contactDetail.company.id, contactDetail.company);
+    return ids.map((id) => byId.get(id)).filter(Boolean) as Company[];
+  }, [contactDetail, companies]);
+
+  const associatedDeals = useMemo(() => {
+    if (!contactDetail) return [] as Deal[];
+    const fromDetail = contactDetail.deals || [];
+    const ids = new Set([...fromDetail.map((d) => d.id), ...listAssociatedIds('contact', contactDetail, 'deals')]);
+    const byId = new Map([...allDeals, ...fromDetail].map((d) => [d.id, d]));
+    return [...ids].map((id) => byId.get(id)).filter(Boolean) as Deal[];
+  }, [contactDetail, allDeals]);
+
+  const associatedTickets = useMemo(() => {
+    if (!contactDetail) return [] as ServiceTicket[];
+    const ids = new Set([
+      ...listAssociatedIds('contact', contactDetail, 'tickets'),
+      ...allTickets.filter((t) => t.contactId === contactDetail.id).map((t) => t.id),
+    ]);
+    const byId = new Map(allTickets.map((t) => [t.id, t]));
+    return [...ids].map((id) => byId.get(id)).filter(Boolean) as ServiceTicket[];
+  }, [contactDetail, allTickets]);
+
+  const createTimeline = async (payload: TimelinePayload) => {
+    const res = await fetch('/api/timeline', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    if (!res.ok) {
+      const json = await res.json().catch(() => ({}));
+      throw new Error(json.error || 'Não foi possível registrar a atividade.');
+    }
+    await onRefreshContact?.();
+  };
+
+  const createTask = async (payload: TaskPayload) => {
+    const res = await fetch('/api/tasks', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    if (!res.ok) {
+      const json = await res.json().catch(() => ({}));
+      throw new Error(json.error || 'Não foi possível criar a tarefa.');
+    }
+    await onRefreshContact?.();
+  };
+
+  const saveAssociations = async (kind: AssociationKind, ids: string[]) => {
+    if (!contactDetail) return;
+    const patch = buildOriginAssociationPatch('contact', contactDetail, kind, ids);
+    await onUpdateContact(contactDetail.id, patch);
+    await onRefreshContact?.();
   };
 
   return (
@@ -187,6 +257,44 @@ export default function ContactDetailDrawer({
                   <span>{enrichmentFeedback}</span>
                 </div>
               )}
+
+              <RecordActivityDock
+                recordKind="contact"
+                recordId={contactDetail.id}
+                recordLabel={`${contactDetail.firstName || ''} ${contactDetail.lastName || ''}`.trim() || contactDetail.email || contactDetail.id}
+                initialAssoc={{ dealId: associatedDeals[0]?.id || null, contactId: contactDetail.id, companyId: contactDetail.companyId || null }}
+                candidates={[
+                  { kind: 'contact', id: contactDetail.id, label: `${contactDetail.firstName || ''} ${contactDetail.lastName || ''}`.trim() || contactDetail.email || contactDetail.id },
+                  ...associatedCompanies.map((c) => ({ kind: 'company' as const, id: c.id, label: c.name })),
+                  ...associatedDeals.map((d) => ({ kind: 'deal' as const, id: d.id, label: d.title })),
+                ]}
+                defaultTo={contactDetail.email || ''}
+                suggestions={[contactDetail.email].filter(Boolean) as string[]}
+                contact={{ id: contactDetail.id, email: contactDetail.email, firstName: contactDetail.firstName, lastName: contactDetail.lastName, companyId: contactDetail.companyId }}
+                company={contactDetail.company ? { id: contactDetail.company.id, name: contactDetail.company.name, domain: contactDetail.company.domain } : associatedCompanies[0] ? { id: associatedCompanies[0].id, name: associatedCompanies[0].name, domain: associatedCompanies[0].domain } : null}
+                deal={associatedDeals[0] ? { id: associatedDeals[0].id, title: associatedDeals[0].title, value: associatedDeals[0].value } : null}
+                associatedContacts={[{ id: contactDetail.id, email: contactDetail.email, firstName: contactDetail.firstName, lastName: contactDetail.lastName, companyId: contactDetail.companyId }]}
+                canSendEmail={canSendEmail}
+                currentUserName={currentUserName}
+                ownerOptions={SETA_OWNER_OPTIONS}
+                onCreateTimeline={createTimeline}
+                onCreateTask={createTask}
+              />
+
+              <RecordAssociationCards
+                origin="contact"
+                associated={{ companies: associatedCompanies, deals: associatedDeals, tickets: associatedTickets }}
+                hiddenKinds={['contacts', ...(canViewCompanies ? [] : ['companies' as const]), ...(canViewDeals ? [] : ['deals' as const])]}
+                canEdit
+                canCreate={{ companies: true, deals: true, tickets: true }}
+                createDefaults={{
+                  companies: {},
+                  deals: { contactId: contactDetail.id, companyId: contactDetail.companyId },
+                  tickets: { contactId: contactDetail.id, companyId: contactDetail.companyId, description: `Aberto a partir do contato ${contactDetail.firstName} ${contactDetail.lastName}` },
+                }}
+                currentUserName={currentUserName}
+                onSave={saveAssociations}
+              />
 
               {/* EDIT FORM MODE */}
               {isEditing && (

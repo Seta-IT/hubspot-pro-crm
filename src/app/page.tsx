@@ -2689,6 +2689,9 @@ export default function HubSpotProCrmApp() {
               onCreateOsFromTicket={handleCreateOsFromTicket}
               onAddTicketComment={handleAddTicketComment}
               onRefreshTickets={async () => refreshCrmListing('tickets')}
+              deals={deals}
+              canSendEmail={canSendContactEmail}
+              currentUserName={activeRbacUser?.name || null}
             />
           )}
 
@@ -3088,6 +3091,9 @@ export default function HubSpotProCrmApp() {
                     canSendContactEmail={canSendContactEmail}
                     canSendCompanyEmail={canSendCompanyEmail}
                     onRefreshList={async (sub) => refreshCrmListing(sub === 'COMPANIES' ? 'companies' : 'contacts')}
+                    deals={deals}
+                    tickets={tickets}
+                    currentUserName={activeRbacUser?.name || null}
                   />
                 )}
 

@@ -92,15 +92,17 @@ describe('Painel do negócio: pipeline, associações e e-mail', () => {
 
   it('o compositor de e-mail do negócio não fica preso na coluna com overflow, e o da proposta fica acima do drawer', () => {
     const drawer = src('src/app/components/DealRecordDrawer.tsx');
+    const dock = src('src/app/components/RecordActivityDock.tsx');
     const kanban = src('src/app/components/DealsKanbanTab.tsx');
     const client = src('src/app/components/ClientEmailComposerModal.tsx');
     const composer = src('src/app/components/email/CrmEmailComposerModal.tsx');
 
     const activitiesOverflow = drawer.indexOf('lg:col-span-6 overflow-y-auto');
-    const composerMount = drawer.indexOf('<CrmEmailComposerModal');
-    const rightAside = drawer.lastIndexOf('lg:col-span-3 border-l');
-    assert.ok(activitiesOverflow > 0 && composerMount > 0);
-    assert.ok(composerMount > rightAside, 'o compositor do CRM deve ficar fora da coluna central/direita');
+    assert.ok(activitiesOverflow > 0);
+    assert.match(drawer, /<RecordActivityDock/);
+    assert.match(dock, /CrmEmailComposerModal/);
+    assert.match(dock, /createPortal/);
+    assert.match(dock, /document\.body/);
     assert.match(drawer, /fixed inset-0 z-50/);
     assert.match(client, /data-testid="client-email-composer-modal"/);
     assert.match(client, /z-\[80\]/);

@@ -10069,6 +10069,22 @@ export class CrmRepository {
     return { ok: true, user: found, previous };
   }
 
+  setUserActivityButtonOrder(
+    userId: string,
+    order: string[]
+  ): { ok: boolean; user?: StiHubUserRecord; previous?: string[] | null } {
+    const rbac = this.ensureRbacState();
+    const q = String(userId || "").trim().toLowerCase();
+    const found = rbac.users.find((u) => u.id.toLowerCase() === q || u.email.toLowerCase() === q);
+    if (!found) return { ok: false };
+    const previous = Array.isArray(found.activityButtonOrder) ? [...found.activityButtonOrder] : null;
+    found.activityButtonOrder = [...order];
+    found.updatedAt = new Date().toISOString();
+    this.markLocalIamChange(found.id);
+    this.save();
+    return { ok: true, user: found, previous };
+  }
+
   /**
    * PATCH /api/auth/me: merge SO dos campos de self-service no registro do proprio usuario.
    * Nao usa upsertRbacUser (que aceita papel/permissoes). O chamador ja validou tudo.

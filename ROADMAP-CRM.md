@@ -545,19 +545,19 @@ Já cobertos por telas existentes (não são lacunas): Pontuação de leads (em 
 
 Diretrizes do Marcéllo: *"nao tem o botão salvar, veja como funciona no hubspot, usar esse mesmo pardrao para adição de novos itens"* (`[t287u]`), *"ao clicar em notas, tarefas, reunião, mais"* (`[t288u]`), *"veja a tela ao clicar na engrenagem do lado direito superior"* (`[t290u]`) e *"coloque tudo isso no roadmap"* (`[t289u]`).
 
-### 11.1. Painel de associação (Criar novo / Adicionar existente) — em andamento
-- [ ] Painel lateral reutilizável para associar Contatos, Empresas, Negócios e Chamados, no lugar dos modais antigos ("Associar contato" sem botão Salvar).
-- [ ] Aba **Adicionar existente**: busca no servidor (nome, e-mail, telefone, CNPJ, sem acentos), contador total, ordenação (recentemente adicionados), lista com caixas de seleção "Nome (e-mail)", já associados indicados, paginação com itens por página, rodapé **Salvar** (desabilitado até marcar) e **Cancelar**.
-- [ ] Aba **Criar novo**: E-mail, Nome e Sobrenome primeiro; demais campos (telefone, celular, cargo, área, proprietário, site) liberados após nome ou e-mail; botões **Criar**, **Criar e adicionar outro** e **Cancelar**. Se o e-mail buscado não existir, oferecer criar com ele preenchido.
-- [ ] Corrigir a busca que não encontrou `valmir.deus@la.nec.com`.
+### 11.1. Painel de associação (Criar novo / Adicionar existente)
+- [x] Painel lateral reutilizável para associar Contatos, Empresas, Negócios e Chamados, no lugar dos modais antigos ("Associar contato" sem botão Salvar).
+- [x] Aba **Adicionar existente**: busca no servidor (nome, e-mail, telefone, CNPJ, sem acentos), contador total, ordenação (recentemente adicionados), lista com caixas de seleção "Nome (e-mail)", já associados indicados, paginação com itens por página, rodapé **Salvar** (desabilitado até marcar) e **Cancelar**.
+- [x] Aba **Criar novo**: E-mail, Nome e Sobrenome primeiro; demais campos (telefone, celular, cargo, área, proprietário, site) liberados após nome ou e-mail; botões **Criar**, **Criar e adicionar outro** e **Cancelar**. Se o e-mail buscado não existir, oferecer criar com ele preenchido.
+- [x] Corrigir a busca que não encontrou `valmir.deus@la.nec.com`.
 
-### 11.2. Botões de atividade da ficha (Observação, E-mail, Chamada, Tarefa, Reunião, Mais) — em andamento
-- [ ] Janela flutuante base (minimizar, expandir, fechar, Esc fecha, uma aberta por vez, rascunho preservado ao minimizar), ancorada sobre a linha do tempo.
-- [ ] **Observação**: "Para" com o registro, editor com formatação, "Associado a N registros", opção "Criar uma tarefa para acompanhar em 2 dias úteis", botão **Criar observação**.
-- [ ] **Tarefa**: título, vencimento (padrão 2 dias úteis, 10:00), lembrete, repetição, tipo, prioridade, fila, atribuído a, observações, associações, botão **Criar tarefa**.
-- [ ] **Reunião (Programação)**: modal em duas colunas — à esquerda host, título, data, início e fim, participantes, local, lembretes por e-mail, descrição, associações e observação interna; à direita a agenda semanal do usuário (Hoje, setas, ocultar fins de semana, fuso de Brasília). Botões **Agendar reunião** e **Cancelar**.
-- [ ] **Mais**: menu com busca e registros manuais — SMS, correio postal, e-mail, chamada, mensagem do LinkedIn, mensagem do WhatsApp e reunião. Avaliar "Reordenar botões de atividade".
-- [ ] **E-mail** e **Chamada** no mesmo estilo de janela flutuante.
+### 11.2. Botões de atividade da ficha (Observação, E-mail, Chamada, Tarefa, Reunião, Mais)
+- [x] Janela flutuante base (minimizar, expandir, fechar, Esc fecha, uma aberta por vez, rascunho preservado ao minimizar), ancorada sobre a linha do tempo.
+- [x] **Observação**: "Para" com o registro, editor com formatação, "Associado a N registros", opção "Criar uma tarefa para acompanhar em 2 dias úteis", botão **Criar observação**.
+- [x] **Tarefa**: título, vencimento (padrão 2 dias úteis, 10:00), lembrete, repetição, tipo, prioridade, fila, atribuído a, observações, associações, botão **Criar tarefa**.
+- [x] **Reunião (Programação)**: modal em duas colunas — à esquerda host, título, data, início e fim, participantes, local, lembretes por e-mail, descrição, associações e observação interna; à direita a agenda semanal do usuário (Hoje, setas, ocultar fins de semana, fuso de Brasília). Botões **Agendar reunião** e **Cancelar**.
+- [x] **Mais**: menu com busca e registros manuais — SMS, correio postal, e-mail, chamada, mensagem do LinkedIn, mensagem do WhatsApp e reunião. Avaliar "Reordenar botões de atividade".
+- [x] **E-mail** e **Chamada** no mesmo estilo de janela flutuante.
 
 ### 11.3. Central de Configurações pela engrenagem (canto superior direito) — próxima rodada
 - [ ] Tela de configurações no padrão HubSpot: menu lateral com busca ("Pesquisar configurações") e grupos **Suas preferências** (Geral, Notificações) e **Gerenciamento de conta** (padrões da conta, usuários e equipes, registro de auditoria, integrações, privacidade e consentimento, segurança, IA, entre outros).
@@ -586,10 +586,10 @@ Diretrizes do Marcéllo: *"nao tem o botão salvar, veja como funciona no hubspo
 - [x] Título "Tickets/Chamados" que sobrou em `DealRecordDrawer.tsx` virou **STI HUB Desk Service**.
 - [x] GET de sessão de `/api/contacts` e `/api/deals` aplica o escopo de carteira (`portfolioScope`).
 - [x] Sync do ERP de origem (24/11): o principal continua no GC, porém a sync não recria nem apaga sozinha um registro em `recordTombstones` — pergunta ao admin se deve manter (recria com dados de origem e o tombstone sai) ou apagar (o tombstone permanece e a sync ignora).
-- [ ] Botões e cartões de atividade também em Contatos, Empresas e Chamados (hoje só na ficha do Negócio).
-- [ ] E-mail da ficha no editor novo (janela flutuante).
-- [ ] Reordenar os botões de atividade.
-- [ ] Imagem e anexo nas janelas de atividade (hoje aparecem como "em breve").
+- [x] Botões e cartões de atividade também em Contatos, Empresas e Chamados (hoje só na ficha do Negócio).
+- [x] E-mail da ficha no editor novo (janela flutuante).
+- [x] Reordenar os botões de atividade.
+- [ ] Imagem e anexo nas janelas de atividade (hoje aparecem como "em breve"). Conferido no lote 2: não há Vercel Blob privado nem `@vercel/blob` / `BLOB_READ_WRITE_TOKEN` no repositório; os botões permanecem desabilitados com essa explicação e nenhuma variável de ambiente foi criada.
 - [ ] Sem decisão: cor `#C24E00` (`b5a64c0`).
 - [ ] Sem decisão: tecla Esc (`ba438d5`).
 - [ ] Sem decisão: respostas ao Fiscal.

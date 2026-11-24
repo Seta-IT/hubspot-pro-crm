@@ -270,10 +270,12 @@ describe('compositor de e-mail — permissão, variáveis e UI', () => {
     assert.doesNotMatch(modal, /Endereço da imagem/);
     assert.match(modal, /inlineImages/);
 
+    const dock = SRC('src/app/components/RecordActivityDock.tsx');
     assert.match(section, /CrmEmailComposerModal/);
-    assert.match(drawer, /CrmEmailComposerModal/);
-    assert.match(contacts, /CrmEmailComposerModal|CrmRecordEmailSection/);
-    assert.match(contactDrawer, /CrmEmailComposerModal|CrmRecordEmailSection/);
+    assert.match(dock, /CrmEmailComposerModal/);
+    assert.match(drawer, /RecordActivityDock/);
+    assert.match(contacts, /CrmEmailComposerModal|CrmRecordEmailSection|RecordActivityDock/);
+    assert.match(contactDrawer, /CrmEmailComposerModal|CrmRecordEmailSection|RecordActivityDock/);
     assert.match(drawer, /canSendEmail/);
     assert.match(contacts, /canSendEmail|canSendContactEmail/);
   });

@@ -499,6 +499,7 @@ export default function GlobalHeaderSearch({
         system: 'CRM',
         title: `${c.firstName} ${c.lastName}`.trim(),
         subtitle: `Contato • CRM • ${c.email || c.phone || 'Sem e-mail'}${compName ? ` • ${compName}` : ''}`,
+        searchHaystack: [c.firstName, c.lastName, c.email, c.phone, c.normalizedPhone, compName].filter(Boolean).join(' '),
         rawRecord: c,
       });
     }

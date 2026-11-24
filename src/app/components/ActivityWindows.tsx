@@ -52,6 +52,7 @@ import {
   type DueOptionId,
   type MoreOptionId,
 } from '../lib/activity-composer';
+import { ACTIVITY_ATTACHMENT_UNAVAILABLE_REASON } from '../lib/activity-button-order';
 
 export type TimelinePayload = ReturnType<typeof buildNotePayload> | ReturnType<typeof buildLogPayload> | ReturnType<typeof buildMeetingPayload>;
 export type TaskPayload = ReturnType<typeof buildTaskPayload>;
@@ -136,11 +137,12 @@ export function RichTextArea({ placeholder, onChange, testId, minHeight = 140 }:
     setEmpty(!text.trim());
     onChange(text);
   };
-  const Btn = ({ label, onClick, children, disabled }: { label: string; onClick?: () => void; children: React.ReactNode; disabled?: boolean }) => (
+  const Btn = ({ label, onClick, children, disabled, title, testId }: { label: string; onClick?: () => void; children: React.ReactNode; disabled?: boolean; title?: string; testId?: string }) => (
     <button
       type="button"
-      title={disabled ? `${label} (em breve)` : label}
+      title={title || (disabled ? `${label} (em breve)` : label)}
       aria-label={label}
+      data-testid={testId}
       disabled={disabled}
       onMouseDown={(e) => e.preventDefault()}
       onClick={onClick}
@@ -194,10 +196,10 @@ export function RichTextArea({ placeholder, onChange, testId, minHeight = 140 }:
         >
           <Link2 className="w-4 h-4" />
         </Btn>
-        <Btn label="Imagem" disabled>
+        <Btn label="Imagem" disabled title={ACTIVITY_ATTACHMENT_UNAVAILABLE_REASON} testId="activity-image-btn">
           <ImageIcon className="w-4 h-4" />
         </Btn>
-        <Btn label="Anexo" disabled>
+        <Btn label="Anexo" disabled title={ACTIVITY_ATTACHMENT_UNAVAILABLE_REASON} testId="activity-attachment-btn">
           <Paperclip className="w-4 h-4" />
         </Btn>
         {moreOpen ? (

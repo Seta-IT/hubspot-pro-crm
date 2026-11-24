@@ -257,6 +257,10 @@ import {
   HOME_SCREEN_ALLOWLIST,
 } from '../app/lib/home-screen';
 import {
+  normalizeActivityButtonOrder,
+  parseActivityButtonOrderPatch,
+} from '../app/lib/activity-button-order';
+import {
   classifyRouteRequiredModule,
   isProposalMutationPath,
   isPublicStiHubPath,
@@ -14470,6 +14474,61 @@ export class CrmApiRouter {
           details: `Assistente de IA (${receipt.tipo}, confirmado pelo usuário): ${String(receipt.titulo).slice(0, 120)}. ${String(receipt.detalhe).slice(0, 900)}${receipt.registro ? ` Registro: ${String(receipt.registro).slice(0, 120)}.` : ''} Resultado HTTP ${receipt.status}.`,
         });
         return { status: 201, body: { data: { id: entry.id } } };
+      }
+
+
+      // ======================================================================
+      // ORDEM DOS BOTOES DE ATIVIDADE (por usuario) - /api/me/activity-button-order
+      // Sessao MFA obrigatoria; allowlist fixa dos ids; nao altera homeScreen.
+      // ======================================================================
+      if (cleanPath === '/api/me/activity-button-order') {
+        const prefToken = query._sessionToken;
+        const prefSession = prefToken ? this.repo.resolveSessionFromToken(prefToken) : null;
+        if (!prefSession || !prefSession.authenticated || !prefSession.mfaVerified) {
+          return {
+            status: 401,
+            body: {
+              error: 'Sessão corporativa STI-hub com MFA obrigatória.',
+              code: 'MFA_AUTH_REQUIRED',
+            },
+          };
+        }
+        const actor = prefSession.user;
+        if (method === 'GET') {
+          return {
+            status: 200,
+            body: { data: { userId: actor.id, activityButtonOrder: normalizeActivityButtonOrder(actor.activityButtonOrder) } },
+          };
+        }
+        if (method !== 'PATCH') {
+          return { status: 405, body: { error: 'Método não permitido.', code: 'METHOD_NOT_ALLOWED' } };
+        }
+        const prefBody = { ...(body as Record<string, unknown>) };
+        delete prefBody._sessionToken;
+        delete prefBody._reconcileJournal;
+        const parsed = parseActivityButtonOrderPatch(prefBody);
+        if (!parsed.ok) {
+          return { status: 400, body: { error: parsed.error, code: parsed.code } };
+        }
+        const res = this.repo.setUserActivityButtonOrder(actor.id, parsed.order);
+        if (!res.ok || !res.user) {
+          return { status: 404, body: { error: 'Usuário não encontrado na matriz IAM.', code: 'USER_NOT_FOUND' } };
+        }
+        this.repo.appendSecurityAuditLog({
+          actorEmail: actor.email,
+          actorName: actor.name,
+          actorRole: prefSession.role.id,
+          action: 'IAM_USER_ACTIVITY_BUTTON_ORDER_UPDATED',
+          module: 'IAM_RBAC',
+          resource: 'PATCH /api/me/activity-button-order',
+          status: 'SUCCESS',
+          ipAddress: query._clientIp,
+          details: `${actor.email} alterou a ordem dos botões de atividade da ficha.`,
+        });
+        return {
+          status: 200,
+          body: { data: { userId: res.user.id, activityButtonOrder: normalizeActivityButtonOrder(res.user.activityButtonOrder) } },
+        };
       }
 
       // ======================================================================

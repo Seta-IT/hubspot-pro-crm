@@ -206,3 +206,72 @@ export function buildDealAssociationPatch(
   patch.customProperties = cp;
   return patch;
 }
+
+// --------------------------------------------------------------------------------------
+// Associacoes nas fichas de contato, empresa e chamado. Contato e empresa guardam extras
+// em customProperties.associated*Ids (mesmo contrato do negocio). O chamado so tem os
+// FKs principais (contactId, companyId, dealId) — sem customProperties no ServiceTicket.
+// --------------------------------------------------------------------------------------
+export type AssociationOrigin = 'deal' | 'contact' | 'company' | 'ticket';
+
+export function listAssociatedIds(
+  origin: AssociationOrigin,
+  record: {
+    id: string;
+    contactId?: string | null;
+    companyId?: string | null;
+    dealId?: string | null;
+    customProperties?: Record<string, unknown> | null;
+  },
+  kind: AssociationKind
+): string[] {
+  const primary =
+    kind === 'contacts'
+      ? record.contactId || null
+      : kind === 'companies'
+        ? record.companyId || null
+        : kind === 'deals' && origin === 'ticket'
+          ? record.dealId || null
+          : null;
+  const extras = record.customProperties ? readAssocIds(record.customProperties, kind) : [];
+  return Array.from(new Set([primary, ...extras].filter((id): id is string => Boolean(id) && id !== record.id)));
+}
+
+export function buildOriginAssociationPatch(
+  origin: AssociationOrigin,
+  record: {
+    id: string;
+    contactId?: string | null;
+    companyId?: string | null;
+    dealId?: string | null;
+    customProperties?: Record<string, unknown> | null;
+  },
+  kind: AssociationKind,
+  ids: string[]
+): Record<string, unknown> {
+  const add = Array.from(new Set(ids.map((id) => String(id || '').trim()).filter((id) => id && id !== record.id)));
+  if (origin === 'deal') return buildDealAssociationPatch(record, kind, ids);
+
+  if (origin === 'ticket') {
+    const patch: Record<string, unknown> = {};
+    if (kind === 'contacts') patch.contactId = add[0] || null;
+    if (kind === 'companies') patch.companyId = add[0] || null;
+    if (kind === 'deals') patch.dealId = add[0] || null;
+    return patch;
+  }
+
+  const cp = { ...(record.customProperties || {}) } as Record<string, unknown>;
+  const patch: Record<string, unknown> = {};
+
+  if (origin === 'contact' && kind === 'companies') {
+    patch.companyId = add[0] || null;
+    const primary = (patch.companyId as string) || null;
+    cp[DEAL_ASSOC_KEYS.companies] = add.filter((id) => id !== primary);
+  } else if (origin === 'company' && kind === 'contacts') {
+    cp[DEAL_ASSOC_KEYS.contacts] = add;
+  } else {
+    cp[DEAL_ASSOC_KEYS[kind]] = add;
+  }
+  patch.customProperties = cp;
+  return patch;
+}

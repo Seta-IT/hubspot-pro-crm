@@ -4,7 +4,7 @@ import { CannotDeleteModal } from './CannotDeleteModal';
 import ContactFieldSelect from './ContactFieldSelect';
 import { CONTACT_DEPARTMENT_KIND, CONTACT_POSITION_KIND } from '../lib/contact-field-lists';
 
-import React, { useState, useEffect } from 'react';
+import React, { useMemo, useState, useEffect } from 'react';
 import {
   Users,
   Building2,
@@ -22,7 +22,7 @@ import {
   CheckSquare,
   Mail,
 } from 'lucide-react';
-import { BuyingRoleType, Company, Contact, CrmTask, Deal, LifecycleStage, TimelineEvent } from '../../db/types';
+import { BuyingRoleType, Company, Contact, CrmTask, Deal, LifecycleStage, ServiceTicket, TimelineEvent } from '../../db/types';
 import { calculateContactCompleteness, CompletenessResult } from '../../modules/data-health/completeness';
 import { formatDocumentByPersonType, validateDocumentByPersonType } from '../../modules/data-health/validators';
 import ContactDetailDrawer, { DetailedContactResponse } from './ContactDetailDrawer';
@@ -32,6 +32,10 @@ import CrmRecordAuditHistory from './CrmRecordAuditHistory';
 import CrmRecordEmailSection, { CrmEmailComposerModal } from './email/CrmRecordEmailSection';
 import AssocRecordCard from './AssocRecordCard';
 import { enrichmentFeedbackMessage } from '../lib/contact-record';
+import RecordActivityDock from './RecordActivityDock';
+import RecordAssociationCards from './RecordAssociationCards';
+import { buildOriginAssociationPatch, listAssociatedIds, type AssociationKind } from '../lib/association-panel';
+import type { TaskPayload, TimelinePayload } from './ActivityWindows';
 import HubSpotTasksQueueView from './HubSpotTasksQueueView';
 import CompaniesListView from './company-record/CompaniesListView';
 import { displayContactEmail, contactEmailForRead } from '../../modules/data-health/invented-contact-email';
@@ -144,6 +148,9 @@ interface ContactsCompaniesTabProps {
   canViewCompanies?: boolean;
   canViewDeals?: boolean;
   onShowToast?: (msg: string) => void;
+  deals?: Deal[];
+  tickets?: ServiceTicket[];
+  currentUserName?: string | null;
 }
 
 export default function ContactsCompaniesTab({
@@ -181,6 +188,9 @@ export default function ContactsCompaniesTab({
   canViewCompanies = false,
   canViewDeals = false,
   onShowToast,
+  deals = [],
+  tickets = [],
+  currentUserName = null,
 }: ContactsCompaniesTabProps) {
   const [subView, setSubView] = useState<'CONTACTS' | 'COMPANIES' | 'TASKS'>(initialSubView || 'CONTACTS');
   const [refreshingList, setRefreshingList] = useState(false);
@@ -703,6 +713,68 @@ export default function ContactsCompaniesTab({
     }
     return true;
   });
+
+  const companyAssociatedContacts = useMemo(() => {
+    if (!companyDetail) return [] as Contact[];
+    const ids = new Set([
+      ...(companyDetail.contacts || []).map((c) => c.id),
+      ...listAssociatedIds('company', companyDetail, 'contacts'),
+    ]);
+    const byId = new Map([...(companyDetail.contacts || []), ...contacts].map((c) => [c.id, c]));
+    return [...ids].map((id) => byId.get(id)).filter(Boolean) as Contact[];
+  }, [companyDetail, contacts]);
+
+  const companyAssociatedDeals = useMemo(() => {
+    if (!companyDetail) return [] as Deal[];
+    const fromDetail = companyDetail.deals || [];
+    const ids = new Set([...fromDetail.map((d) => d.id), ...listAssociatedIds('company', companyDetail, 'deals')]);
+    const byId = new Map([...deals, ...fromDetail].map((d) => [d.id, d]));
+    return [...ids].map((id) => byId.get(id)).filter(Boolean) as Deal[];
+  }, [companyDetail, deals]);
+
+  const companyAssociatedTickets = useMemo(() => {
+    if (!companyDetail) return [] as ServiceTicket[];
+    const ids = new Set([
+      ...listAssociatedIds('company', companyDetail, 'tickets'),
+      ...tickets.filter((t) => t.companyId === companyDetail.id).map((t) => t.id),
+    ]);
+    const byId = new Map(tickets.map((t) => [t.id, t]));
+    return [...ids].map((id) => byId.get(id)).filter(Boolean) as ServiceTicket[];
+  }, [companyDetail, tickets]);
+
+  const createCompanyTimeline = async (payload: TimelinePayload) => {
+    const res = await fetch('/api/timeline', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    if (!res.ok) {
+      const json = await res.json().catch(() => ({}));
+      throw new Error(json.error || 'Não foi possível registrar a atividade.');
+    }
+    if (selectedCompanyId) await fetchCompanyDetail(selectedCompanyId);
+  };
+
+  const createCompanyTask = async (payload: TaskPayload) => {
+    const res = await fetch('/api/tasks', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    if (!res.ok) {
+      const json = await res.json().catch(() => ({}));
+      throw new Error(json.error || 'Não foi possível criar a tarefa.');
+    }
+    if (selectedCompanyId) await fetchCompanyDetail(selectedCompanyId);
+  };
+
+  const saveCompanyAssociations = async (kind: AssociationKind, ids: string[]) => {
+    if (!companyDetail) return;
+    const patch = buildOriginAssociationPatch('company', companyDetail, kind, ids);
+    await onUpdateCompany(companyDetail.id, patch);
+    await fetchCompanyDetail(companyDetail.id);
+  };
+
 
   return (
     <div className="space-y-4">
@@ -1352,6 +1424,9 @@ export default function ContactsCompaniesTab({
           canViewCompanies={canViewCompanies}
           canViewDeals={canViewDeals}
           onShowToast={onShowToast}
+          allDeals={deals}
+          allTickets={tickets}
+          currentUserName={currentUserName}
         />
       )}
 
@@ -1424,6 +1499,44 @@ export default function ContactsCompaniesTab({
                       <span>{enrichmentFeedback}</span>
                     </div>
                   )}
+
+                  <RecordActivityDock
+                    recordKind="company"
+                    recordId={companyDetail.id}
+                    recordLabel={companyDetail.name}
+                    initialAssoc={{ dealId: companyAssociatedDeals[0]?.id || null, contactId: companyAssociatedContacts[0]?.id || null, companyId: companyDetail.id }}
+                    candidates={[
+                      { kind: 'company', id: companyDetail.id, label: companyDetail.name },
+                      ...companyAssociatedContacts.map((c) => ({ kind: 'contact' as const, id: c.id, label: `${c.firstName || ''} ${c.lastName || ''}`.trim() || c.email || c.id })),
+                      ...companyAssociatedDeals.map((d) => ({ kind: 'deal' as const, id: d.id, label: d.title })),
+                    ]}
+                    defaultTo={companyAssociatedContacts[0]?.email || ''}
+                    suggestions={companyAssociatedContacts.map((c) => c.email).filter(Boolean) as string[]}
+                    contact={companyAssociatedContacts[0] ? { id: companyAssociatedContacts[0].id, email: companyAssociatedContacts[0].email, firstName: companyAssociatedContacts[0].firstName, lastName: companyAssociatedContacts[0].lastName, companyId: companyAssociatedContacts[0].companyId } : null}
+                    company={{ id: companyDetail.id, name: companyDetail.name, domain: companyDetail.domain }}
+                    deal={companyAssociatedDeals[0] ? { id: companyAssociatedDeals[0].id, title: companyAssociatedDeals[0].title, value: companyAssociatedDeals[0].value } : null}
+                    associatedContacts={companyAssociatedContacts}
+                    canSendEmail={canSendCompanyEmail}
+                    currentUserName={currentUserName}
+                    ownerOptions={SETA_OWNER_OPTIONS}
+                    onCreateTimeline={createCompanyTimeline}
+                    onCreateTask={createCompanyTask}
+                  />
+
+                  <RecordAssociationCards
+                    origin="company"
+                    associated={{ contacts: companyAssociatedContacts, deals: companyAssociatedDeals, tickets: companyAssociatedTickets }}
+                    hiddenKinds={['companies', ...(canViewContacts ? [] : ['contacts' as const]), ...(canViewDeals ? [] : ['deals' as const])]}
+                    canEdit
+                    canCreate={{ contacts: true, deals: true, tickets: true }}
+                    createDefaults={{
+                      contacts: { companyId: companyDetail.id },
+                      deals: { companyId: companyDetail.id, contactId: companyAssociatedContacts[0]?.id },
+                      tickets: { companyId: companyDetail.id, contactId: companyAssociatedContacts[0]?.id, description: `Aberto a partir da empresa ${companyDetail.name}` },
+                    }}
+                    currentUserName={currentUserName}
+                    onSave={saveCompanyAssociations}
+                  />
 
                   <form
                     onSubmit={handleSaveCompanyEdit}

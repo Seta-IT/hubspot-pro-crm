@@ -61,8 +61,12 @@ import {
   TicketSlaStatus,
   TicketStatus,
 } from '../../db/types';
-import { formatDateTimeBR, formatRelativeDays } from './ui-helpers';
-import { displayTicketCommentBody, displayTicketCompanyCnpj, displayTicketDescription, displayTicketSubject, looksLikeCnpjOrAccountQuery, ticketMatchesSearch } from '../lib/setadesk-ticket-search';
+import { formatDateTimeBR, formatRelativeDays, SETA_OWNER_OPTIONS } from './ui-helpers';
+import RecordActivityDock from './RecordActivityDock';
+import RecordAssociationCards from './RecordAssociationCards';
+import { buildOriginAssociationPatch, type AssociationKind } from '../lib/association-panel';
+import type { TaskPayload, TimelinePayload } from './ActivityWindows';
+import { displayTicketCommentBody, displayTicketCompanyCnpj, displayTicketDescription, displayTicketSubject, looksLikeCnpjOrAccountQuery, normalizeTicketSearchText, ticketMatchesSearch } from '../lib/setadesk-ticket-search';
 
 /** E1: tamanho da pagina das listas de chamados na tela. */
 const TICKET_LIST_PAGE_SIZE = 50;
@@ -168,6 +172,9 @@ interface ServiceDeskTabProps {
     }
   ) => Promise<void>;
   onRefreshTickets?: () => Promise<boolean | void> | void;
+  deals?: Deal[];
+  canSendEmail?: boolean;
+  currentUserName?: string | null;
 }
 
 const STATUS_COLUMNS: Array<{ id: TicketStatus; label: string; color: string }> = [
@@ -274,6 +281,9 @@ export default function ServiceDeskTab({
   onCreateOsFromTicket,
   onAddTicketComment,
   onRefreshTickets,
+  deals = [],
+  canSendEmail = false,
+  currentUserName = null,
 }: ServiceDeskTabProps) {
   const [viewMode, setViewMode] = useState<TicketsViewMode>(() => {
     if (typeof window !== 'undefined') {
@@ -1078,6 +1088,51 @@ export default function ServiceDeskTab({
       </>
     );
   };
+
+  const ticketContact = activeTicket?.contact || contacts.find((c) => c.id === activeTicket?.contactId) || null;
+  const ticketCompany = activeTicket?.company || companies.find((c) => c.id === activeTicket?.companyId) || null;
+  const ticketDeal = deals.find((d) => d.id === activeTicket?.dealId) || null;
+
+  const createTicketTimeline = async (payload: TimelinePayload) => {
+    if (!activeTicket) return;
+    const res = await fetch('/api/timeline', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    if (!res.ok) {
+      const json = await res.json().catch(() => ({}));
+      throw new Error(json.error || 'Não foi possível registrar a atividade.');
+    }
+    const summary = [payload.title, payload.body].filter(Boolean).join('\n');
+    if (summary) {
+      await onAddTicketComment(activeTicket.id, {
+        author: currentUserName || 'Agente',
+        authorRole: 'AGENT',
+        isInternal: true,
+        body: summary,
+      });
+    }
+  };
+
+  const createTicketTask = async (payload: TaskPayload) => {
+    const res = await fetch('/api/tasks', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    if (!res.ok) {
+      const json = await res.json().catch(() => ({}));
+      throw new Error(json.error || 'Não foi possível criar a tarefa.');
+    }
+  };
+
+  const saveTicketAssociations = async (kind: AssociationKind, ids: string[]) => {
+    if (!activeTicket) return;
+    const patch = buildOriginAssociationPatch('ticket', activeTicket, kind, ids);
+    await onUpdateTicket(activeTicket.id, patch);
+  };
+
 
   return (
     <div className="rounded-lg overflow-hidden border border-slate-300 shadow-md bg-[#f3f5f8]">
@@ -2015,6 +2070,48 @@ export default function ServiceDeskTab({
                   </span>
                 )}
               </div>
+
+              <RecordActivityDock
+                recordKind="ticket"
+                recordId={activeTicket.id}
+                recordLabel={displayTicketSubject(activeTicket.subject) || activeTicket.key}
+                initialAssoc={{ dealId: activeTicket.dealId, contactId: activeTicket.contactId, companyId: activeTicket.companyId }}
+                candidates={[
+                  ...(ticketContact ? [{ kind: 'contact' as const, id: ticketContact.id, label: `${ticketContact.firstName || ''} ${ticketContact.lastName || ''}`.trim() || ticketContact.email || ticketContact.id }] : []),
+                  ...(ticketCompany ? [{ kind: 'company' as const, id: ticketCompany.id, label: ticketCompany.name }] : []),
+                  ...(ticketDeal ? [{ kind: 'deal' as const, id: ticketDeal.id, label: ticketDeal.title }] : []),
+                ]}
+                defaultTo={ticketContact?.email || ''}
+                suggestions={ticketContact?.email ? [ticketContact.email] : []}
+                contact={ticketContact ? { id: ticketContact.id, email: ticketContact.email, firstName: ticketContact.firstName, lastName: ticketContact.lastName, companyId: ticketContact.companyId } : null}
+                company={ticketCompany ? { id: ticketCompany.id, name: ticketCompany.name, domain: ticketCompany.domain } : null}
+                deal={ticketDeal ? { id: ticketDeal.id, title: ticketDeal.title, value: ticketDeal.value } : null}
+                associatedContacts={ticketContact ? [ticketContact] : []}
+                canSendEmail={canSendEmail}
+                currentUserName={currentUserName}
+                ownerOptions={SETA_OWNER_OPTIONS}
+                onCreateTimeline={createTicketTimeline}
+                onCreateTask={createTicketTask}
+              />
+
+              <RecordAssociationCards
+                origin="ticket"
+                associated={{
+                  contacts: ticketContact ? [ticketContact] : [],
+                  companies: ticketCompany ? [ticketCompany] : [],
+                  deals: ticketDeal ? [ticketDeal] : [],
+                }}
+                hiddenKinds={['tickets']}
+                canEdit
+                canCreate={{ contacts: true, companies: true, deals: true }}
+                createDefaults={{
+                  contacts: { companyId: activeTicket.companyId },
+                  companies: {},
+                  deals: { contactId: activeTicket.contactId, companyId: activeTicket.companyId },
+                }}
+                currentUserName={currentUserName}
+                onSave={saveTicketAssociations}
+              />
 
               {/* Quick Stage Transition Buttons */}
               <div className="pt-2 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2">
