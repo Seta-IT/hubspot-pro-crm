@@ -68,6 +68,7 @@ import {
   parseAppLocation,
   type AppLocationRoute,
 } from './lib/app-location';
+import { parseRegistroDeepLink } from './lib/registro-deeplink';
 import { loadClientIamUsersOverride, migrateClientIamStorage } from './lib/auth';
 import { saveClientIamUserOverrideIfNewer } from './lib/iam-seal-cache';
 import CrmSidebar, { CrmModuleId } from './components/CrmSidebar';
@@ -1488,7 +1489,30 @@ export default function HubSpotProCrmApp() {
     if (!flowNav && appLoc) {
       applyAppLocation(appLoc);
     }
-    const locationAlreadyApplied = Boolean(flowNav || appLoc);
+    // Link de edição do assistente / busca: /?tela=...&proposta=&os=&chamado=...
+    // Não intercepta a página CRM da empresa/contato (?tela=CRM_COMPANY_RECORD&empresa=),
+    // que usa o mesmo parâmetro `empresa`.
+    const crmRecordPage = Boolean(
+      appLoc && (appLoc.tela === 'CRM_COMPANY_RECORD' || appLoc.tela === 'CRM_CONTACT_RECORD')
+    );
+    const registroNav =
+      typeof window !== 'undefined' && !flowNav && !crmRecordPage
+        ? parseRegistroDeepLink(window.location.search)
+        : null;
+    if (registroNav) {
+      if (registroNav.target.type === 'TICKET') {
+        if (systemHasAccess('CHAMADOS', access)) {
+          setInitialTicketIdForDrawer(registroNav.target.id);
+          setActiveModule('SERVICE_DESK');
+        }
+      } else if (systemHasAccess('ERP', access)) {
+        if (registroNav.secao) setErpInitialSection(registroNav.secao as GestaoClickMenuSection);
+        setErpTargetEntity(registroNav.target);
+        setErpNavigationTrigger((n) => n + 1);
+        setActiveModule('ERP_GESTAOCLICK');
+      }
+    }
+    const locationAlreadyApplied = Boolean(flowNav || appLoc || registroNav);
     const apply = (saved: HomeScreenId | null) => {
       setHomeScreenPreference(saved);
       const resolution = resolveInitialHomeScreen({ saved, access, deepLink });

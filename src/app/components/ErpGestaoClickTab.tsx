@@ -1086,6 +1086,7 @@ export default function ErpGestaoClickTab({
       const found = (erpData.serviceOrders || []).find((os) => os.id === id || os.code === id);
       if (found) {
         setOsSearch(found.code);
+        setOsEditor({ isNew: false, order: found });
       } else if (query) {
         setOsSearch(query);
       }

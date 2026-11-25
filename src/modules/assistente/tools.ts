@@ -27,6 +27,7 @@ import {
   type FormaPagamento, type IndiceReajuste, type TipoProposta,
 } from './proposta-tipo';
 import { extrairIdentificadores, foldTexto, formatarCnpj, soDigitos, type Identificador } from './identificadores';
+import { acaoAbrirEdicao, hrefEdicaoRegistro, idRegistroCriado } from '../../app/lib/registro-deeplink';
 
 export type ApiCallRequest = { method: 'GET' | 'POST' | 'PATCH'; path: string; body?: Record<string, unknown> };
 export type ApiCallResponse = { status: number; body: any };
@@ -117,6 +118,16 @@ export interface AssistenteTool<A = any> {
   coagir?(args: any): any;
   /** Antes do zod: pergunta ao usuario o que falta (ex.: o tipo da proposta), ou null. */
   faltando?(args: any): string | null;
+}
+
+/** Anexa o botão/link de edição quando o registro criado tem id. */
+function comLinkEdicao(r: Extract<ToolResult, { ok: true }>): Extract<ToolResult, { ok: true }> {
+  if (!r.registro || !r.registro.id) return r;
+  const acao = acaoAbrirEdicao(r.registro);
+  if (!acao) return r;
+  const ja = Array.isArray(r.acoes) ? r.acoes : [];
+  if (ja.some((a) => a.tipo === 'abrir' && 'href' in a && a.href === acao.href)) return r;
+  return { ...r, acoes: [acao, ...ja] };
 }
 
 // ---------------------------------------------------------------------------
@@ -977,14 +988,15 @@ const criarRascunhoProposta: AssistenteTool<PropostaArgs> = {
     const res = await api({ method: 'POST', path: '/api/erp/proposals', body });
     if (res.status < 200 || res.status >= 300) return apiError(res, 'criar a proposta');
     const p = res.body?.data || {};
-    return {
+    const id = idRegistroCriado(p.id, p.code);
+    return comLinkEdicao({
       ok: true,
       mensagem: `Rascunho de proposta ${p.code ? `#${p.code} ` : ''}(${ROTULO_TIPO_PROPOSTA[a.tipo_proposta]}) criado para ${cut(emp.company.name, 60)}. Nada foi enviado ao cliente.`,
-      registro: { tipo: 'proposta', id: String(p.id || ''), codigo: p.code ? String(p.code) : undefined },
+      registro: { tipo: 'proposta', id, codigo: p.code ? String(p.code) : undefined },
       // t195u: depois do Confirmar, os links do rascunho (abrir, Versão contrato, PDF) já aparecem.
       acoes: acoesProposta({ ...p, status: p.status || 'RASCUNHO' }),
       resumoParaModelo: `Rascunho de proposta criado (código ${p.code || 'n/d'}, tipo ${a.tipo_proposta}). Não crie outra para o mesmo pedido.`,
-    };
+    });
   },
 };
 
@@ -1055,12 +1067,13 @@ const abrirChamado: AssistenteTool<ChamadoArgs> = {
     });
     if (res.status < 200 || res.status >= 300) return apiError(res, 'abrir o chamado');
     const t = res.body?.data || {};
-    return {
+    const id = idRegistroCriado(t.id, t.key);
+    return comLinkEdicao({
       ok: true,
       mensagem: `Chamado ${t.key || ''} aberto: ${cut(a.assunto, 80)}.${aviso}`.replace('  ', ' '),
-      registro: { tipo: 'chamado', id: String(t.id || ''), codigo: t.key ? String(t.key) : undefined },
+      registro: { tipo: 'chamado', id, codigo: t.key ? String(t.key) : undefined },
       resumoParaModelo: `Chamado aberto (chave ${t.key || 'n/d'}).`,
-    };
+    });
   },
 };
 
@@ -1167,12 +1180,13 @@ const abrirOs: AssistenteTool<OsArgs> = {
     });
     if (res.status < 200 || res.status >= 300) return apiError(res, 'abrir a ordem de serviço');
     const os = res.body?.data || {};
-    return {
+    const osId = idRegistroCriado(os.id, id, os.code, code);
+    return comLinkEdicao({
       ok: true,
       mensagem: `OS #${os.code || code} aberta para ${cut(emp.company.name, 60)}, situação Em aberto.`,
-      registro: { tipo: 'ordem_servico', id: String(os.id || id), codigo: String(os.code || code) },
+      registro: { tipo: 'ordem_servico', id: osId, codigo: String(os.code || code) },
       resumoParaModelo: `Ordem de serviço aberta (código ${os.code || code}).`,
-    };
+    });
   },
 };
 
@@ -1595,12 +1609,13 @@ const editarProposta: AssistenteTool<EditarPropostaArgs> = {
     const put = await api({ method: 'PATCH', path: `/api/erp/proposals/${encodeURIComponent(a.alvo.id)}`, body: { ...ed.patch, expectedUpdatedAt: a.alvo.updatedAt } });
     if (put.status < 200 || put.status >= 300) return apiError(put, 'gravar a proposta');
     const d = put.body?.data || {};
-    return {
+    const propId = idRegistroCriado(d.id, p.id, p.code);
+    return comLinkEdicao({
       ok: true,
       mensagem: `Proposta ${numeroProposta(p)} atualizada. Total do contrato: ${formatBRL(d.totalContractValue ?? ed.depois.totalContractValue)}. Nada foi enviado ao cliente.${propostaDoGestaoClick(p) ? ' A alteração ficou só no STI HUB ERP; o sistema de origem não foi alterado.' : ''}`,
-      registro: { tipo: 'proposta', id: String(p.id), codigo: String(p.code || '') },
+      registro: { tipo: 'proposta', id: propId, codigo: String(p.code || '') },
       resumoParaModelo: `Proposta ${numeroProposta(p)} atualizada (${ed.mudancas.length} mudanças). Não repita a edição.`,
-    };
+    });
   },
 };
 
@@ -2046,7 +2061,8 @@ export function detalhesProposta(p: any): DetalheRegistro[] {
 export function acoesProposta(p: any): AcaoRegistro[] {
   const id = String(p?.id || '').trim();
   if (!id) return [];
-  const out: AcaoRegistro[] = [{ tipo: 'abrir', rotulo: 'Abrir no sistema', alvo: { type: 'PROPOSAL', id }, href: '/?tela=ERP_PROPOSALS' }];
+  const href = hrefEdicaoRegistro('proposta', id) || '/?tela=ERP_PROPOSALS';
+  const out: AcaoRegistro[] = [{ tipo: 'abrir', rotulo: 'Abrir no STI HUB ERP', alvo: { type: 'PROPOSAL', id }, href }];
   // Emitir o link de um RASCUNHO muda a situacao para Enviada (regra da rota): o chat nao faz isso.
   if (String(p?.status || '') === 'RASCUNHO') {
     out.push({ tipo: 'aviso', rotulo: 'Rascunho: o link do cliente sai quando a proposta for enviada (gerar o link pela lista muda a situação para Enviada).' });
@@ -2156,12 +2172,12 @@ function fichaDoAchado(x: Achado): { detalhes: DetalheRegistro[]; acoes: AcaoReg
     case 'Contrato':
       return {
         detalhes: detalhesContrato(b),
-        acoes: id ? [{ tipo: 'abrir', rotulo: 'Abrir no sistema', alvo: { type: 'CONTRACT', id }, href: '/?tela=ERP_CONTRACTS' }] : [],
+        acoes: id ? [{ tipo: 'abrir', rotulo: 'Abrir no STI HUB ERP', alvo: { type: 'CONTRACT', id }, href: hrefEdicaoRegistro('contrato', id) || '/?tela=ERP_CONTRACTS' }] : [],
         registro: { tipo: 'contrato', id, codigo: b.contractNumber ? String(b.contractNumber) : undefined },
       };
     case 'Fatura':
     case 'Nota fiscal': {
-      const acoes: AcaoRegistro[] = id ? [{ tipo: 'abrir', rotulo: 'Abrir no sistema', alvo: { type: 'INVOICE', id }, href: '/?tela=ERP_OVERVIEW' }] : [];
+      const acoes: AcaoRegistro[] = id ? [{ tipo: 'abrir', rotulo: 'Abrir no STI HUB ERP', alvo: { type: 'INVOICE', id }, href: hrefEdicaoRegistro(ehNotaFiscal(b) ? 'nota' : 'fatura', id) || '/?tela=ERP_OVERVIEW' }] : [];
       if (id && !ehNotaFiscal(b) && !['RASCUNHO', 'CANCELADA'].includes(String(b.status || ''))) {
         acoes.push({ tipo: 'link_cliente_fatura', rotulo: 'Copiar link da fatura (cliente)', faturaId: id });
       }
@@ -2170,19 +2186,19 @@ function fichaDoAchado(x: Achado): { detalhes: DetalheRegistro[]; acoes: AcaoReg
     case 'OS':
       return {
         detalhes: detalhesOs(b),
-        acoes: id ? [{ tipo: 'abrir', rotulo: 'Abrir no sistema', alvo: { type: 'SERVICE_ORDER', id, query: String(b.code || '') }, href: '/?tela=ERP_OVERVIEW' }] : [],
+        acoes: id ? [{ tipo: 'abrir', rotulo: 'Abrir no STI HUB ERP', alvo: { type: 'SERVICE_ORDER', id, query: String(b.code || '') }, href: hrefEdicaoRegistro('ordem_servico', id) || '/?tela=ERP_OVERVIEW' }] : [],
         registro: { tipo: 'ordem_servico', id, codigo: b.code ? String(b.code) : undefined },
       };
     case 'Chamado':
       return {
         detalhes: detalhesChamado(b),
-        acoes: id ? [{ tipo: 'abrir', rotulo: 'Abrir no STI HUB Desk Service', alvo: { type: 'TICKET', id, query: String(b.key || '') }, href: '/?tela=CHAMADOS_QUEUE' }] : [],
+        acoes: id ? [{ tipo: 'abrir', rotulo: 'Abrir no STI HUB Desk Service', alvo: { type: 'TICKET', id, query: String(b.key || '') }, href: hrefEdicaoRegistro('chamado', id) || '/?tela=CHAMADOS_QUEUE' }] : [],
         registro: { tipo: 'chamado', id, codigo: b.key ? String(b.key) : undefined },
       };
     case 'Cliente':
       return {
         detalhes: detalhesEmpresa(b),
-        acoes: id ? [{ tipo: 'abrir', rotulo: 'Abrir cadastro', alvo: { type: 'CUSTOMER', id }, href: '/?tela=ERP_OVERVIEW' }] : [],
+        acoes: id ? [{ tipo: 'abrir', rotulo: 'Abrir cadastro no STI HUB ERP', alvo: { type: 'CUSTOMER', id }, href: hrefEdicaoRegistro('cliente', id) || '/?tela=ERP_OVERVIEW' }] : [],
       };
     default:
       return { detalhes: [], acoes: [] };
