@@ -168,6 +168,14 @@ export function toIsoDate(v: unknown): string {
   return '';
 }
 
+/** 'YYYY-MM-DD' ou 'DD/MM/YYYY' => 'DD/MM/YYYY' (ou '' se nao reconhecer). */
+export function isoToBr(v: unknown): string {
+  const iso = toIsoDate(v);
+  if (!iso) return '';
+  const [y, m, d] = iso.split('-');
+  return `${d}/${m}/${y}`;
+}
+
 export function formatBRL(n: unknown): string {
   const v = Number(n);
   if (!Number.isFinite(v)) return '-';
@@ -1063,11 +1071,15 @@ const PRIORIDADE_OS: Record<string, string> = { baixa: 'BAIXA', normal: 'NORMAL'
 const osSchema = z
   .object({
     cliente: shortText(120),
-    descricao: shortText(2000),
+    descricao: z.string().trim().max(2000).optional(),
     tecnico: z.string().trim().max(80).optional(),
     prioridade: z.enum(['baixa', 'normal', 'alta', 'critica']).optional(),
     equipamento: z.string().trim().max(120).optional(),
     numero_serie: z.string().trim().max(60).optional(),
+    /** Periodo de medicao (AAAA-MM-DD), como na tela da OS. */
+    periodo_de: isoDate.optional(),
+    periodo_ate: isoDate.optional(),
+    valor: z.number().min(0).max(100_000_000).optional(),
   })
   .strict();
 type OsArgs = z.infer<typeof osSchema>;
@@ -1077,7 +1089,7 @@ const abrirOs: AssistenteTool<OsArgs> = {
   rotas: ['GET /api/companies', 'GET /api/erp/overview', 'POST /api/erp/service-orders'],
   disponivel: (u) => u.moduleAccess.erp,
   preparar: prepararCliente,
-  descricao: 'Abre uma ordem de serviço (OS) "Em aberto" no ERP para uma empresa cliente cadastrada.',
+  descricao: 'Abre uma ordem de serviço (OS) "Em aberto" no ERP para uma empresa cliente cadastrada, com período de medição e valor quando informados. Use esta ferramenta para GERAR/CRIAR/ABRIR uma OS nova; não use buscar.',
   tipo: 'gravacao',
   parameters: {
     type: 'object',
@@ -1088,17 +1100,30 @@ const abrirOs: AssistenteTool<OsArgs> = {
       prioridade: { type: 'string', enum: ['baixa', 'normal', 'alta', 'critica'] },
       equipamento: { type: 'string' },
       numero_serie: { type: 'string' },
+      periodo_de: { type: 'string', description: 'Início do período de medição (AAAA-MM-DD).' },
+      periodo_ate: { type: 'string', description: 'Fim do período de medição (AAAA-MM-DD).' },
+      valor: { type: 'number', description: 'Valor total da OS em reais (256.00).' },
     },
-    required: ['cliente', 'descricao'],
+    required: ['cliente'],
     additionalProperties: false,
   },
   schema: osSchema,
+  faltando: (a) => (!a || typeof a.cliente !== 'string' || !String(a.cliente).trim() ? 'Qual é o cliente da ordem de serviço?' : null),
+  coagir: (args) => {
+    const out: any = { ...(args || {}) };
+    if (out.periodo_de) out.periodo_de = toIsoDate(out.periodo_de) || out.periodo_de;
+    if (out.periodo_ate) out.periodo_ate = toIsoDate(out.periodo_ate) || out.periodo_ate;
+    if ('valor' in out) out.valor = parseNumeroBR(out.valor);
+    return out;
+  },
   modulos: () => ['erp'],
   resumo: (a) => ({
     titulo: 'Abrir ordem de serviço',
     linhas: [
       `Cliente: ${a.cliente}`,
-      `Descrição: ${cut(a.descricao, 240)}`,
+      `Descrição: ${cut(a.descricao || 'Ordem de serviço', 240)}`,
+      ...(a.periodo_de || a.periodo_ate ? [`Período de medição: ${a.periodo_de ? isoToBr(a.periodo_de) : '—'} a ${a.periodo_ate ? isoToBr(a.periodo_ate) : '—'}`] : []),
+      ...(a.valor !== undefined ? [`Valor: ${formatBRL(a.valor)}`] : []),
       `Prioridade: ${a.prioridade || 'normal'}`,
       ...(a.tecnico ? [`Técnico: ${a.tecnico}`] : []),
       ...(a.equipamento ? [`Equipamento: ${a.equipamento}`] : []),
@@ -1126,7 +1151,7 @@ const abrirOs: AssistenteTool<OsArgs> = {
         companyId: emp.company.id,
         companyName: emp.company.name,
         companyCnpj: emp.company.cnpj || '',
-        description: a.descricao,
+        description: a.descricao || 'Ordem de serviço',
         technicianName: a.tecnico || '',
         sellerName: '',
         priority: PRIORIDADE_OS[a.prioridade || 'normal'],
@@ -1134,7 +1159,9 @@ const abrirOs: AssistenteTool<OsArgs> = {
         serialNumber: a.numero_serie || '',
         entryDate: todayBr(),
         exitDate: '',
-        totalAmount: 0,
+        measurementPeriodStart: a.periodo_de ? isoToBr(a.periodo_de) : '',
+        measurementPeriodEnd: a.periodo_ate ? isoToBr(a.periodo_ate) : '',
+        totalAmount: a.valor ?? 0,
         technicalReport: '',
       },
     });

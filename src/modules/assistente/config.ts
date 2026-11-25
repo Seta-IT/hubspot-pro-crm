@@ -13,7 +13,7 @@ export interface AssistenteConfig {
   apiKey: string;
   model: string;
   fallbackModel: string;
-  /** Timeout da chamada ao modelo principal (ms). */
+  /** Timeout da chamada ao modelo principal (ms). Padrao 45 s (cabem principal+reserva no orcamento de 80 s). */
   timeoutMs: number;
   /**
    * Orcamento total da conversa com o OmniRoute (ms), principal + reserva. O reserva usa o
@@ -65,7 +65,7 @@ export function readAssistenteConfig(env: NodeJS.ProcessEnv = process.env): Assi
     apiKey,
     model: String(env.OMNIROUTE_MODEL || '').trim() || DEFAULT_OMNIROUTE_MODEL,
     fallbackModel: String(env.OMNIROUTE_FALLBACK_MODEL || '').trim() || DEFAULT_OMNIROUTE_FALLBACK_MODEL,
-    timeoutMs: clampInt(env.OMNIROUTE_TIMEOUT_MS, 25_000, 3_000, 60_000),
+    timeoutMs: clampInt(env.OMNIROUTE_TIMEOUT_MS, 45_000, 3_000, 60_000),
     totalBudgetMs: clampInt(env.OMNIROUTE_TOTAL_BUDGET_MS, DEFAULT_TOTAL_BUDGET_MS, 10_000, 85_000),
   };
 }

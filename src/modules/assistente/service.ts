@@ -26,6 +26,7 @@ import {
 } from './tools';
 import { signActionToken, verifyActionToken } from './confirmation';
 import { rotearPergunta, hojeIso } from './roteador';
+import { resolverPedidoOs } from './fluxo-os';
 import { resumoConhecimentoParaPrompt } from './conhecimento';
 import { exemplosDialogoParaPrompt } from './treinamento';
 import { avancarFluxo, fluxoSchema, respostaCurtaDeCampo, selecaoSchema, textoMemoriaSugestao, type SaidaFluxo } from './fluxo-proposta';
@@ -109,6 +110,7 @@ function systemPrompt(user: AssistenteUser, now: number, memorias = ''): string 
     `Hoje é ${hoje} (horário de Brasília). Módulos liberados para este usuário: ${mods}.`,
     'Entenda pedidos informais, com erros de digitação e sinônimos: orçamento = proposta; OS = O.S. = ordem de serviço; NF/NF-e/NFS-e/NFCom = nota fiscal; boleto/cobrança = fatura; cliente = empresa; chamado = ticket. Converta datas relativas (hoje, ontem, mês passado, semana passada, últimos 30 dias, outubro) para AAAA-MM-DD.',
     'Faça a ação que o usuário pediu. Para consulta, relatório, proposta, chamado ou OS, chame UMA ferramenta por resposta.',
+    'Para GERAR, CRIAR, ABRIR ou MONTAR uma ordem de serviço nova, use abrir_os com cliente, descricao, periodo_de, periodo_ate (AAAA-MM-DD) e valor (número). Nunca use buscar nem consultar nesse pedido: o sistema identifica o cliente no preparo e mostra o cartão de confirmação. Correção de nome ("não é X e sim Y") retoma abrir_os com o nome certo e o período/valor já ditos.',
     'Para achar qualquer registro por número, código prop-..., link colado (/proposta/..., /interno/proposta/..., /p/...), contrato, fatura, nota ou chave de 44 dígitos, OS, chave de chamado (ex.: SETA-123), CNPJ/CPF, e-mail, telefone ou nome parcial, use buscar. Se perguntarem por que algo "não abre" ou "não foi localizado", use buscar com contexto nao_abre. Nunca diga que não encontrou algo sem chamar uma ferramenta: você não vê os dados.',
     'Listas e relatórios: consultar/relatorio com a entidade certa (contratos, vendas, ordens_servico, empresas, fornecedores, contatos, faturas, notas_fiscais, contas_receber, contas_pagar, produtos, estoque, chamados, negocios) e situação quando dita (vencido, aberto, pago, ATIVO, ENCERRADO, sem estoque). Painel do mês (feitas x aprovadas, faturado): painel.',
     'Proposta ou orçamento existente (tem número, ex.: 4709): para ver, use consultar_propostas; para mudar (acrescentar item ou despesa, alterar quantidade, valor ou campos), use editar_proposta direto com o número, sem consultar antes. Nunca use consultar com entidade negocios para propostas ou orçamentos.',
@@ -250,6 +252,19 @@ export async function handleChat(rawBody: unknown, deps: AssistenteDeps): Promis
   // Proposta nova de serviço: primeiro o tipo, depois os campos do tipo (sem depender do modelo).
   const fluxo = fluxoNovaProposta(parsed.data.mensagens, deps.user);
   if (fluxo) return { status: 200, body: { tipo: 'texto', texto: fluxo } };
+
+  // OS nova: o servidor monta o rascunho (sem modelo). Evita timeout e a busca geral.
+  try {
+    const pedidoOs = resolverPedidoOs(parsed.data.mensagens, deps.now());
+    if (pedidoOs) {
+      if (!deps.user.moduleAccess.erp) {
+        return { status: 200, body: { tipo: 'texto', texto: 'Seu usuário não tem acesso ao módulo ERP, então não posso abrir ordem de serviço.' } };
+      }
+      return proporAcao('abrir_os', pedidoOs, '', deps, parsed.data.mensagens);
+    }
+  } catch {
+    // Segue o fluxo normal (roteador / modelo).
+  }
 
   // Roteador deterministico: duvidas do sistema e buscas/listas claras sem depender do modelo.
   // A ferramenta continua so PROPOSTA (cartao de confirmacao), igual a do modelo.
