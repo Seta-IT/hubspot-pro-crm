@@ -131,7 +131,7 @@ export interface SettingsNavItem {
   group: SettingsGroupId;
   groupLabel: string;
   /** Aba de "Geral" (Suas preferências). */
-  preferenciasTab?: 'PERFIL' | 'EMAIL' | 'SEGURANCA';
+  preferenciasTab?: 'PERFIL' | 'EMAIL' | 'CHAMADAS' | 'CALENDARIO' | 'TAREFAS' | 'SEGURANCA' | 'AUTOMACAO';
   adminSubView?: AdminSubView;
   erpConfigSubId?: string;
   /** Sempre visível para o usuário autenticado (Minha Conta). */
@@ -1064,6 +1064,36 @@ export const SETTINGS_NAV_ITEMS: SettingsNavItem[] = [
     keywords: ['outlook', 'caixa', 'assinatura', 'mailbox'],
   },
   {
+    id: 'pref-chamadas',
+    label: 'Chamadas',
+    group: 'PREFERENCIAS',
+    groupLabel: 'Suas preferências',
+    preferenciasTab: 'CHAMADAS',
+    alwaysForUser: true,
+    screenKey: 'settings:PREFERENCIAS_CHAMADAS',
+    keywords: ['chamadas', 'ligação', 'telefone', 'ddi'],
+  },
+  {
+    id: 'pref-calendario',
+    label: 'Calendário',
+    group: 'PREFERENCIAS',
+    groupLabel: 'Suas preferências',
+    preferenciasTab: 'CALENDARIO',
+    alwaysForUser: true,
+    screenKey: 'settings:PREFERENCIAS_CALENDARIO',
+    keywords: ['calendário', 'fuso', 'agenda', 'brasília'],
+  },
+  {
+    id: 'pref-tarefas',
+    label: 'Tarefas',
+    group: 'PREFERENCIAS',
+    groupLabel: 'Suas preferências',
+    preferenciasTab: 'TAREFAS',
+    alwaysForUser: true,
+    screenKey: 'settings:PREFERENCIAS_TAREFAS',
+    keywords: ['tarefas', 'lembrete', 'prazo'],
+  },
+  {
     id: 'pref-seguranca',
     label: 'Segurança',
     group: 'PREFERENCIAS',
@@ -1074,15 +1104,23 @@ export const SETTINGS_NAV_ITEMS: SettingsNavItem[] = [
     keywords: ['2fa', 'totp', 'senha', 'autenticador'],
   },
   {
+    id: 'pref-automacao',
+    label: 'Automação',
+    group: 'PREFERENCIAS',
+    groupLabel: 'Suas preferências',
+    preferenciasTab: 'AUTOMACAO',
+    alwaysForUser: true,
+    screenKey: 'settings:PREFERENCIAS_AUTOMACAO',
+    keywords: ['automação', 'workflow', 'resumo'],
+  },
+  {
     id: 'pref-notificacoes',
     label: 'Notificações',
     group: 'PREFERENCIAS',
     groupLabel: 'Suas preferências',
-    adminSubView: 'EMAIL_TEMPLATES',
-    erpConfigSubId: 'CFG_AVISOS',
-    requiresAdmin: true,
-    screenKey: 'settings:EMAIL_TEMPLATES',
-    keywords: ['avisos', 'notificações', 'e-mail'],
+    alwaysForUser: true,
+    screenKey: 'settings:PREFERENCIAS_NOTIFICACOES',
+    keywords: ['avisos', 'notificações', 'e-mail', 'resumo'],
   },
   {
     id: 'account-defaults',
@@ -1137,6 +1175,17 @@ export const SETTINGS_NAV_ITEMS: SettingsNavItem[] = [
     requiresAdmin: true,
     screenKey: 'settings:MIGRATION_CHECKLIST',
     keywords: ['gestaoclick', 'homologação', 'migração', 'integração'],
+  },
+  {
+    id: 'account-email-templates',
+    label: 'Modelos de e-mail',
+    group: 'CONTA',
+    groupLabel: 'Gerenciamento de conta',
+    adminSubView: 'EMAIL_TEMPLATES',
+    erpConfigSubId: 'CFG_AVISOS',
+    requiresAdmin: true,
+    screenKey: 'settings:EMAIL_TEMPLATES',
+    keywords: ['modelos', 'templates', 'avisos'],
   },
   {
     id: 'account-security',
@@ -1399,10 +1448,16 @@ export function isTargetActive(target: NavTarget, loc: CurrentNavLocation): bool
 }
 
 export function filterSettingsItems(items: SettingsNavItem[], query: string): SettingsNavItem[] {
-  const q = query.trim().toLowerCase();
+  const fold = (v: string) =>
+    v
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase()
+      .trim();
+  const q = fold(query);
   if (!q) return items;
   return items.filter((item) => {
-    const blob = `${item.label} ${item.groupLabel} ${item.keywords.join(' ')}`.toLowerCase();
+    const blob = fold(`${item.label} ${item.groupLabel} ${item.keywords.join(' ')}`);
     return blob.includes(q);
   });
 }
@@ -1426,7 +1481,12 @@ export function existingScreenKeys(tree: MenuTreeGroup[]): string[] {
     'service:PORTAL',
     'settings:PREFERENCIAS_PERFIL',
     'settings:PREFERENCIAS_EMAIL',
+    'settings:PREFERENCIAS_CHAMADAS',
+    'settings:PREFERENCIAS_CALENDARIO',
+    'settings:PREFERENCIAS_TAREFAS',
     'settings:PREFERENCIAS_SEGURANCA',
+    'settings:PREFERENCIAS_AUTOMACAO',
+    'settings:PREFERENCIAS_NOTIFICACOES',
     'settings:USERS_RBAC',
     'settings:COMPANY_EMITTER',
     'settings:ERP_GENERAL_SETTINGS',

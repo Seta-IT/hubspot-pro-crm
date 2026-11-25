@@ -83,10 +83,12 @@ describe('Outros caminhos para a Central e modelos de e-mail', () => {
     assert.ok(legacy.indexOf('centralAccess?.isAdmin !== true') > 0);
     assert.ok(legacy.indexOf('centralAccess?.isAdmin !== true') < legacy.indexOf('{/* HEADER BAR */}'));
   });
-  it('CRM: menu, pílula, menu do usuário e Minha Conta só levam à Central para admin', () => {
+  it('CRM: pílula e IAM da Central continuam só para admin; a engrenagem abre Configurações para qualquer usuário', () => {
     const page = src('src/app/page.tsx');
     assert.match(page, /const canOpenAdminCentralUi = adminCentralAccess\?\.isAdmin === true;/);
-    assert.match(page, /\{canOpenAdminCentralUi && \(\s*<button[\s\S]*?Configurações/);
+    assert.match(page, /data-testid="header-settings-gear"/);
+    assert.match(page, /openSettingsHub\('pref-geral'\)/);
+    assert.match(page, /openSettingsHub\(canOpenAdminCentralUi \? 'account-users' : 'pref-geral'\)/);
     assert.match(page, /filter\(\(pill\) => pill\.id !== 'ADMIN_RBAC' \|\| canOpenAdminCentralUi\)/);
     assert.match(page, /onSelectAdminRbac=\{canOpenAdminCentralUi \?/);
     assert.match(page, /onOpenAdminIam=\{canOpenAdminCentralUi \?/);

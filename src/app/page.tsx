@@ -2160,6 +2160,17 @@ export default function HubSpotProCrmApp() {
               <RefreshCw className={`w-3.5 h-3.5 ${loadingAll ? "animate-spin text-[#c9dafa]" : ""}`} />
             </button>
 
+            <button
+              type="button"
+              onClick={() => openSettingsHub('pref-geral')}
+              title="Configurações"
+              aria-label="Abrir configurações"
+              data-testid="header-settings-gear"
+              className="p-1.5 rounded-[4px] bg-white/10 hover:bg-white/15 border border-white/20 text-white transition cursor-pointer"
+            >
+              <Settings className="w-3.5 h-3.5" />
+            </button>
+
             <div className="relative">
               <button
                 type="button"
@@ -2214,19 +2225,17 @@ export default function HubSpotProCrmApp() {
                       <User className="w-4 h-4 text-slate-500 shrink-0" />
                       <span>Minha conta</span>
                     </button>
-                    {canOpenAdminCentralUi && (
                     <button
                       type="button"
                       onClick={() => {
                         setUserMenuOpen(false);
-                        openSettingsHub('account-users');
+                        openSettingsHub(canOpenAdminCentralUi ? 'account-users' : 'pref-geral');
                       }}
                       className="w-full text-left px-3 py-2 rounded-lg hover:bg-slate-50 font-semibold text-slate-700 flex items-center gap-2.5 cursor-pointer"
                     >
                       <Settings className="w-4 h-4 text-slate-500 shrink-0" />
                       <span>Configurações</span>
                     </button>
-                    )}
                     <div className="my-1 border-t border-slate-100" />
                     <button
                       type="button"

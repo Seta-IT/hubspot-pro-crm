@@ -261,6 +261,10 @@ import {
   parseActivityButtonOrderPatch,
 } from '../app/lib/activity-button-order';
 import {
+  normalizeProfilePreferences,
+  parseProfilePreferencesPatch,
+} from '../app/lib/profile-preferences';
+import {
   classifyRouteRequiredModule,
   isProposalMutationPath,
   isPublicStiHubPath,
@@ -14529,6 +14533,59 @@ export class CrmApiRouter {
           status: 200,
           body: { data: { userId: res.user.id, activityButtonOrder: normalizeActivityButtonOrder(res.user.activityButtonOrder) } },
         };
+      }
+
+
+      // ======================================================================
+      // PREFERENCIAS DE PERFIL (por usuario) - /api/me/profile-preferences
+      // Sessao MFA obrigatoria; allowlist fixa; vale so para o proprio usuario.
+      // ======================================================================
+      if (cleanPath === '/api/me/profile-preferences') {
+        const prefToken = query._sessionToken;
+        const prefSession = prefToken ? this.repo.resolveSessionFromToken(prefToken) : null;
+        if (!prefSession || !prefSession.authenticated || !prefSession.mfaVerified) {
+          return {
+            status: 401,
+            body: {
+              error: 'Sessão corporativa STI-hub com MFA obrigatória.',
+              code: 'MFA_AUTH_REQUIRED',
+            },
+          };
+        }
+        const actor = prefSession.user;
+        const payloadFor = (u: typeof actor) => {
+          const preferences = normalizeProfilePreferences(u.profilePreferences, { name: u.name, phone: u.phone });
+          return { userId: u.id, name: u.name, phone: u.phone || '', preferences };
+        };
+        if (method === 'GET') {
+          return { status: 200, body: { data: payloadFor(actor) } };
+        }
+        if (method !== 'PATCH') {
+          return { status: 405, body: { error: 'Método não permitido.', code: 'METHOD_NOT_ALLOWED' } };
+        }
+        const prefBody = { ...(body as Record<string, unknown>) };
+        delete prefBody._sessionToken;
+        delete prefBody._reconcileJournal;
+        const parsed = parseProfilePreferencesPatch(prefBody);
+        if (!parsed.ok) {
+          return { status: 400, body: { error: parsed.error, code: parsed.code } };
+        }
+        const res = this.repo.setUserProfilePreferences(actor.id, parsed.patch);
+        if (!res.ok || !res.user) {
+          return { status: 404, body: { error: 'Usuário não encontrado na matriz IAM.', code: 'USER_NOT_FOUND' } };
+        }
+        this.repo.appendSecurityAuditLog({
+          actorEmail: actor.email,
+          actorName: actor.name,
+          actorRole: prefSession.role.id,
+          action: 'IAM_USER_PROFILE_PREFERENCES_UPDATED',
+          module: 'IAM_RBAC',
+          resource: 'PATCH /api/me/profile-preferences',
+          status: 'SUCCESS',
+          ipAddress: query._clientIp,
+          details: `${actor.email} alterou as próprias preferências de perfil (${Object.keys(parsed.patch).join(', ')}).`,
+        });
+        return { status: 200, body: { data: payloadFor(res.user) } };
       }
 
       // ======================================================================

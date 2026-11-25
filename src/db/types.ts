@@ -2574,6 +2574,8 @@ export interface StiHubUserRecord {
   homeScreenUpdatedAt?: string | null;
   /** Ordem dos botoes de atividade da ficha, persistida por usuario (lote 2). */
   activityButtonOrder?: string[] | null;
+  /** Preferencias de perfil da Central de Configuracoes (lote 3); so do proprio usuario. */
+  profilePreferences?: Record<string, unknown> | null;
   lastLoginAt: string | null;
   createdAt: string;
   updatedAt: string;

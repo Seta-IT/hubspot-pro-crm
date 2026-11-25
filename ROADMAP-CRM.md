@@ -559,10 +559,10 @@ Diretrizes do Marcéllo: *"nao tem o botão salvar, veja como funciona no hubspo
 - [x] **Mais**: menu com busca e registros manuais — SMS, correio postal, e-mail, chamada, mensagem do LinkedIn, mensagem do WhatsApp e reunião. Avaliar "Reordenar botões de atividade".
 - [x] **E-mail** e **Chamada** no mesmo estilo de janela flutuante.
 
-### 11.3. Central de Configurações pela engrenagem (canto superior direito) — próxima rodada
-- [ ] Tela de configurações no padrão HubSpot: menu lateral com busca ("Pesquisar configurações") e grupos **Suas preferências** (Geral, Notificações) e **Gerenciamento de conta** (padrões da conta, usuários e equipes, registro de auditoria, integrações, privacidade e consentimento, segurança, IA, entre outros).
-- [ ] **Geral** com abas Perfil, E-mail, Chamadas, Calendário, Tarefas, Segurança e Automação. Perfil: foto, nome, sobrenome, idioma, formato de data/hora/número (Brasil) e telefone, valendo só para o usuário.
-- [ ] Reaproveitar a Central de Administração existente (seção 7) e o RBAC; nada de "Upgrade".
+### 11.3. Central de Configurações pela engrenagem (canto superior direito)
+- [x] Tela de configurações no padrão HubSpot: menu lateral com busca ("Pesquisar configurações") e grupos **Suas preferências** (Geral, Notificações) e **Gerenciamento de conta** (padrões da conta, usuários e equipes, registro de auditoria, integrações, privacidade e consentimento, segurança, IA, entre outros).
+- [x] **Geral** com abas Perfil, E-mail, Chamadas, Calendário, Tarefas, Segurança e Automação. Perfil: foto, nome, sobrenome, idioma, formato de data/hora/número (Brasil) e telefone, valendo só para o usuário.
+- [x] Reaproveitar a Central de Administração existente (seção 7) e o RBAC; nada de "Upgrade".
 
 ### 11.4. Assistente de IA — próximas funcionalidades (etapa 2)
 - [x] Consultar e editar propostas pelo número (no ar em 19/11/2026, main 1805460), incluindo as importadas do ERP de origem, com alteração só no STI-hub.

@@ -10085,6 +10085,55 @@ export class CrmRepository {
     return { ok: true, user: found, previous };
   }
 
+  setUserProfilePreferences(
+    userId: string,
+    patch: {
+      firstName?: string;
+      lastName?: string;
+      phone?: string;
+      language?: string;
+      dateFormat?: string;
+      timeFormat?: string;
+      numberFormat?: string;
+      notificationEmailTasks?: boolean;
+      notificationEmailMeetings?: boolean;
+      notificationEmailDigest?: boolean;
+      callsDefaultCountry?: string;
+      calendarTimeZone?: string;
+      calendarWeekStartsOn?: string;
+      taskDefaultReminder?: string;
+      automationDigest?: boolean;
+    }
+  ): { ok: boolean; user?: StiHubUserRecord; previousName?: string; previousPhone?: string | null } {
+    const rbac = this.ensureRbacState();
+    const q = String(userId || "").trim().toLowerCase();
+    const found = rbac.users.find((u) => u.id.toLowerCase() === q || u.email.toLowerCase() === q);
+    if (!found) return { ok: false };
+    const previousName = found.name;
+    const previousPhone = found.phone ?? null;
+    const current = { ...(found.profilePreferences || {}) } as Record<string, unknown>;
+    for (const [key, value] of Object.entries(patch)) {
+      if (value !== undefined) current[key] = value;
+    }
+    if (patch.firstName !== undefined || patch.lastName !== undefined) {
+      const first = String(patch.firstName !== undefined ? patch.firstName : current.firstName || "").trim();
+      const last = String(patch.lastName !== undefined ? patch.lastName : current.lastName || "").trim();
+      const joined = [first, last].filter(Boolean).join(" ");
+      if (joined) found.name = joined;
+      current.firstName = first;
+      current.lastName = last;
+    }
+    if (patch.phone !== undefined) {
+      found.phone = patch.phone;
+    }
+    found.profilePreferences = current;
+    found.updatedAt = new Date().toISOString();
+    this.markLocalIamChange(found.id);
+    this.save();
+    return { ok: true, user: found, previousName, previousPhone };
+  }
+
+
   /**
    * PATCH /api/auth/me: merge SO dos campos de self-service no registro do proprio usuario.
    * Nao usa upsertRbacUser (que aceita papel/permissoes). O chamador ja validou tudo.
