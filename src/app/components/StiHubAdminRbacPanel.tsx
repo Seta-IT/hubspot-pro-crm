@@ -215,7 +215,7 @@ export default function StiHubAdminRbacPanel({
   const [newUserCrmRole, setNewUserCrmRole] = useState<CrmAccountRole>('CRM_SALES_REP');
   const [newUserErpRole, setNewUserErpRole] = useState<ErpAccountRole>('ERP_COMMERCIAL');
   const [newUserTotpSecret, setNewUserTotpSecret] = useState<string>(() =>
-    generateTotpSecretBase32('novo.colaborador@setatelecom.com.br')
+    generateTotpSecretBase32()
   );
   const [activeCrudDomainTab, setActiveCrudDomainTab] = useState<'CRM' | 'ERP'>('CRM');
   const [selectedCrmRoleForCrud, setSelectedCrmRoleForCrud] = useState<CrmAccountRole>('CRM_SALES_MANAGER');
@@ -844,6 +844,11 @@ export default function StiHubAdminRbacPanel({
     }
   };
 
+  const openNewUserModal = () => {
+    setNewUserEmail('');
+    setShowNewUserModal(true);
+  };
+
   const handleCreateUserSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newUserName.trim() || !newUserEmail.trim()) return;
@@ -1030,7 +1035,7 @@ export default function StiHubAdminRbacPanel({
           </a>
           <button
             type="button"
-            onClick={() => setShowNewUserModal(true)}
+            onClick={openNewUserModal}
             className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#1e3a6e] hover:bg-[#162d57] text-white text-xs font-semibold shadow-xs cursor-pointer"
           >
             <Plus className="w-3.5 h-3.5" /> Novo usuário
@@ -1166,7 +1171,7 @@ export default function StiHubAdminRbacPanel({
               ))}
               <button
                 type="button"
-                onClick={() => setShowNewUserModal(true)}
+                onClick={openNewUserModal}
                 className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-[#1e3a6e] hover:bg-[#162d57] text-white text-xs font-semibold cursor-pointer"
               >
                 <Plus className="w-3.5 h-3.5" /> + Novo Usuário
@@ -3280,6 +3285,7 @@ export default function StiHubAdminRbacPanel({
                     value={newUserEmail}
                     onChange={(e) => setNewUserEmail(e.target.value)}
                     placeholder="rodrigo@setatelecom.com.br"
+                    autoComplete="off"
                     className="w-full px-3 py-2 rounded-lg border border-slate-300 font-mono"
                   />
                 </div>
@@ -3393,8 +3399,8 @@ export default function StiHubAdminRbacPanel({
                     src={buildTotpQrCodeSvgDataUrl(
                       buildOtpAuthUri({
                         secretBase32: newUserTotpSecret,
-                        email: newUserEmail.trim() || 'novo.colaborador@setatelecom.com.br',
-                        accountName: newUserName.trim() || 'Novo Colaborador',
+                        email: newUserEmail.trim(),
+                        accountName: newUserName.trim() || 'Novo colaborador',
                       }),
                       newUserTotpSecret
                     )}
@@ -3414,7 +3420,7 @@ export default function StiHubAdminRbacPanel({
                         type="button"
                         onClick={() =>
                           setNewUserTotpSecret(
-                            generateTotpSecretBase32(`user-${Date.now()}@setatelecom.com.br`)
+                            generateTotpSecretBase32()
                           )
                         }
                         className="px-2 py-0.5 rounded bg-white border border-slate-300 font-semibold cursor-pointer"
@@ -3428,40 +3434,8 @@ export default function StiHubAdminRbacPanel({
 
               {/* Habilitação por Módulo */}
               <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-2.5">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="font-semibold text-slate-900">
-                    Módulos Habilitados para o Novo Usuário (Individual ou Combinado):
-                  </div>
-                  <div className="flex flex-wrap gap-1">
-                    <button
-                      type="button"
-                      onClick={() => setNewUserModules(['CRM'])}
-                      className="px-2 py-1 rounded bg-white border border-slate-300 text-[10px] font-semibold cursor-pointer"
-                    >
-                      Apenas CRM
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setNewUserModules(['ERP'])}
-                      className="px-2 py-1 rounded bg-white border border-slate-300 text-[10px] font-semibold cursor-pointer"
-                    >
-                      Apenas ERP
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setNewUserModules(['CHAMADOS'])}
-                      className="px-2 py-1 rounded bg-white border border-slate-300 text-[10px] font-semibold cursor-pointer"
-                    >
-                      Apenas STI HUB Desk Service
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setNewUserModules(['CRM', 'ERP', 'CHAMADOS'])}
-                      className="px-2 py-1 rounded bg-[#0d2b4e] text-white text-[10px] font-semibold cursor-pointer"
-                    >
-                      CRM + ERP + STI HUB Desk Service
-                    </button>
-                  </div>
+                <div className="font-semibold text-slate-900">
+                  Módulos habilitados
                 </div>
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                   {(['CRM', 'ERP', 'CHAMADOS'] as StiHubMacroModule[]).map((mod) => {
