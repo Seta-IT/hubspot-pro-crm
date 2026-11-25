@@ -110,6 +110,76 @@ describe('inferGcProposalBudgetType — regra compartilhada do import e do sync'
     assert.equal(r.budgetType, 'PRODUTOS');
   });
 
+  it('"Proposta de Compra" prevalece sobre centro de custo LOCA e o modelo padrão nas observações (4674)', () => {
+    const r = inferGcProposalBudgetType({
+      nome_centro_custo: 'LOCAÇÃO DE EQUIPAMENTO',
+      introducao:
+        'Prazo estimado de entrega: 5 dias | Frete: R$ 0,00\nProposta de Compra | Valor total: R$ 6.640,00\nA disponibilidade dos produtos e os preços apresentados estão sujeitos a alterações sem aviso prévio.\nPara cotações expressas em dólar, os valores serão convertidos para BRL utilizando a PTAX.\nA Seta Telecom apresenta esta proposta para o fornecimento da solução descrita abaixo.',
+      observacoes:
+        'Os equipamentos serão enviados ao Contratante na modalidade de comodato. 2. A Prazo inicial da Locação será de XX meses, podendo ser prorrogado.',
+      produtos: [{ produto: { nome_produto: 'SFP-10G-SR' } }, { produto: { nome_produto: 'WS-C3850-48F-L' } }],
+    });
+    assert.equal(r.budgetType, 'PRODUTOS');
+    assert.equal(r.confidence, 'alta');
+    assert.equal(r.reason, 'proposta_compra_venda');
+    assert.equal(
+      inferGcContractMonths({
+        introducao: 'Proposta de Compra | Valor total: R$ 6.640,00',
+        observacoes: 'Prazo inicial da Locação será de XX meses',
+      }),
+      1
+    );
+  });
+
+  it('"Proposta de Venda Equipamento Seminovo" é Produto e ignora meses da garantia (3281)', () => {
+    const intro =
+      'Proposta de Venda Equipamento Seminovo\nValor total do equipamento: R$723.922,92\nPrazo de Entrega Estimado: 30 dias\nFrete por conta do destinatário\nGarantia balcão: 6 meses';
+    const r = inferGcProposalBudgetType({
+      nome_centro_custo: 'Locação de Equipamentos',
+      introducao: intro,
+      produtos: [{ produto: { nome_produto: 'Dell S5248F-ON' } }],
+    });
+    assert.equal(r.budgetType, 'PRODUTOS');
+    assert.equal(inferGcContractMonths({ introducao: intro }), 1);
+  });
+
+  it('"Proposta de Aquisição" prevalece sobre o centro de custo LOCA (3583)', () => {
+    const r = inferGcProposalBudgetType({
+      nome_centro_custo: 'Locação de Equipamentos',
+      introducao: 'Proposta de Aquisição - Proposta Comercial\nValor Total de R$ 38.223,00',
+      produtos: [{ produto: { nome_produto: 'Switch' } }],
+    });
+    assert.equal(r.budgetType, 'PRODUTOS');
+  });
+
+  it('"Proposta de vendas AWS" continua Serviço, não vira Produto', () => {
+    const r = inferGcProposalBudgetType({
+      introducao: 'Proposta de vendas AWS para contrato de 12 meses\nValores em Dólares',
+      servicos: [{ servico: { nome_servico: 'Instância AWS t2.small' } }],
+    });
+    assert.equal(r.budgetType, 'SERVICOS');
+    assert.equal(
+      inferGcContractMonths({ introducao: 'Proposta de vendas AWS para contrato de 12 meses' }),
+      12
+    );
+  });
+
+  it('venda + “Proposta de Locação – 36 meses” no mesmo texto comercial permanece Locação (4678)', () => {
+    const r = inferGcProposalBudgetType({
+      introducao:
+        'Prazo estimado de entrega: 5 dias | Frete: R$ 65,00\nSolução: Venda de Produtos\nProposta de Locação – 36 Meses\nValor mensal: R$ 60,00',
+      produtos: [{ produto: { nome_produto: 'Switch' } }],
+    });
+    assert.equal(r.budgetType, 'LOCACAO');
+    assert.equal(
+      inferGcContractMonths({
+        introducao:
+          'Solução: Venda de Produtos\nProposta de Locação – 36 Meses\nValor mensal: R$ 60,00',
+      }),
+      36
+    );
+  });
+
   it('naturezas fiscais seguem o tipo (sem padrão indevido de locação em produto)', () => {
     assert.equal(fiscalNatureForBudgetType('PRODUTOS'), 'VENDA_EQUIPAMENTO');
     assert.equal(fiscalNatureForBudgetType('LOCACAO'), 'LOCACAO_BENS_MOVEIS');
