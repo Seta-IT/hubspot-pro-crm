@@ -3,6 +3,7 @@
 import React, { useEffect, useState } from 'react';
 import { useParams } from 'next/navigation';
 import type { ServiceOrderDocumentModel } from '../../../../modules/erp/service-order-document';
+import { formatBrlPdf } from '../../../../modules/erp/service-order-document';
 import { downloadServiceOrderPdfFromModel } from '../../../lib/service-order-pdf-client';
 
 /**
@@ -115,6 +116,47 @@ export default function InternalServiceOrderPage() {
             {cell('CNPJ do cliente', m.customerCnpj)}
             {cell('Chamado', m.ticketKey ? `${m.ticketKey}${m.ticketSubject ? ` - ${m.ticketSubject}` : ''}` : 'Não informado')}
           </div>
+          {heading('Serviço executado')}
+          <div className="mt-2 grid grid-cols-1 gap-2 md:grid-cols-3">
+            {cell('Tipo de serviço', m.serviceType || 'Não informado')}
+            {cell('Período da medição', m.measurementPeriod || 'Não informado')}
+            {cell('Origem', [m.proposalCode ? `Orçamento ${m.proposalCode}` : '', m.contractNumber ? `Contrato ${m.contractNumber}` : ''].filter(Boolean).join(' - ') || 'Não informado')}
+          </div>
+          {heading('Equipamentos, serviços e valores')}
+          {(m.items || []).length === 0 ? (
+            <p className="mt-2 text-xs text-slate-500">Nenhum item informado nesta O.S.</p>
+          ) : (
+            <table className="mt-2 w-full text-[11px]" data-testid="os-interno-itens">
+              <thead className="text-[10px] uppercase text-slate-500">
+                <tr>
+                  <th className="py-1 text-left">Tipo</th>
+                  <th className="py-1 text-left">Part number</th>
+                  <th className="py-1 text-left">Descrição / S/N</th>
+                  <th className="py-1 text-right">Qtd</th>
+                  <th className="py-1 text-right">Unitário</th>
+                  <th className="py-1 text-right">Total</th>
+                </tr>
+              </thead>
+              <tbody>
+                {(m.items || []).map((it, i) => (
+                  <tr key={i} className="border-t border-slate-100">
+                    <td className="py-1">{it.kindLabel}{it.recurring ? ' (mensal)' : ''}</td>
+                    <td className="py-1 font-mono">{it.partNumber || '-'}</td>
+                    <td className="py-1">{it.description}{it.serialNumber ? ` (S/N ${it.serialNumber})` : ''}</td>
+                    <td className="py-1 text-right">{it.quantity}</td>
+                    <td className="py-1 text-right">{formatBrlPdf(it.unitPrice)}</td>
+                    <td className="py-1 text-right font-semibold">{formatBrlPdf(it.total)}</td>
+                  </tr>
+                ))}
+              </tbody>
+              <tfoot>
+                <tr className="border-t border-slate-200">
+                  <td colSpan={5} className="py-1 text-right font-semibold">Total da O.S.</td>
+                  <td className="py-1 text-right font-semibold text-[#1e3a6e]">{formatBrlPdf(m.totalAmount || 0)}</td>
+                </tr>
+              </tfoot>
+            </table>
+          )}
           {heading('Equipamento e atendimento')}
           <div className="mt-2 grid grid-cols-1 gap-2 md:grid-cols-3">
             {cell('Equipamento / modelo', m.equipment)}

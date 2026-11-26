@@ -328,6 +328,8 @@ export default function ClientEmailComposerModal({
   const [subjectDirty, setSubjectDirty] = useState(false);
   const [bodyDirty, setBodyDirty] = useState(false);
   const [attachServiceOrder, setAttachServiceOrder] = useState<boolean>(Boolean(payload.serviceOrderId));
+  // OS: o documento enviado e a Ordem de Servico (o tipo tecnico do e-mail segue Chamado).
+  const docBadge = payload.serviceOrderId ? 'Ordem de Serviço' : DOC_TYPE_META[docType].badge;
   const invoiceAvailInitial = payload.invoiceAttachments;
   const isInvoiceSend = Boolean(payload.invoiceId && invoiceAvailInitial) && !isContractSend;
   const [selectedAttach, setSelectedAttach] = useState<Record<InvoiceSendAttachmentKind, boolean>>(() =>
@@ -620,7 +622,7 @@ export default function ClientEmailComposerModal({
         id: `evt-mail-${Date.now()}`,
         type: 'EMAIL',
         // A1: o historico local (journal) nunca guarda o token do link assinado.
-        title: redactProposalLinkTokens(`E-mail enviado [${DOC_TYPE_META[docType].badge}]: ${subject}`),
+        title: redactProposalLinkTokens(`E-mail enviado [${docBadge}]: ${subject}`),
         body: `Para: ${toEmail}${ccEmail ? ` (CC: ${ccEmail})` : ''} • Protocolo: ${protocol}`,
         metadata: { docType, toEmail, protocol },
         contactId: payload.contactId || null,
@@ -641,7 +643,7 @@ export default function ClientEmailComposerModal({
       setEmailHistory((prev) => mergeEmailHistoryEntries(prev, historyEntry));
 
       onSentSuccess?.(
-        `E-mail (${DOC_TYPE_META[docType].badge}) enviado para ${toEmail} com protocolo ${protocol}!`,
+        `E-mail (${docBadge}) enviado para ${toEmail} com protocolo ${protocol}!`,
         {
           contractId: payload.contractId || undefined,
           invoiceId: sendInvoiceId || payload.invoiceId || undefined,
@@ -697,7 +699,7 @@ export default function ClientEmailComposerModal({
               E-mail enviado
             </h4>
             <p className="text-xs text-slate-600 max-w-lg mx-auto">
-              O documento <strong>{DOC_TYPE_META[docType].badge}</strong> foi disparado para{' '}
+              O documento <strong>{docBadge}</strong> foi disparado para{' '}
               <strong className="text-[#1e3a6e]">{toEmail}</strong>{ccEmail ? <> (cópia para {ccEmail})</> : null} e registrado na Linha do Tempo do cliente no STI-hub.
             </p>
             <div className="inline-block px-4 py-2 rounded bg-slate-100 border border-slate-200 font-mono text-xs font-semibold text-slate-800">
@@ -921,7 +923,7 @@ export default function ClientEmailComposerModal({
                   </div>
                 )}
               </div>
-            ) : (
+            ) : payload.serviceOrderId ? null : (
             <div className="p-3 rounded-md bg-emerald-50/80 border border-emerald-200 flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2 text-emerald-950 font-semibold">
                 <Paperclip className="w-4 h-4 text-emerald-700 shrink-0" />

@@ -239,7 +239,7 @@ describe('OS: telas', () => {
 
   it('código de Chamados não foi alterado nesta branch', () => {
     const desk = src('src/app/components/ServiceDeskTab.tsx');
-    assert.ok(desk.includes("'Gerar O.S. Técnica (ERP GestãoClick)'"));
+    assert.ok(desk.includes("'Gerar O.S. Técnica (STI HUB ERP)'"));
   });
 });
 

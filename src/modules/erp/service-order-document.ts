@@ -8,6 +8,7 @@
 // Interacoes: so as publicas (visiveis ao cliente). Notas internas nunca entram.
 // ============================================================================
 import type { ErpServiceOrder, ErpServiceOrderDocumentEntry, ServiceTicket } from '../../db/types';
+import { normalizeServiceOrderItems, SERVICE_ORDER_ITEM_KIND_LABEL, serviceOrderEquipmentSummary, serviceOrderItemsTotal } from './service-order-items';
 
 export interface ServiceOrderIssuer {
   legalName: string;
@@ -62,6 +63,38 @@ export interface ServiceOrderDocumentModel {
   accessUrl: string;
   /** Rotulo exibido no topo quando os dados sao de exemplo. */
   sampleLabel?: string;
+  /** Tipo de servico executado. */
+  serviceType?: string;
+  /** Periodo da medicao (DD/MM/AAAA a DD/MM/AAAA). */
+  measurementPeriod?: string;
+  /** Orcamento / contrato de origem. */
+  proposalCode?: string;
+  contractNumber?: string;
+  /** Equipamentos (locados ou nao), servicos e spare, com part number, quantidade e valores. */
+  items?: ServiceOrderDocumentItem[];
+  totalAmount?: number;
+}
+
+export interface ServiceOrderDocumentItem {
+  kindLabel: string;
+  partNumber: string;
+  description: string;
+  serialNumber: string;
+  quantity: number;
+  unitPrice: number;
+  total: number;
+  recurring: boolean;
+}
+
+export function formatBrlPdf(value: number): string {
+  const n = Math.round((Number(value) || 0) * 100) / 100;
+  const [int, dec] = Math.abs(n).toFixed(2).split('.');
+  return `${n < 0 ? '-' : ''}R$ ${int.replace(/\B(?=(\d{3})+(?!\d))/g, '.')},${dec}`;
+}
+
+function formatQty(q: number): string {
+  const n = Number(q) || 0;
+  return Number.isInteger(n) ? String(n) : n.toFixed(3).replace(/0+$/, '').replace('.', ',');
 }
 
 export type ServiceOrderDocumentEntry = ErpServiceOrderDocumentEntry;
@@ -147,6 +180,7 @@ export function buildServiceOrderDocumentModel(input: {
     .map((c) => ({ at: formatDateTimeBr(c.createdAt), author: clean(c.author) || (c.authorRole === 'CUSTOMER' ? 'Cliente' : 'Equipe técnica'), text: String(c.body || '').trim() }));
   const origin = clean(input.origin).replace(/\/+$/, '');
   const path = serviceOrderInternalPath(os.id);
+  const items = normalizeServiceOrderItems(os.items);
   return {
     issuer,
     osCode: clean(os.code),
@@ -157,7 +191,7 @@ export function buildServiceOrderDocumentModel(input: {
     customerCnpj: customerCnpj || NOT_INFORMED,
     ticketKey: clean(ticket?.key),
     ticketSubject: clean(ticket?.subject),
-    equipment: clean(os.equipmentName) || NOT_INFORMED,
+    equipment: clean(serviceOrderEquipmentSummary(os)) || NOT_INFORMED,
     serialNumber: clean(os.serialNumber) || clean(ticket?.equipmentSerial) || NOT_INFORMED,
     reportedDefect: String(ticket?.description || os.description || '').trim() || NOT_INFORMED,
     interactions,
@@ -170,6 +204,21 @@ export function buildServiceOrderDocumentModel(input: {
     generatedAt: formatDateTimeBr((input.now || new Date()).toISOString()),
     accessUrl: origin ? `${origin}${path}` : path,
     sampleLabel: input.sampleLabel,
+    serviceType: clean(os.serviceType) || NOT_INFORMED,
+    measurementPeriod: os.measurementPeriodStart && os.measurementPeriodEnd ? `${clean(os.measurementPeriodStart)} a ${clean(os.measurementPeriodEnd)}` : '',
+    proposalCode: clean(os.sourceProposalCode),
+    contractNumber: clean(os.rentalContractNumber),
+    items: items.map((it) => ({
+      kindLabel: SERVICE_ORDER_ITEM_KIND_LABEL[it.kind],
+      partNumber: it.partNumber,
+      description: it.description,
+      serialNumber: it.serialNumber || '',
+      quantity: it.quantity,
+      unitPrice: it.unitPrice,
+      total: it.total,
+      recurring: Boolean(it.recurring),
+    })),
+    totalAmount: items.length ? serviceOrderItemsTotal(items) : Math.round((Number(os.totalAmount) || 0) * 100) / 100,
   };
 }
 
@@ -352,7 +401,8 @@ export function buildServiceOrderPdf(model: ServiceOrderDocumentModel): Uint8Arr
     const cw = (width - gapX * (cols - 1)) / cols;
     for (let i = 0; i < items.length; i += cols) {
       const row = items.slice(i, i + cols);
-      const lines = row.map((it) => wrap(it.value, 9, cw - 14).slice(0, 3));
+      // Negrito 9pt: largura media maior que a do wrap padrao (evita texto saindo da celula).
+      const lines = row.map((it) => wrap(it.value, 10.5, cw - 14).slice(0, 3));
       const h = 18 + Math.max(...lines.map((l) => l.length)) * 11;
       ensure(h + 6);
       row.forEach((it, j) => {
@@ -366,6 +416,91 @@ export function buildServiceOrderPdf(model: ServiceOrderDocumentModel): Uint8Arr
     }
   };
 
+  // Tabela: Tipo | Part number | Descricao (S/N) | Qtd | Unitario | Total.
+  function itemsTable(): void {
+    const list = model.items || [];
+    section('Equipamentos, serviços e valores');
+    if (!list.length) {
+      paragraph('Nenhum item informado nesta O.S.', 9, SLATE);
+      y -= 4;
+      return;
+    }
+    const cols = [
+      { w: 72, label: 'TIPO', align: 'l' as const },
+      { w: 112, label: 'PART NUMBER', align: 'l' as const },
+      { w: width - 72 - 112 - 34 - 74 - 78, label: 'DESCRIÇÃO / S/N', align: 'l' as const },
+      { w: 34, label: 'QTD', align: 'r' as const },
+      { w: 74, label: 'UNITÁRIO', align: 'r' as const },
+      { w: 78, label: 'TOTAL', align: 'r' as const },
+    ];
+    const header = () => {
+      ensure(20);
+      rect(left, y - 12, width, 16, SOFT);
+      let x = left;
+      for (const c of cols) {
+        const tx = c.align === 'r' ? x + c.w - 6 - c.label.length * 4.1 : x + 5;
+        text(tx, y - 7, 7, c.label, 'F2', SLATE);
+        x += c.w;
+      }
+      y -= 14;
+    };
+    header();
+    // Quebra por largura estimada (Helvetica ~0,56 em) e corta tokens longos (part numbers).
+    const hardWrap = (value: string, size: number, w: number, maxLines: number) => {
+      const max = Math.max(4, Math.floor(w / (size * 0.56)));
+      const out: string[] = [];
+      let cur = '';
+      for (const word0 of String(value || '').split(/\s+/).filter(Boolean)) {
+        let word = word0;
+        while (word.length > max) {
+          if (cur) {
+            out.push(cur);
+            cur = '';
+          }
+          out.push(word.slice(0, max));
+          word = word.slice(max);
+        }
+        const next = cur ? `${cur} ${word}` : word;
+        if (next.length > max && cur) {
+          out.push(cur);
+          cur = word;
+        } else cur = next;
+      }
+      if (cur) out.push(cur);
+      return (out.length ? out : ['-']).slice(0, maxLines);
+    };
+    for (const it of list) {
+      const vals = [
+        hardWrap(`${it.kindLabel}${it.recurring ? ' (mensal)' : ''}`, 8, cols[0].w - 8, 2),
+        hardWrap(it.partNumber || '-', 8, cols[1].w - 8, 3),
+        hardWrap(`${it.description}${it.serialNumber ? ` (S/N ${it.serialNumber})` : ''}`, 8, cols[2].w - 8, 4),
+        [formatQty(it.quantity)],
+        [formatBrlPdf(it.unitPrice)],
+        [formatBrlPdf(it.total)],
+      ];
+      const h = Math.max(...vals.map((v) => v.length)) * 10 + 6;
+      if (y - h < bottom) {
+        newPage(false);
+        header();
+      }
+      const top = y;
+      let x = left;
+      cols.forEach((c, j) => {
+        vals[j].forEach((ln, k) => {
+          const tx = c.align === 'r' ? x + c.w - 6 - ln.length * 4.2 : x + 5;
+          text(tx, top - 8 - k * 10, 8, ln, j === 5 ? 'F2' : 'F1', INK);
+        });
+        x += c.w;
+      });
+      y = top - h;
+      ops.push(`${LINE} RG 0.5 w ${left} ${y.toFixed(2)} m ${right} ${y.toFixed(2)} l S`);
+    }
+    ensure(20);
+    const totalLabel = `Total da O.S.: ${formatBrlPdf(model.totalAmount || 0)}`;
+    text(right - 6 - totalLabel.length * 4.9, y - 12, 9, totalLabel, 'F2', NAVY);
+    y -= 22;
+  }
+
   newPage(true);
 
   section('Dados do cliente');
@@ -377,6 +512,23 @@ export function buildServiceOrderPdf(model: ServiceOrderDocumentModel): Uint8Arr
     ],
     3
   );
+
+  section('Serviço executado');
+  cells(
+    [
+      { label: 'Tipo de serviço', value: model.serviceType || NOT_INFORMED },
+      { label: 'Período da medição', value: model.measurementPeriod || NOT_INFORMED },
+      {
+        label: 'Origem',
+        value: [model.proposalCode ? `Orçamento ${model.proposalCode}` : '', model.contractNumber ? `Contrato ${model.contractNumber}` : '']
+          .filter(Boolean)
+          .join(' - ') || NOT_INFORMED,
+      },
+    ],
+    3
+  );
+
+  itemsTable();
 
   section('Equipamento e atendimento');
   cells(

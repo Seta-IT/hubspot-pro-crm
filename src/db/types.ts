@@ -1834,6 +1834,42 @@ export interface ErpServiceOrder {
   priority?: 'BAIXA' | 'NORMAL' | 'ALTA' | 'CRITICA';
   /** Historico dos PDFs da OS (gerados e enviados), com o link de acesso. */
   documentHistory?: ErpServiceOrderDocumentEntry[];
+  /** Tipo de servico executado (ex.: Locacao de equipamentos, Spare parts, Manutencao). */
+  serviceType?: string;
+  /** Itens da OS: equipamentos (locados ou nao), servicos e spare, com part number e valores. */
+  items?: ErpServiceOrderItem[];
+  /** Orcamento de origem (Gerar > OS). */
+  sourceProposalId?: string;
+  sourceProposalCode?: string;
+  /** Contrato de locacao/servico vinculado (equipamentos locados e alerta de geracao). */
+  rentalContractId?: string;
+  rentalContractNumber?: string;
+  /** E-mail(s) do cliente para o envio da OS (separados por virgula). */
+  contactEmail?: string;
+  /** Periodicidade de geracao da OS para o cliente (alerta no Painel/lista). */
+  recurrence?: ErpServiceOrderRecurrence;
+  /** Dia do mes em que a OS do periodo deve ser gerada (1-28; padrao 1 = logo apos o fim do periodo). */
+  generationDay?: number;
+}
+
+export type ErpServiceOrderRecurrence = 'MENSAL' | 'BIMESTRAL' | 'TRIMESTRAL' | 'SEMESTRAL' | 'ANUAL' | 'NENHUMA';
+
+export type ErpServiceOrderItemKind = 'EQUIPAMENTO_LOCADO' | 'EQUIPAMENTO' | 'SERVICO' | 'SPARE';
+
+export interface ErpServiceOrderItem {
+  id: string;
+  kind: ErpServiceOrderItemKind;
+  partNumber: string;
+  description: string;
+  serialNumber?: string;
+  unit?: string;
+  quantity: number;
+  unitPrice: number;
+  discountAmount?: number;
+  total: number;
+  /** Valor mensal (locacao/servico recorrente). */
+  recurring?: boolean;
+  sourceProposalItemId?: string;
 }
 
 export interface ErpServiceOrderDocumentEntry {

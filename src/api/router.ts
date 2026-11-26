@@ -462,6 +462,7 @@ import {
 } from './email-template-routes';
 import { canSeeRecordInScope, getAccessToken, handleMailboxRoute, isMailboxRoute, newMailboxSendLimiter, userFacingClientSendFailure } from './mailbox-routes';
 import { deliverClientEmail, publicClientEmailRelay } from '../modules/email/deliver-client-email';
+import { buildServiceOrderFromProposal, normalizeServiceOrderItems, serviceOrderItemsTotal } from '../modules/erp/service-order-items';
 import {
   buildServiceOrderDocumentModel,
   findTicketForServiceOrder,
@@ -535,7 +536,7 @@ export function buildClearSessionCookie(): string {
 // tambem lido pelo teto de corpo do bridge/dispatch). Reexportada aqui para os chamadores antigos.
 export { isSessionTokenRevoked, revokeSessionTokenBestEffort } from '../app/lib/session-revocation';
 import { isSessionTokenRevoked, revokeSessionTokenBestEffort } from '../app/lib/session-revocation';
-import { normalizeServiceOrderStatus, validateDuplicateServiceOrderInput } from '../modules/erp/service-order-workflow';
+import { nextServiceOrderCode, normalizeServiceOrderStatus, validateDuplicateServiceOrderInput } from '../modules/erp/service-order-workflow';
 import {
   computeErpDashboard,
   isValidMonthParam,
@@ -2486,6 +2487,14 @@ export class CrmApiRouter {
       const h = PROPOSAL_SHORT_CODE_PATTERN.test(code) ? hashProposalShortCode(code) : null;
       const rec = h ? this.repo.findProposalShortLink(h) : undefined;
       if (rec && rec.proposalId) refs.push(rec.proposalId);
+    }
+    const osFromPropM = cleanPath.match(/^\/api\/erp\/service-orders\/from-proposal\/([^/]+)$/);
+    if (osFromPropM && method === 'POST') {
+      try {
+        refs.push(decodeURIComponent(osFromPropM[1]).trim());
+      } catch {
+        // ref invalida: a rota responde 404
+      }
     }
     if (refs.length) rows = rows.concat(await getProposalsByRefs(db, refs));
     const dealM = cleanPath.match(/^\/api\/deals\/([^/]+)$/);
@@ -4851,6 +4860,76 @@ export class CrmApiRouter {
     if (!token) return false;
     const sess = this.repo.resolveSessionFromToken(token);
     return Boolean(sess.authenticated && sess.mfaVerified && sess.moduleAccess?.erp);
+  }
+
+  /**
+   * Campos novos da OS (itens, tipo de servico, periodicidade, contato): saneados no servidor.
+   * Com itens, o valor da OS passa a ser a soma dos itens (unitario x quantidade - desconto).
+   */
+  private sanitizeServiceOrderExtras(rec: Record<string, unknown>): void {
+    if (rec.items !== undefined) {
+      const items = normalizeServiceOrderItems(rec.items);
+      rec.items = items;
+      if (items.length) rec.totalAmount = serviceOrderItemsTotal(items);
+    }
+    if (rec.serviceType !== undefined) rec.serviceType = String(rec.serviceType ?? '').replace(/\s+/g, ' ').trim().slice(0, 120);
+    if (rec.contactEmail !== undefined) rec.contactEmail = String(rec.contactEmail ?? '').replace(/\s+/g, ' ').trim().slice(0, 500);
+    if (rec.recurrence !== undefined) {
+      const ok = ['MENSAL', 'BIMESTRAL', 'TRIMESTRAL', 'SEMESTRAL', 'ANUAL', 'NENHUMA'];
+      if (!ok.includes(String(rec.recurrence))) delete rec.recurrence;
+    }
+    if (rec.generationDay !== undefined) {
+      const d = Math.floor(Number(rec.generationDay));
+      if (Number.isFinite(d) && d >= 1 && d <= 28) rec.generationDay = d;
+      else delete rec.generationDay;
+    }
+    for (const k of ['sourceProposalId', 'sourceProposalCode', 'rentalContractId', 'rentalContractNumber']) {
+      if (rec[k] !== undefined) rec[k] = String(rec[k] ?? '').trim().slice(0, 80);
+    }
+  }
+
+  /**
+   * POST /api/erp/service-orders/from-proposal/:ref. Exige sessao ERP e leitura do orcamento
+   * (escopo do vendedor). Trava Fiscal: CNPJ do orcamento precisa bater com o do cadastro.
+   */
+  private createServiceOrderFromProposal(
+    ref: string,
+    query: Record<string, string | undefined>,
+    ctx: { trustedInternal: boolean; serviceAccount?: boolean }
+  ): ApiResponse {
+    if (!this.hasErpSessionAccess(query, ctx)) {
+      if (!query._sessionToken) {
+        return { status: 401, body: { error: 'Acesso não autorizado. Autenticação corporativa STI-hub + MFA 2FA obrigatória.', code: 'MFA_AUTH_REQUIRED' } };
+      }
+      return { status: 403, body: { error: 'Sem acesso ao ERP.', code: 'ERP_ACCESS_FORBIDDEN' } };
+    }
+    const scope = this.proposalScope(query, ctx);
+    if (scope.kind === 'denied') return this.proposalScopeForbidden('PROPOSAL_SCOPE_FORBIDDEN');
+    const proposal = this.findProposalByRef(ref);
+    if (!proposal) return { status: 404, body: { error: 'Orçamento não encontrado.' } };
+    if (!CrmApiRouter.proposalVisibleIn(scope, proposal)) return this.proposalScopeForbidden('PROPOSAL_SCOPE_FORBIDDEN');
+    if (proposal.budgetType === 'PRODUTOS' && !(proposal.items || []).length) {
+      return { status: 400, body: { error: 'O orçamento não tem itens para gerar a O.S.' } };
+    }
+    const erp = this.repo.getErpState();
+    const orders = erp.serviceOrders || [];
+    const contract = (this.repo.listRentalContracts() || []).find(
+      (c) => c.proposalId === proposal.id || (proposal.convertedContractId && c.id === proposal.convertedContractId)
+    );
+    let id = `os-${Date.now()}`;
+    while (orders.some((o) => o.id === id)) id = `os-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    const os = buildServiceOrderFromProposal(proposal, {
+      id,
+      code: nextServiceOrderCode(orders),
+      technicianName: '',
+      contract: contract && String(contract.companyCnpj || '').replace(/\D+/g, '') === String(proposal.companyCnpj || '').replace(/\D+/g, '') ? contract : null,
+    });
+    const company = os.companyId ? this.repo.getCompanyById(os.companyId) : null;
+    const cnpjError = validateServiceOrderCnpj(os as unknown as Record<string, unknown>, company);
+    if (cnpjError) return { status: 400, body: { error: cnpjError, code: 'SERVICE_ORDER_CNPJ_INVALID' } };
+    if (!String(os.companyName || '').trim()) return { status: 400, body: { error: 'O orçamento não tem cliente.' } };
+    const saved = this.repo.upsertErpCollectionRecord('serviceOrders', os as unknown as Record<string, unknown>, this.sessionActorName(query));
+    return { status: 200, body: { data: saved } };
   }
 
   /**
@@ -10829,6 +10908,7 @@ export class CrmApiRouter {
             if (osCnpjError) return { status: 400, body: { error: osCnpjError, code: 'SERVICE_ORDER_CNPJ_INVALID' } };
             // Historico de documentos da OS e so do servidor (gerar/enviar PDF).
             delete (body as Record<string, unknown>).documentHistory;
+            this.sanitizeServiceOrderExtras(body as Record<string, unknown>);
           }
           const saved = this.repo.upsertErpCollectionRecord(col, {
             ...body,
@@ -10873,8 +10953,15 @@ export class CrmApiRouter {
         );
         if (osCnpjError) return { status: 400, body: { error: osCnpjError, code: 'SERVICE_ORDER_CNPJ_INVALID' } };
         rec.status = normalizeServiceOrderStatus(rec.status);
+        this.sanitizeServiceOrderExtras(rec);
         const savedOs = this.repo.upsertErpCollectionRecord('serviceOrders', rec, this.sessionActorName(query));
         return { status: 200, body: { data: savedOs } };
+      }
+
+      // OS a partir do orcamento (Gerar > OS): mapeamento completo no servidor (itens, valores, spare).
+      const osFromProposalMatch = cleanPath.match(/^\/api\/erp\/service-orders\/from-proposal\/([^/]+)$/);
+      if (osFromProposalMatch && method === 'POST') {
+        return this.createServiceOrderFromProposal(decodeURIComponent(osFromProposalMatch[1]).trim(), query, ctx);
       }
       const serviceOrderActionMatch = cleanPath.match(/^\/api\/erp\/service-orders\/([^/]+)\/(status|duplicate)$/);
       if (serviceOrderActionMatch && method === 'POST') {
