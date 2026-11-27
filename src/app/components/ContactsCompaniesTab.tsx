@@ -29,7 +29,8 @@ import ContactDetailDrawer, { DetailedContactResponse } from './ContactDetailDra
 import GestaoClickCompanyModal, { GestaoClickCompanyFormPayload } from './GestaoClickCompanyModal';
 import { HubSpotCardEmailComposer, HubSpotRecordTasksSection } from './HubSpotEmailAndTasksPanel';
 import CrmRecordAuditHistory from './CrmRecordAuditHistory';
-import CrmRecordEmailSection from './email/CrmRecordEmailSection';
+import CrmRecordEmailSection, { CrmEmailComposerModal } from './email/CrmRecordEmailSection';
+import AssocRecordCard from './AssocRecordCard';
 import HubSpotTasksQueueView from './HubSpotTasksQueueView';
 import { displayContactEmail, contactEmailForRead } from '../../modules/data-health/invented-contact-email';
 import {
@@ -126,6 +127,13 @@ interface ContactsCompaniesTabProps {
   }) => Promise<void>;
   canSendContactEmail?: boolean;
   canSendCompanyEmail?: boolean;
+  initialCompanyDetailId?: string | null;
+  onClearInitialCompanyDetail?: () => void;
+  onOpenDeal?: (id: string) => void;
+  canViewContacts?: boolean;
+  canViewCompanies?: boolean;
+  canViewDeals?: boolean;
+  onShowToast?: (msg: string) => void;
 }
 
 export default function ContactsCompaniesTab({
@@ -152,6 +160,13 @@ export default function ContactsCompaniesTab({
   onAddContactActivity,
   canSendContactEmail = false,
   canSendCompanyEmail = false,
+  initialCompanyDetailId,
+  onClearInitialCompanyDetail,
+  onOpenDeal,
+  canViewContacts = false,
+  canViewCompanies = false,
+  canViewDeals = false,
+  onShowToast,
 }: ContactsCompaniesTabProps) {
   const [subView, setSubView] = useState<'CONTACTS' | 'COMPANIES' | 'TASKS'>(initialSubView || 'CONTACTS');
   const [cannotDeleteText, setCannotDeleteText] = useState<string | null>(null);
@@ -170,6 +185,22 @@ export default function ContactsCompaniesTab({
       onClearInitialCompany?.();
     }
   }, [initialSelectedCompanyId, companies]);
+
+  useEffect(() => {
+    if (initialCompanyDetailId) {
+      setSubView('COMPANIES');
+      setSelectedContactId(null);
+      setContactDetail(null);
+      setGestaoClickModalCompany(null);
+      setSelectedCompanyId(initialCompanyDetailId);
+      fetchCompanyDetail(initialCompanyDetailId);
+      onClearInitialCompanyDetail?.();
+    }
+  }, [initialCompanyDetailId]);
+  const [assocEmail, setAssocEmail] = useState<{
+    to: string;
+    contact: { id: string; email: string; firstName?: string | null; lastName?: string | null; companyId?: string | null };
+  } | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [stageFilter, setStageFilter] = useState<string>('ALL');
   const [buyingRoleFilter, setBuyingRoleFilter] = useState<string>('ALL');
@@ -281,6 +312,9 @@ export default function ContactsCompaniesTab({
   useEffect(() => {
     if (initialSelectedContactId) {
       setSubView('CONTACTS');
+      setSelectedCompanyId(null);
+      setCompanyDetail(null);
+      setGestaoClickModalCompany(null);
       setSelectedContactId(initialSelectedContactId);
       fetchContactDetail(initialSelectedContactId);
       onClearInitialContact?.();
@@ -1227,6 +1261,17 @@ export default function ContactsCompaniesTab({
             await fetchContactDetail(payload.contactId);
           }}
           canSendEmail={canSendContactEmail}
+          onOpenCompany={(id) => {
+            setSelectedContactId(null);
+            setContactDetail(null);
+            setSubView('COMPANIES');
+            setSelectedCompanyId(id);
+            fetchCompanyDetail(id);
+          }}
+          onOpenDeal={onOpenDeal}
+          canViewCompanies={canViewCompanies}
+          canViewDeals={canViewDeals}
+          onShowToast={onShowToast}
         />
       )}
 
@@ -1605,31 +1650,31 @@ export default function ContactsCompaniesTab({
                     ) : (
                       <div className="space-y-2">
                         {companyDetail.contacts.map((c) => (
-                          <div
+                          <AssocRecordCard
                             key={c.id}
-                            className="p-3 rounded-xl border border-slate-200 bg-slate-50 flex items-center justify-between text-xs"
-                          >
-                            <div>
-                              <div className="font-semibold text-slate-900">
-                                {c.firstName} {c.lastName}
-                              </div>
-                              <div className="text-slate-500">
-                                {c.jobTitle || 'Sem cargo'} • {displayContactEmail(c.email)}
-                              </div>
-                            </div>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setSelectedCompanyId(null);
-                                setCompanyDetail(null);
-                                handleSelectContact(c.id, true);
-                              }}
-                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white border border-slate-300 hover:border-accent text-slate-800 font-semibold text-[11px]"
-                            >
-                              <Pencil className="w-3 h-3 text-accent" />
-                              Editar Contato
-                            </button>
-                          </div>
+                            kind="contact"
+                            contact={c}
+                            canOpen={canViewContacts}
+                            onOpen={(id) => {
+                              setSelectedCompanyId(null);
+                              setCompanyDetail(null);
+                              handleSelectContact(id, false);
+                            }}
+                            canSendEmail={canSendCompanyEmail}
+                            onEmail={(email, ct) =>
+                              setAssocEmail({
+                                to: email,
+                                contact: {
+                                  id: ct.id,
+                                  email: ct.email || email,
+                                  firstName: ct.firstName,
+                                  lastName: ct.lastName,
+                                  companyId: ct.companyId || companyDetail.id,
+                                },
+                              })
+                            }
+                            onCopied={(msg) => onShowToast?.(msg)}
+                          />
                         ))}
                       </div>
                     )}
@@ -1644,20 +1689,13 @@ export default function ContactsCompaniesTab({
                     ) : (
                       <div className="space-y-2">
                         {companyDetail.deals.map((d) => (
-                          <div
+                          <AssocRecordCard
                             key={d.id}
-                            className="p-3 rounded-xl border border-slate-200 bg-slate-50 flex items-center justify-between text-xs"
-                          >
-                            <div>
-                              <div className="font-semibold text-slate-900">{d.title}</div>
-                              <div className="text-slate-500">
-                                Status: {d.status} • Probabilidade: {d.probability}%
-                              </div>
-                            </div>
-                            <div className="text-sm font-semibold text-slate-900">
-                              {formatBRL(d.value)}
-                            </div>
-                          </div>
+                            kind="deal"
+                            deal={d}
+                            canOpen={canViewDeals}
+                            onOpen={onOpenDeal}
+                          />
                         ))}
                       </div>
                     )}
@@ -1667,6 +1705,33 @@ export default function ContactsCompaniesTab({
             </div>
           </div>
         </div>
+      )}
+
+      {assocEmail && (
+        <CrmEmailComposerModal
+          record={{
+            companyId: assocEmail.contact.companyId || selectedCompanyId || null,
+            contactId: assocEmail.contact.id,
+          }}
+          recordKind="company"
+          defaultTo={assocEmail.to}
+          recordLabel={`${assocEmail.contact.firstName || ''} ${assocEmail.contact.lastName || ''}`.trim() || assocEmail.to}
+          contact={assocEmail.contact}
+          company={
+            companyDetail
+              ? { id: companyDetail.id, name: companyDetail.name, domain: companyDetail.domain }
+              : selectedCompanyId
+                ? { id: selectedCompanyId }
+                : null
+          }
+          associatedContacts={companyDetail?.contacts || []}
+          canSendEmail={canSendCompanyEmail}
+          onClose={() => setAssocEmail(null)}
+          onSent={(result) => {
+            if (!result?.fallback) setAssocEmail(null);
+            if (selectedCompanyId) void fetchCompanyDetail(selectedCompanyId);
+          }}
+        />
       )}
 
       {showNewContactModal && (

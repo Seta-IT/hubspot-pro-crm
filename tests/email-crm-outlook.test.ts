@@ -632,7 +632,7 @@ describe('t127u: envio Outlook nas fichas + feedback do Enviar', () => {
 
     const deal = readSrc('src/app/components/DealRecordDrawer.tsx');
     assert.match(deal, /dealId: deal\.id/);
-    assert.match(deal, /defaultTo=\{contactEmailForRead\(deal\.contact\?\.email\)\}/);
+    assert.match(deal, /defaultTo=\{contactEmailForRead\(\(emailTarget \|\| deal\.contact\)\?\.email\)\}/);
     assert.match(deal, /associatedContacts=\{associatedContacts\}/);
     assert.match(deal, /canSendEmail=\{canSendEmail\}/);
   });
