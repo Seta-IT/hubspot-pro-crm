@@ -74,7 +74,7 @@ import GlobalHeaderSearch, { SearchResultEntry } from './components/GlobalHeader
 import { CrmEmailTemplate, StiHubRbacState, StiHubUserRecord } from '../db/types';
 import { Settings, Menu, User, LogOut } from 'lucide-react';
 import { formatBRL } from './components/ui-helpers';
-import { canDeleteDealsFromPermissions, canEditCrmItemFromPermissions, canEditDealsFromPermissions } from './lib/deal-sidebar-edit';
+import { canDeleteDealsFromPermissions, canEditCrmItemFromPermissions, canEditDealsFromPermissions, canViewCrmItemFromPermissions } from './lib/deal-sidebar-edit';
 import { canSendCrmEmailFromPermissions } from './lib/email-composer';
 import ClientEmailComposerModal, { ClientEmailInitialPayload } from './components/ClientEmailComposerModal';
 import AssistenteIaPanel from './components/AssistenteIaPanel';
@@ -153,6 +153,7 @@ export default function HubSpotProCrmApp() {
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [initialContactIdForDrawer, setInitialContactIdForDrawer] = useState<string | null>(null);
   const [initialCompanyIdForModal, setInitialCompanyIdForModal] = useState<string | null>(null);
+  const [initialCompanyDetailId, setInitialCompanyDetailId] = useState<string | null>(null);
   const [initialDealIdForDrawer, setInitialDealIdForDrawer] = useState<string | null>(null);
   const [initialTicketIdForDrawer, setInitialTicketIdForDrawer] = useState<string | null>(null);
   const [contactsNavTrigger, setContactsNavTrigger] = useState<number>(0);
@@ -1027,16 +1028,42 @@ export default function HubSpotProCrmApp() {
     autoCreateTicket: boolean;
     submitButtonText: string;
     fields: WebFormField[];
+    redirectUrl?: string;
+    requireLgpdConsent?: boolean;
+    lgpdConsentText?: string;
+    isActive?: boolean;
   }) => {
     const res = await fetch('/api/forms', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
+      body: JSON.stringify({ ...payload, redirectUrl: payload.redirectUrl || null }),
     });
     if (res.ok) {
       const json = await res.json();
       if (json.data) recordUpsertedForm(json.data);
       showToast(`Formulário "${payload.name}" publicado com código embed pronto!`);
+      await fetchAllCrmData();
+    }
+  };
+
+  const handleUpdateForm = async (id: string, payload: Parameters<typeof handleCreateForm>[0]) => {
+    const res = await fetch(`/api/forms/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...payload, redirectUrl: payload.redirectUrl || null }),
+    });
+    if (res.ok) {
+      const json = await res.json();
+      if (json.data) recordUpsertedForm(json.data);
+      showToast(`Formulário "${payload.name}" atualizado.`);
+      await fetchAllCrmData();
+    }
+  };
+
+  const handleDeleteForm = async (id: string) => {
+    const res = await fetch(`/api/forms/${encodeURIComponent(id)}`, { method: 'DELETE' });
+    if (res.ok) {
+      showToast('Formulário excluído.');
       await fetchAllCrmData();
     }
   };
@@ -1214,6 +1241,42 @@ export default function HubSpotProCrmApp() {
   const canEditDealDrawer = canEditDealsFromPermissions(activeRbacUser);
   const canCreateContactInPanel = canEditCrmItemFromPermissions(activeRbacUser, 'crm.contacts');
   const canCreateCompanyInPanel = canEditCrmItemFromPermissions(activeRbacUser, 'crm.companies');
+  const canViewContactRecord = canViewCrmItemFromPermissions(activeRbacUser, 'crm.contacts');
+  const canViewCompanyRecord = canViewCrmItemFromPermissions(activeRbacUser, 'crm.companies');
+  const canViewDealRecord = canViewCrmItemFromPermissions(activeRbacUser, 'crm.deals_kanban');
+  const openContactRecord = (id: string) => {
+    if (!canViewContactRecord) {
+      showToast('Seu perfil não tem permissão para abrir este contato.');
+      return;
+    }
+    setInitialContactIdForDrawer(id);
+    setContactsInitialSubView('CONTACTS');
+    setContactsNavTrigger((n) => n + 1);
+    setLastCrmSubModule('CONTACTS_COMPANIES');
+    setActiveModule('CONTACTS_COMPANIES');
+  };
+  const openCompanyRecord = (id: string) => {
+    if (!canViewCompanyRecord) {
+      showToast('Seu perfil não tem permissão para abrir esta empresa.');
+      return;
+    }
+    setInitialCompanyDetailId(id);
+    setContactsInitialSubView('COMPANIES');
+    setContactsNavTrigger((n) => n + 1);
+    setLastCrmSubModule('CONTACTS_COMPANIES');
+    setActiveModule('CONTACTS_COMPANIES');
+  };
+  const openDealRecord = (id: string) => {
+    if (!canViewDealRecord) {
+      showToast('Seu perfil não tem permissão para abrir este negócio.');
+      return;
+    }
+    const dealObj = deals.find((d) => d.id === id);
+    if (dealObj?.pipelineId) setSelectedPipelineId(dealObj.pipelineId);
+    setInitialDealIdForDrawer(id);
+    setLastCrmSubModule('DEALS_KANBAN');
+    setActiveModule('DEALS_KANBAN');
+  };
   const canDeleteDealDrawer = canDeleteDealsFromPermissions(activeRbacUser);
   const canSendDealEmail = canSendCrmEmailFromPermissions(activeRbacUser, 'deal');
   const canSendContactEmail = canSendCrmEmailFromPermissions(activeRbacUser, 'contact');
@@ -2837,6 +2900,12 @@ export default function HubSpotProCrmApp() {
                     currentOwnerName={activeRbacUser?.name || null}
                     canCreateContact={canCreateContactInPanel}
                     canCreateCompany={canCreateCompanyInPanel}
+                    onOpenContact={openContactRecord}
+                    onOpenCompany={openCompanyRecord}
+                    onOpenDeal={openDealRecord}
+                    canViewContacts={canViewContactRecord}
+                    canViewCompanies={canViewCompanyRecord}
+                    canViewDeals={canViewDealRecord}
                   />
                 )}
 
@@ -2848,6 +2917,13 @@ export default function HubSpotProCrmApp() {
                     onClearInitialContact={() => setInitialContactIdForDrawer(null)}
                     initialSelectedCompanyId={initialCompanyIdForModal}
                     onClearInitialCompany={() => setInitialCompanyIdForModal(null)}
+                    initialCompanyDetailId={initialCompanyDetailId}
+                    onClearInitialCompanyDetail={() => setInitialCompanyDetailId(null)}
+                    onOpenDeal={openDealRecord}
+                    canViewContacts={canViewContactRecord}
+                    canViewCompanies={canViewCompanyRecord}
+                    canViewDeals={canViewDealRecord}
+                    onShowToast={showToast}
                     initialSubView={contactsInitialSubView}
                     onSubViewChange={(sub) => setContactsInitialSubView(sub)}
                     navigationTrigger={contactsNavTrigger}
@@ -2879,6 +2955,8 @@ export default function HubSpotProCrmApp() {
                     summary={formsSummary}
                     onSubmitForm={handleSubmitForm}
                     onCreateForm={handleCreateForm}
+                    onUpdateForm={handleUpdateForm}
+                    onDeleteForm={handleDeleteForm}
                     onRunHubSpotMigration={handleRunHubSpotMigration}
                     onNavigateToServiceDesk={() => setActiveModule('SERVICE_DESK')}
                     onNavigateToDeals={() => {

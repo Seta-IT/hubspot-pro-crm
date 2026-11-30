@@ -6,6 +6,7 @@ import { CrmDatabaseState } from './types';
 import { createSeedErpState } from '../modules/erp/erp-seed';
 import { createSeedRbacState } from '../modules/erp/rbac-seed';
 import { buildEnterpriseSalesStages } from '../modules/deals/sales-pipeline-stages';
+import { buildSiteContactWebForm } from '../modules/web-forms/site-contact-form';
 
 function daysAgoIso(days: number): string {
   return new Date(Date.now() - days * 24 * 60 * 60 * 1000).toISOString();
@@ -2155,6 +2156,7 @@ export function createInitialSeedState(): CrmDatabaseState {
   }
 
   const webForms: CrmDatabaseState['webForms'] = [
+    buildSiteContactWebForm(daysAgoIso(2)),
     {
       id: 'form-enterprise-demo',
       name: 'Diagnóstico Enterprise & Solicitação de Demo',
@@ -2812,9 +2814,13 @@ Sucesso do Cliente & Expansão • SETA TELECOM LTDA`,
 
   for (const f of webForms) {
     f.requireLgpdConsent = true;
-    f.lgpdConsentText =
-      'Concordo com o tratamento dos meus dados corporativos pela Seta Telecom LTDA conforme a LGPD (Lei nº 13.709/2018), podendo gerenciar minhas preferências ou solicitar descadastro a qualquer momento.';
-    f.defaultCampaignId = f.id === 'form-enterprise-demo' ? 'cmp-1' : f.id === 'form-revops-guide' ? 'cmp-2' : 'cmp-3';
+    if (!f.lgpdConsentText) {
+      f.lgpdConsentText =
+        'Concordo com o tratamento dos meus dados corporativos pela Seta Telecom LTDA conforme a LGPD (Lei nº 13.709/2018), podendo gerenciar minhas preferências ou solicitar descadastro a qualquer momento.';
+    }
+    if (f.defaultCampaignId == null) {
+      f.defaultCampaignId = f.id === 'form-enterprise-demo' ? 'cmp-1' : f.id === 'form-revops-guide' ? 'cmp-2' : f.id === 'form-site-contato' ? null : 'cmp-3';
+    }
   }
 
   for (const sub of formSubmissions) {

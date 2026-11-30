@@ -564,6 +564,7 @@ describe('8. Fase 3 — Marketing Hub (Web Forms), Service Desk (JSM Tickets) & 
           subject: 'Falha de autenticação OAuth2 no Sandbox Enterprise',
           priority: 'CRITICAL',
           description: 'Token expirando antes do TTL configurado de 3600s.',
+          lgpdConsent: 'true',
         },
       },
     });

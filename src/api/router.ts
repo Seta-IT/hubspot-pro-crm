@@ -225,6 +225,9 @@ import type { SequenceExitRuleTrigger } from '../db/types';
 import { AiInsightsService } from '../modules/ai-insights/ai-insights-service';
 import nodemailer from 'nodemailer';
 import { STI_HUB_MODULES_LIST, canEditCrmDealsKanban, isModuleFullControl } from '../modules/erp/rbac-seed';
+import { canAccessWebForms, mergeWebFormsActor, type WebFormsAction } from '../modules/web-forms/forms-rbac';
+import { isTruthyConsent, missingRequiredFields, sanitizeFormValues } from '../modules/web-forms/form-fields';
+import { notifyCommercialOfFormSubmission } from '../modules/web-forms/notify-commercial';
 import {
   effectiveHomeScreenFor,
   getHomeScreen,
@@ -261,7 +264,7 @@ import { applyProposalCommercialNotesDefault, proposalNoteDefaultTypeKey } from 
 import { loadProposalNoteDefaults } from '../modules/erp/proposal-note-defaults-store';
 import { LoginIpFailureGuard } from './login-ip-guard';
 import { rateLimitIpKey } from './client-ip';
-import { resolveConfiguredPublicOrigin, parseHttpOrigin, useSecureCookies } from '../lib/platform';
+import { resolveConfiguredPublicOrigin, resolvePublicOriginForLinks, useSecureCookies } from '../lib/platform';
 import { sanitizeApiResponseBody } from '../db/iam-security';
 import { isProposalLinkPreviewAgent, isServiceCreatedProposal, nextClientProposalView } from '../app/lib/proposal-client-view';
 import {
@@ -566,10 +569,13 @@ let resendKeyFormatWarned = false;
 /** NODE_ENV=test, VITEST ou JEST: nunca usar chave Resend real (so dummies "re_test_..." com fetch mockado). */
 /**
  * Assunto do e-mail de codigo OTP/MFA (login, reenvio e reverificacao em Minha Conta).
- * O codigo vem primeiro para ser lido na notificacao, sem abrir o e-mail (pedido 26/11/2026).
+ * Assunto generico: o codigo NUNCA vai no assunto (aparece em notificacoes e pre-visualizacoes).
+ * O codigo permanece somente no corpo da mensagem.
  */
-export function buildEmailOtpSubject(otpCode: string): string {
-  return `${String(otpCode || '').trim()} é seu código de acesso STI HUB`;
+export const EMAIL_OTP_SUBJECT = 'Seu código de acesso STI HUB';
+
+export function buildEmailOtpSubject(_otpCode?: string): string {
+  return EMAIL_OTP_SUBJECT;
 }
 
 export function isTestRuntime(): boolean {
@@ -1412,6 +1418,31 @@ export class CrmApiRouter {
     const actorRec = this.repo.findRbacUserRecord(user.id, user.email);
     const allowed = Boolean(sess.mfaVerified && (sess.effectiveActionGuards?.canManageUsersRbac || isModuleFullControl(actorRec, 'CRM')));
     return { allowed, authenticated: true, actor: String(user.email || user.name || '').toLowerCase() };
+  }
+
+  /** Formulários Web: RBAC fail-closed no item crm.marketing_lists_scoring_forms. Contexto interno confiável passa. */
+  private denyWebFormsAccess(
+    query: Record<string, string | undefined>,
+    ctx: { trustedInternal: boolean; serviceAccount?: boolean },
+    action: WebFormsAction
+  ): ApiResponse | null {
+    if (ctx.trustedInternal) return null;
+    const sess = query._sessionToken ? this.repo.resolveSessionFromToken(query._sessionToken) : null;
+    const user = sess && sess.authenticated && sess.mfaVerified ? sess.user : null;
+    if (!user || !sess || !sess.authenticated) {
+      return {
+        status: 401,
+        body: { error: 'Acesso não autorizado. Autenticação corporativa STI-hub + MFA 2FA obrigatória.', code: 'MFA_AUTH_REQUIRED' },
+      };
+    }
+    const actor = mergeWebFormsActor(user, sess.role);
+    if (!canAccessWebForms(actor, action)) {
+      return {
+        status: 403,
+        body: { error: 'Permissão negada: seu perfil não pode gerenciar Formulários Web.', code: 'WEB_FORMS_FORBIDDEN', action },
+      };
+    }
+    return null;
   }
 
   /** Fase 3: rotas de campanhas reais (modelos, dominio, fila, funil, eventos do ESP, descadastro). */
@@ -3576,6 +3607,11 @@ export class CrmApiRouter {
       sanitizedJournal.upsertedProposals = [];
       sanitizedJournal.deletedProposalIds = [];
     }
+    // Parecer CISO 30/11: Formularios Web viram publicos no site; o journal do navegador so os
+    // cria/altera com a mesma alcada "edit" do PATCH /api/forms/:id (sem ela, descarta).
+    if (Array.isArray(sanitizedJournal.upsertedForms) && sanitizedJournal.upsertedForms.length > 0) {
+      if (this.denyWebFormsAccess(query, ctx, 'edit')) sanitizedJournal.upsertedForms = [];
+    }
     // Pacote O: modelos de e-mail no journal so com a alcada do PUT; o journal nunca cria modelo.
     if (Array.isArray(sanitizedJournal.upsertedEmailTemplates) && sanitizedJournal.upsertedEmailTemplates.length > 0) {
       const tplPriv = emailTemplateWritePrivilege(this.repo, query, ctx);
@@ -5439,8 +5475,15 @@ export class CrmApiRouter {
     if (!found || !isIssuedInvoiceStatus(found.status) || !this.isInvoiceVisibleToSession(found, query, ctx)) {
       return { status: 404, body: { error: 'Fatura emitida não encontrada.' } };
     }
-    const signed = signInvoiceLinkToken({ invoiceId: found.id });
     const origin = resolveProposalLinkOrigin(query._origin);
+    if (!origin && process.env.NODE_ENV === 'production') {
+      this.invoiceLinkAudit('INVOICE_LINK_ISSUE', 'BLOCKED', ip, found.id, 'STI_HUB_PUBLIC_ORIGIN ausente (fail-closed)', actor);
+      return {
+        status: 503,
+        body: { error: 'Origem publica (STI_HUB_PUBLIC_ORIGIN) nao configurada.', code: 'PUBLIC_ORIGIN_NOT_CONFIGURED' },
+      };
+    }
+    const signed = signInvoiceLinkToken({ invoiceId: found.id });
     this.invoiceLinkAudit(
       'INVOICE_LINK_ISSUE',
       'SUCCESS',
@@ -5868,6 +5911,14 @@ export class CrmApiRouter {
         body: { error: 'A validade desta proposta já venceu. Atualize a data de validade antes de gerar o link para o cliente.', code: 'PROPOSAL_EXPIRED' },
       };
     }
+    const origin = resolveProposalLinkOrigin(query._origin);
+    if (!origin && process.env.NODE_ENV === 'production') {
+      this.proposalLinkAudit('PROPOSAL_LINK_ISSUE', 'BLOCKED', ip, found.id, 'STI_HUB_PUBLIC_ORIGIN ausente (fail-closed)', actor);
+      return {
+        status: 503,
+        body: { error: 'Origem publica (STI_HUB_PUBLIC_ORIGIN) nao configurada.', code: 'PUBLIC_ORIGIN_NOT_CONFIGURED' },
+      };
+    }
     let signed: ReturnType<typeof signProposalLinkToken>;
     let target = found;
     try {
@@ -5904,8 +5955,6 @@ export class CrmApiRouter {
       throw err;
     }
     const version = Math.max(1, Number(target.version || 1));
-    // Checagem final v4: STI_HUB_PUBLIC_ORIGIN (validado, so a origem) quando existir.
-    const origin = resolveProposalLinkOrigin(query._origin);
     this.proposalLinkAudit(
       'PROPOSAL_LINK_ISSUE',
       'SUCCESS',
@@ -7984,6 +8033,8 @@ export class CrmApiRouter {
       // MARKETING HUB — WEB FORMS (/api/forms, /api/forms/submit)
       // ======================================================================
       if (cleanPath === '/api/forms') {
+        const formsDenied = this.denyWebFormsAccess(query, ctx, method === 'GET' ? 'view' : 'edit');
+        if (formsDenied) return formsDenied;
         if (method === 'GET') {
           const forms = this.repo.listWebForms();
           const submissions = this.repo.listFormSubmissions(query.formId);
@@ -8017,20 +8068,52 @@ export class CrmApiRouter {
         }
       }
 
+      const formItemMatch = cleanPath.match(/^\/api\/forms\/([^/]+)$/);
+      if (formItemMatch && formItemMatch[1] !== 'submit') {
+        const formItemId = decodeURIComponent(formItemMatch[1]);
+        if (method === 'PATCH') {
+          const formsDenied = this.denyWebFormsAccess(query, ctx, 'edit');
+          if (formsDenied) return formsDenied;
+          const current = this.repo.getWebFormById(formItemId);
+          if (!current || current.id !== formItemId) {
+            return { status: 404, body: { error: 'Formulário não encontrado.', code: 'FORM_NOT_FOUND' } };
+          }
+          const patch: Partial<WebForm> = {};
+          const allowed: Array<keyof WebForm> = [
+            'name', 'slug', 'title', 'description', 'targetType', 'fields', 'submitButtonText',
+            'redirectUrl', 'lifecycleStageOnSubmit', 'autoCreateDeal', 'autoCreateTicket',
+            'requireLgpdConsent', 'lgpdConsentText', 'defaultCampaignId', 'externalHubSpotFormId', 'isActive',
+          ];
+          for (const key of allowed) {
+            if (body[key] !== undefined) (patch as Record<string, unknown>)[key] = body[key];
+          }
+          const updated = this.repo.updateWebForm(formItemId, patch);
+          return { status: 200, body: { data: updated } };
+        }
+        if (method === 'DELETE') {
+          const formsDenied = this.denyWebFormsAccess(query, ctx, 'delete');
+          if (formsDenied) return formsDenied;
+          const current = this.repo.getWebFormById(formItemId);
+          if (!current || current.id !== formItemId) {
+            return { status: 404, body: { error: 'Formulário não encontrado.', code: 'FORM_NOT_FOUND' } };
+          }
+          this.repo.deleteWebForm(formItemId);
+          return { status: 200, body: { data: { id: formItemId, deleted: true } } };
+        }
+      }
+
       if (cleanPath === '/api/forms/submit' && method === 'POST') {
-        const formId = String(body.formId || 'form-enterprise-demo');
-        const form = this.repo.getWebFormById(formId) || this.repo.listWebForms()[0];
-        if (!form) {
-          return { status: 404, body: { error: 'Formulário não encontrado.' } };
+        const formId = String(body.formId || '').trim();
+        if (!formId) {
+          return { status: 400, body: { error: 'Informe o formulário.', code: 'FORM_ID_REQUIRED' } };
+        }
+        const form = this.repo.getWebFormById(formId);
+        if (!form || !form.isActive) {
+          return { status: 404, body: { error: 'Formulário não encontrado.', code: 'FORM_NOT_FOUND' } };
         }
 
         const rawValues = (body.values && typeof body.values === 'object' ? body.values : body) as Record<string, unknown>;
-        const values: Record<string, string> = {};
-        for (const [k, v] of Object.entries(rawValues)) {
-          if (v !== undefined && v !== null && k !== 'formId' && k !== 'values') {
-            values[k] = String(v);
-          }
-        }
+        const { values } = sanitizeFormValues(form, rawValues);
 
         const email = (values.email || '').trim().toLowerCase();
         const firstName = (values.firstName || values.name || 'Visitante').trim();
@@ -8057,9 +8140,18 @@ export class CrmApiRouter {
             ? body.lgpdConsent
             : values.lgpdConsent !== undefined
               ? values.lgpdConsent
-              : true;
-        const lgpdConsent =
-          rawLgpd !== false && String(rawLgpd).toLowerCase() !== 'false' && String(rawLgpd) !== '0';
+              : undefined;
+        const lgpdConsent = isTruthyConsent(rawLgpd);
+        if (form.requireLgpdConsent !== false && !lgpdConsent) {
+          return {
+            status: 400,
+            body: { error: 'É necessário o consentimento LGPD para enviar o formulário.', code: 'LGPD_CONSENT_REQUIRED' },
+          };
+        }
+        const requiredMissing = missingRequiredFields(form, values);
+        if (requiredMissing.length > 0) {
+          return { status: 400, body: { error: 'Preencha os campos obrigatórios.', code: 'REQUIRED_FIELDS', fields: requiredMissing } };
+        }
         const lgpdLegalBasis =
           ((values.lgpdLegalBasis || (body.lgpdLegalBasis as string) || 'CONSENTIMENTO_OPT_IN') as
             | 'CONSENTIMENTO_OPT_IN'
@@ -8074,7 +8166,31 @@ export class CrmApiRouter {
 
         // 1. Find or Create Contact (preserving hard-bounce or explicit global suppression unless legitimate consent is given)
         let contact = this.repo.listContacts().find((c) => c.email.toLowerCase() === email);
-        if (contact) {
+        if (contact && body.publicSubmission === true) {
+          // Parecer CISO 30/11: envio ANONIMO do site com e-mail de contato existente nao
+          // sobrescreve nome, telefone, cargo, estagio, base legal, inscricao nem UTMs (qualquer um
+          // pode digitar o e-mail de outra pessoa). So preenche o que estiver vazio; o envio fica
+          // registrado em formSubmissions com os valores digitados para o comercial conferir.
+          const c0 = contact;
+          contact =
+            this.repo.updateContact(c0.id, {
+              firstName: c0.firstName || firstName,
+              lastName: c0.lastName || lastName,
+              phone: c0.phone || phone || null,
+              jobTitle: c0.jobTitle || jobTitle || null,
+              lifecycleStage: c0.lifecycleStage || form.lifecycleStageOnSubmit || 'MQL',
+              lgpdConsent: c0.lgpdConsent ?? lgpdConsent,
+              lgpdConsentAt: c0.lgpdConsentAt || (lgpdConsent ? nowIso : null),
+              lgpdLegalBasis: c0.lgpdLegalBasis || lgpdLegalBasis,
+              subscriptionStatus: c0.subscriptionStatus || (lgpdConsent ? 'SUBSCRIBED' : 'UNSUBSCRIBED_MARKETING'),
+              utmSource: c0.utmSource || utmSource || null,
+              utmMedium: c0.utmMedium || utmMedium || null,
+              utmCampaign: c0.utmCampaign || utmCampaign || null,
+              utmTerm: c0.utmTerm || utmTerm || null,
+              utmContent: c0.utmContent || utmContent || null,
+              customProperties: { ...(c0.customProperties || {}), lastFormSubmitted: form.name },
+            }) || c0;
+        } else if (contact) {
           contact =
             this.repo.updateContact(contact.id, {
               firstName: firstName || contact.firstName,
@@ -8164,9 +8280,11 @@ export class CrmApiRouter {
 
         let createdDeal = null;
         if (form.autoCreateDeal) {
+          const parsedDealValue = Number(values.estimatedValue);
+          const dealValue = Number.isFinite(parsedDealValue) && parsedDealValue > 0 ? parsedDealValue : 0;
           createdDeal = this.repo.createDeal({
             title: `${companyName || contact.firstName} - Inbound (${form.name})`,
-            value: Number(values.estimatedValue || 145000),
+            value: dealValue,
             stageId: 'stage-sql',
             contactId: contact.id,
             companyId: contact.companyId,
@@ -8291,6 +8409,18 @@ export class CrmApiRouter {
           }),
         ];
 
+        const notification = await notifyCommercialOfFormSubmission({
+          formName: form.name,
+          formId: form.id,
+          email,
+          firstName,
+          lastName,
+          phone,
+          companyName,
+          message: values.message || values.description,
+          values,
+        });
+
         return {
           status: 201,
           body: {
@@ -8300,6 +8430,7 @@ export class CrmApiRouter {
               deal: createdDeal,
               ticket: createdTicket,
               workflowExecutions: wfExecutions,
+              notification,
             },
           },
         };
@@ -12858,7 +12989,13 @@ export class CrmApiRouter {
         const target = userInviteMatch
           ? decodeURIComponent(userInviteMatch[1])
           : String(body.userId || body.email || '').trim();
-        const baseOrigin = resolveConfiguredPublicOrigin() || parseHttpOrigin(query._origin) || '';
+        const baseOrigin = resolvePublicOriginForLinks(query._origin) || '';
+        if (!baseOrigin && process.env.NODE_ENV === 'production') {
+          return {
+            status: 503,
+            body: { error: 'Origem publica (STI_HUB_PUBLIC_ORIGIN) nao configurada.', code: 'PUBLIC_ORIGIN_NOT_CONFIGURED' },
+          };
+        }
         const resetTotp = body.resetTotp !== false;
         const inviteRes = this.repo.createUserInvite(target, baseOrigin, resetTotp);
         if (!inviteRes.ok || !inviteRes.user || !inviteRes.inviteUrl) {
@@ -13293,7 +13430,13 @@ export class CrmApiRouter {
           return { status: 400, body: { error: pwCheckCreate.error, code: 'PASSWORD_TOO_SHORT' } };
         }
         const saved = this.repo.upsertRbacUser(stripClientTotpSecretFields(pwCheckCreate.body));
-        const baseOrigin = resolveConfiguredPublicOrigin() || parseHttpOrigin(query._origin) || '';
+        const baseOrigin = resolvePublicOriginForLinks(query._origin) || '';
+        if (!baseOrigin && process.env.NODE_ENV === 'production') {
+          return {
+            status: 503,
+            body: { error: 'Origem publica (STI_HUB_PUBLIC_ORIGIN) nao configurada.', code: 'PUBLIC_ORIGIN_NOT_CONFIGURED' },
+          };
+        }
         const inviteInfo = this.repo.createUserInvite(saved.id, baseOrigin, !body.totpConfigured);
         const roleDef = this.repo.getEffectiveUserAndRole(saved.id).role;
         const inviteDelivery = inviteInfo.inviteUrl

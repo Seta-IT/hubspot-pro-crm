@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   FileCode2,
   Plus,
@@ -35,6 +35,12 @@ import {
 } from '../../modules/erp/gestaoclick-schema-catalog';
 import { MarketingHubSuiteTop, MarketingHubSubView } from './MarketingAndSalesHubSuites';
 import ClientEmailComposerModal, { ClientEmailInitialPayload } from './ClientEmailComposerModal';
+import WebFormVisualEditor, {
+  emptyEditorValue,
+  formToEditorValue,
+  type WebFormEditorValue,
+} from './WebFormVisualEditor';
+import { buildEmbedSnippet } from '../../modules/web-forms/embed-runtime';
 
 export interface FormsSummary {
   totalForms: number;
@@ -65,17 +71,9 @@ interface FormsBuilderTabProps {
     dealTitle?: string | null;
     ticketKey?: string | null;
   } | null>;
-  onCreateForm: (payload: {
-    name: string;
-    title: string;
-    description: string;
-    targetType: WebFormTargetType;
-    lifecycleStageOnSubmit: LifecycleStage;
-    autoCreateDeal: boolean;
-    autoCreateTicket: boolean;
-    submitButtonText: string;
-    fields: WebFormField[];
-  }) => Promise<void>;
+  onCreateForm: (payload: WebFormEditorValue) => Promise<void>;
+  onUpdateForm?: (id: string, payload: WebFormEditorValue) => Promise<void>;
+  onDeleteForm?: (id: string) => Promise<void>;
   onRunHubSpotMigration: (payload: {
     accessToken?: string;
     autoClean?: boolean;
@@ -154,6 +152,8 @@ export default function FormsBuilderTab({
   summary,
   onSubmitForm,
   onCreateForm,
+  onUpdateForm,
+  onDeleteForm,
   onRunHubSpotMigration,
   onNavigateToServiceDesk,
   onNavigateToDeals,
@@ -165,8 +165,11 @@ export default function FormsBuilderTab({
     forms[0]?.id || 'form-enterprise-demo'
   );
   const [subTab, setSubTab] = useState<
-    'PREVIEW_SIMULATOR' | 'EMBED_CODE' | 'SUBMISSIONS' | 'HUBSPOT_MIGRATION'
-  >('PREVIEW_SIMULATOR');
+    'VISUAL_EDITOR' | 'PREVIEW_SIMULATOR' | 'EMBED_CODE' | 'SUBMISSIONS' | 'HUBSPOT_MIGRATION'
+  >('VISUAL_EDITOR');
+  const [editorValue, setEditorValue] = useState<WebFormEditorValue>(emptyEditorValue());
+  const [editorMode, setEditorMode] = useState<'create' | 'edit'>('edit');
+  const [savingEditor, setSavingEditor] = useState(false);
 
   // Live form simulator values
   const [simValues, setSimValues] = useState<Record<string, string>>(SIMULATOR_PRESETS[0].values);
@@ -225,26 +228,20 @@ export default function FormsBuilderTab({
 
   const selectedForm = forms.find((f) => f.id === selectedFormId) || forms[0];
 
+  useEffect(() => {
+    if (selectedForm && editorMode === 'edit') {
+      setEditorValue(formToEditorValue(selectedForm));
+    }
+  }, [selectedForm?.id, editorMode]);
+
   const filteredSubmissions =
     submissionFilterFormId === 'ALL'
       ? submissions
       : submissions.filter((s) => s.formId === submissionFilterFormId);
 
+  const publicOrigin = (typeof window !== 'undefined' && window.location.origin) || 'https://sti-hub.setatelecom.com.br';
   const embedSnippet = selectedForm
-    ? `<!-- STI-hub (Seta Telecom CRM & ERP) — Formulário Inteligente (${selectedForm.name}) -->
-<div id="hubspot-pro-form-${selectedForm.slug}"></div>
-<script>
-  (function() {
-    window.HubSpotProCRM = window.HubSpotProCRM || {};
-    window.HubSpotProCRM.renderForm({
-      formId: "${selectedForm.id}",
-      slug: "${selectedForm.slug}",
-      endpoint: "${typeof window !== 'undefined' ? window.location.origin : 'https://seu-crm.com'}/api/forms/submit",
-      target: "#hubspot-pro-form-${selectedForm.slug}",
-      autoEnrichCorporateDomain: true
-    });
-  })();
-</script>`
+    ? buildEmbedSnippet({ origin: publicOrigin, formId: selectedForm.id, target: `#stihub-form-${selectedForm.slug}` })
     : '';
 
   const handleCopyEmbed = () => {
@@ -354,6 +351,7 @@ export default function FormsBuilderTab({
     e.preventDefault();
     if (!newName.trim()) return;
     await onCreateForm({
+      ...emptyEditorValue(),
       name: newName.trim(),
       title: newTitle.trim() || newName.trim(),
       description:
@@ -449,6 +447,17 @@ export default function FormsBuilderTab({
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
+            onClick={() => setSubTab('VISUAL_EDITOR')}
+            className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-semibold transition ${
+              subTab === 'VISUAL_EDITOR'
+                ? 'bg-accent text-white shadow-sm'
+                : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+            }`}
+          >
+            Editor visual
+          </button>
+          <button
+            type="button"
             onClick={() => setSubTab('PREVIEW_SIMULATOR')}
             className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-semibold transition ${
               subTab === 'PREVIEW_SIMULATOR'
@@ -502,7 +511,11 @@ export default function FormsBuilderTab({
 
         <button
           type="button"
-          onClick={() => setShowCreateModal(true)}
+          onClick={() => {
+            setEditorMode('create');
+            setEditorValue(emptyEditorValue());
+            setSubTab('VISUAL_EDITOR');
+          }}
           className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold shadow-sm transition"
         >
           <Plus className="w-4 h-4 text-accent" />
@@ -790,6 +803,40 @@ export default function FormsBuilderTab({
             </div>
           </div>
         </div>
+      ) : subTab === 'VISUAL_EDITOR' ? (
+        <div className="space-y-4">
+          <div className="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h3 className="text-sm font-semibold text-slate-900">
+                {editorMode === 'create' ? 'Novo formulário' : `Editando: ${selectedForm?.name || editorValue.name}`}
+              </h3>
+              <p className="text-xs text-slate-500">Arraste campos da paleta, reordene e veja a pré-visualização ao vivo.</p>
+            </div>
+            <button
+              type="button"
+              disabled={savingEditor || !editorValue.name.trim()}
+              onClick={async () => {
+                setSavingEditor(true);
+                try {
+                  if (editorMode === 'create') {
+                    await onCreateForm(editorValue);
+                    setEditorMode('edit');
+                  } else if (selectedForm && onUpdateForm) {
+                    await onUpdateForm(selectedForm.id, editorValue);
+                  } else {
+                    await onCreateForm(editorValue);
+                  }
+                } finally {
+                  setSavingEditor(false);
+                }
+              }}
+              className="inline-flex items-center px-4 py-2 rounded-xl bg-accent text-white text-xs font-semibold disabled:opacity-50"
+            >
+              {savingEditor ? 'Salvando...' : editorMode === 'create' ? 'Publicar formulário' : 'Salvar alterações'}
+            </button>
+          </div>
+          <WebFormVisualEditor value={editorValue} onChange={setEditorValue} />
+        </div>
       ) : (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
           {/* LEFT COLUMN: LIST OF FORMS */}
@@ -837,6 +884,34 @@ export default function FormsBuilderTab({
                   </div>
 
                   <p className="text-xs text-slate-600 line-clamp-2">{form.description}</p>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      className="text-[11px] font-semibold text-accent"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setSelectedFormId(form.id);
+                        setEditorMode('edit');
+                        setEditorValue(formToEditorValue(form));
+                        setSubTab('VISUAL_EDITOR');
+                      }}
+                    >
+                      Editar
+                    </button>
+                    {onDeleteForm && (
+                      <button
+                        type="button"
+                        className="text-[11px] font-semibold text-red-600"
+                        onClick={async (e) => {
+                          e.stopPropagation();
+                          if (!window.confirm(`Excluir o formulário "${form.name}"?`)) return;
+                          await onDeleteForm(form.id);
+                        }}
+                      >
+                        Excluir
+                      </button>
+                    )}
+                  </div>
 
                   <div className="pt-2 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
                     <div className="flex items-center gap-2">
@@ -1126,7 +1201,7 @@ export default function FormsBuilderTab({
                   <span>
                     Endpoint REST Direto:{' '}
                     <code className="font-mono font-semibold text-slate-800">
-                      POST /api/forms/submit
+                      POST /api/public/forms/submit
                     </code>
                   </span>
                   <span className="inline-flex items-center gap-1 text-emerald-700 font-semibold">
