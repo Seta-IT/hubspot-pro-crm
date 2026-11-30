@@ -8,6 +8,7 @@ export type GcBudgetConfidence = 'alta' | 'media' | 'baixa';
 
 export interface GcOrcamentoHint {
   nome_centro_custo?: unknown;
+  costCenter?: unknown;
   introducao?: unknown;
   observacoes?: unknown;
   observacoes_interna?: unknown;
@@ -82,6 +83,18 @@ function hasPropLoc(text: string): boolean {
   );
 }
 
+
+/** Venda/compra de equipamento no texto comercial — prevalece sobre o modelo padrão de locação e sobre o centro de custo LOCA. */
+export function hasEquipmentPurchaseOffer(text: string): boolean {
+  if (hasPropLoc(text)) return false;
+  if (/proposta de vendas?\s+aws/.test(text)) return false;
+  return (
+    /proposta de compra|proposta de venda(?!s?\s+aws)|proposta comercial\s*[-–:]?\s*venda de equipamentos?|venda de equipamentos?\s+(seminovo|novo)|proposta de aquisicao/.test(
+      text
+    )
+  );
+}
+
 function hasValorMensal(text: string): boolean {
   return /valor\s+mensal|mensalidade|por\s+mes|\/ *mes\b|r\$\s*[\d.,]+\s*\/\s*mes|pagamento mensal|mensal de\s*r\$/.test(
     text
@@ -112,7 +125,10 @@ function isServiceOffer(cc: string, head: string, items: string, onlyServices: b
 }
 
 /**
- * Ordem aprovada:
+ * Ordem:
+ * 0. “Proposta de Compra/Venda/Aquisição” no texto comercial (não AWS, não proposta de locação) → Produtos,
+ *    mesmo com centro de custo LOCA ou o modelo “XX meses” nas observações.
+ * 0b. “Locação - N meses” / proposta de locação no texto comercial → Locação, mesmo com outro centro de custo.
  * 1. Centro de custo com LOCA → Locação
  * 2. Texto comercial de proposta/valor mensal/aluguel/comodato (não alocação/colocação) → Locação
  * 3. Proposta de spare / RMA mensal / abertura de chamado → Serviço
@@ -125,8 +141,8 @@ function isServiceOffer(cc: string, head: string, items: string, onlyServices: b
  * Cláusula padrão "Prazo inicial da Locação será de XX meses" sozinha não vira Locação (confiança baixa).
  */
 export function inferGcProposalBudgetType(o: GcOrcamentoHint): GcBudgetTypeResult {
-  const ccCompact = compactUpper(o.nome_centro_custo);
-  const cc = foldGcText(o.nome_centro_custo);
+  const ccCompact = compactUpper(o.nome_centro_custo ?? o.costCenter);
+  const cc = foldGcText(o.nome_centro_custo ?? o.costCenter);
   const head = commercialHead(o.introducao) + ' ' + commercialHead(o.titulo);
   const obs = foldGcText(o.observacoes);
   const obsInt = foldGcText(o.observacoes_interna);
@@ -135,6 +151,15 @@ export function inferGcProposalBudgetType(o: GcOrcamentoHint): GcBudgetTypeResul
   const commercial = `${head} ${itemsRaw} ${obsInt} ${obsSemBoiler}`.replace(PLACEHOLDER_LOC, ' ');
   const { products, services } = countLines(o);
   const onlyServices = services > 0 && products === 0;
+
+  if (hasEquipmentPurchaseOffer(head)) {
+    return { budgetType: 'PRODUTOS', confidence: 'alta', reason: 'proposta_compra_venda' };
+  }
+
+  // “Locação - N meses” / proposta de locação no texto comercial manda sobre o centro de custo.
+  if (hasPropLoc(head)) {
+    return { budgetType: 'LOCACAO', confidence: 'alta', reason: 'locacao_explicita' };
+  }
 
   if (ccCompact.includes('LOCA')) {
     return { budgetType: 'LOCACAO', confidence: 'alta', reason: 'centro_custo' };
@@ -207,7 +232,10 @@ export function inferGcContractMonths(o: GcOrcamentoHint): number {
       if (n >= 1 && n <= 120) return n;
     }
   }
-  const fromIntro = monthsFromText(commercialHead(o.introducao) + ' ' + commercialHead(o.titulo));
+  const introHead = commercialHead(o.introducao) + ' ' + commercialHead(o.titulo);
+  // Compra/venda de equipamento: o “N meses” da garantia não é prazo de contrato.
+  if (hasEquipmentPurchaseOffer(introHead)) return 1;
+  const fromIntro = monthsFromText(introHead);
   if (fromIntro) return fromIntro;
   const fromObs = monthsFromText(foldGcText(o.observacoes).replace(BOILER_LOC, ' '));
   if (fromObs) return fromObs;

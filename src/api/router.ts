@@ -412,8 +412,17 @@ import {
   toFiscalSettingsView,
 } from '../modules/erp/fiscal-settings';
 import { crtFromRegime, validateProductNfeDraft } from '../modules/erp/product-nfe-engine';
+import {
+  SALE_NFE_PATH_RE,
+  createSaleNfeBodySchema,
+  findCompanyForSale,
+  mapSaleToProductNfeDraft,
+  prefillTaxpayerType,
+  saleNfeEligibility,
+  saleSummary,
+} from '../modules/erp/sale-to-product-nfe';
 import { ErpImportDeclarationInfo } from '../db/types';
-import type { ErpCommercialProposal, ErpServiceOrder } from '../db/types';
+import type { ErpCommercialProposal, ErpServiceOrder, ErpServiceOrderDocumentEntry } from '../db/types';
 import {
   GESTAOCLICK_ALL_76_ENDPOINTS,
   GESTAOCLICK_FULL_RESOURCE_SCHEMAS,
@@ -465,6 +474,16 @@ import {
 } from './email-template-routes';
 import { canSeeRecordInScope, getAccessToken, handleMailboxRoute, isMailboxRoute, newMailboxSendLimiter, userFacingClientSendFailure } from './mailbox-routes';
 import { deliverClientEmail, publicClientEmailRelay } from '../modules/email/deliver-client-email';
+import { buildServiceOrderFromProposal, normalizeServiceOrderItems, serviceOrderItemsTotal } from '../modules/erp/service-order-items';
+import {
+  buildServiceOrderDocumentModel,
+  findTicketForServiceOrder,
+  serviceOrderInternalPath,
+  serviceOrderIssuerFromEmitter,
+  serviceOrderPdfBase64,
+  serviceOrderPdfFileName,
+  type ServiceOrderDocumentModel,
+} from '../modules/erp/service-order-document';
 import { getDefaultMailboxStore, MemoryMailboxStore, type MailboxStore } from '../modules/email/mailbox-store';
 import { createOutlookFollowupSendDeps } from '../modules/deals/proposal-followup-send';
 import {
@@ -529,7 +548,7 @@ export function buildClearSessionCookie(): string {
 // tambem lido pelo teto de corpo do bridge/dispatch). Reexportada aqui para os chamadores antigos.
 export { isSessionTokenRevoked, revokeSessionTokenBestEffort } from '../app/lib/session-revocation';
 import { isSessionTokenRevoked, revokeSessionTokenBestEffort } from '../app/lib/session-revocation';
-import { normalizeServiceOrderStatus, validateDuplicateServiceOrderInput } from '../modules/erp/service-order-workflow';
+import { nextServiceOrderCode, normalizeServiceOrderStatus, validateDuplicateServiceOrderInput } from '../modules/erp/service-order-workflow';
 import {
   computeErpDashboard,
   isValidMonthParam,
@@ -2509,6 +2528,14 @@ export class CrmApiRouter {
       const rec = h ? this.repo.findProposalShortLink(h) : undefined;
       if (rec && rec.proposalId) refs.push(rec.proposalId);
     }
+    const osFromPropM = cleanPath.match(/^\/api\/erp\/service-orders\/from-proposal\/([^/]+)$/);
+    if (osFromPropM && method === 'POST') {
+      try {
+        refs.push(decodeURIComponent(osFromPropM[1]).trim());
+      } catch {
+        // ref invalida: a rota responde 404
+      }
+    }
     if (refs.length) rows = rows.concat(await getProposalsByRefs(db, refs));
     const dealM = cleanPath.match(/^\/api\/deals\/([^/]+)$/);
     if (dealM && method === 'GET') {
@@ -3358,6 +3385,7 @@ export class CrmApiRouter {
       else if (cleanPath === '/api/erp/rental-contracts/batch-billing') reason = 'faturamento em lote';
       else if (cleanPath === '/api/erp/nfe-importacao/emit') reason = 'NF-e de importacao';
       else if (cleanPath === '/api/erp/nfe-produtos') reason = 'NF-e de produtos (rascunho)';
+      else if (SALE_NFE_PATH_RE.test(cleanPath)) reason = 'NF-e de produtos a partir da venda';
       else if (/^\/api\/erp\/nfe-produtos\/[^/]+\/sefaz\/(?:transmitir|consultar|cancelar|carta-correcao)$/.test(cleanPath)) reason = 'NF-e de produtos na SEFAZ (homologacao)';
       else if (
         /^\/api\/erp\/(?:rental-contracts|contracts)\/[^/]+\/partial-return$/.test(cleanPath) &&
@@ -4865,6 +4893,164 @@ export class CrmApiRouter {
     if (!e) return undefined;
     const rec = this.repo.findRbacUserRecord('', e);
     return rec && String(rec.email || '').toLowerCase() === e ? rec.id : undefined;
+  }
+
+  /** Sessao MFA com acesso ao ERP (ou chamada interna confiavel). */
+  private hasErpSessionAccess(
+    query: Record<string, string | undefined>,
+    ctx: { trustedInternal?: boolean; serviceAccount?: boolean }
+  ): boolean {
+    if (ctx.trustedInternal) return true;
+    if (ctx.serviceAccount) return false;
+    const token = query._sessionToken;
+    if (!token) return false;
+    const sess = this.repo.resolveSessionFromToken(token);
+    return Boolean(sess.authenticated && sess.mfaVerified && sess.moduleAccess?.erp);
+  }
+
+  /**
+   * Campos novos da OS (itens, tipo de servico, periodicidade, contato): saneados no servidor.
+   * Com itens, o valor da OS passa a ser a soma dos itens (unitario x quantidade - desconto).
+   */
+  private sanitizeServiceOrderExtras(rec: Record<string, unknown>): void {
+    if (rec.items !== undefined) {
+      const items = normalizeServiceOrderItems(rec.items);
+      rec.items = items;
+      if (items.length) rec.totalAmount = serviceOrderItemsTotal(items);
+    }
+    if (rec.serviceType !== undefined) rec.serviceType = String(rec.serviceType ?? '').replace(/\s+/g, ' ').trim().slice(0, 120);
+    if (rec.contactEmail !== undefined) rec.contactEmail = String(rec.contactEmail ?? '').replace(/\s+/g, ' ').trim().slice(0, 500);
+    if (rec.recurrence !== undefined) {
+      const ok = ['MENSAL', 'BIMESTRAL', 'TRIMESTRAL', 'SEMESTRAL', 'ANUAL', 'NENHUMA'];
+      if (!ok.includes(String(rec.recurrence))) delete rec.recurrence;
+    }
+    if (rec.generationDay !== undefined) {
+      const d = Math.floor(Number(rec.generationDay));
+      if (Number.isFinite(d) && d >= 1 && d <= 28) rec.generationDay = d;
+      else delete rec.generationDay;
+    }
+    for (const k of ['sourceProposalId', 'sourceProposalCode', 'rentalContractId', 'rentalContractNumber']) {
+      if (rec[k] !== undefined) rec[k] = String(rec[k] ?? '').trim().slice(0, 80);
+    }
+  }
+
+  /**
+   * POST /api/erp/service-orders/from-proposal/:ref. Exige sessao ERP e leitura do orcamento
+   * (escopo do vendedor). Trava Fiscal: CNPJ do orcamento precisa bater com o do cadastro.
+   */
+  private createServiceOrderFromProposal(
+    ref: string,
+    query: Record<string, string | undefined>,
+    ctx: { trustedInternal: boolean; serviceAccount?: boolean }
+  ): ApiResponse {
+    if (!this.hasErpSessionAccess(query, ctx)) {
+      if (!query._sessionToken) {
+        return { status: 401, body: { error: 'Acesso não autorizado. Autenticação corporativa STI-hub + MFA 2FA obrigatória.', code: 'MFA_AUTH_REQUIRED' } };
+      }
+      return { status: 403, body: { error: 'Sem acesso ao ERP.', code: 'ERP_ACCESS_FORBIDDEN' } };
+    }
+    const scope = this.proposalScope(query, ctx);
+    if (scope.kind === 'denied') return this.proposalScopeForbidden('PROPOSAL_SCOPE_FORBIDDEN');
+    const proposal = this.findProposalByRef(ref);
+    if (!proposal) return { status: 404, body: { error: 'Orçamento não encontrado.' } };
+    if (!CrmApiRouter.proposalVisibleIn(scope, proposal)) return this.proposalScopeForbidden('PROPOSAL_SCOPE_FORBIDDEN');
+    if (proposal.budgetType === 'PRODUTOS' && !(proposal.items || []).length) {
+      return { status: 400, body: { error: 'O orçamento não tem itens para gerar a O.S.' } };
+    }
+    const erp = this.repo.getErpState();
+    const orders = erp.serviceOrders || [];
+    const contract = (this.repo.listRentalContracts() || []).find(
+      (c) => c.proposalId === proposal.id || (proposal.convertedContractId && c.id === proposal.convertedContractId)
+    );
+    let id = `os-${Date.now()}`;
+    while (orders.some((o) => o.id === id)) id = `os-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    const os = buildServiceOrderFromProposal(proposal, {
+      id,
+      code: nextServiceOrderCode(orders),
+      technicianName: '',
+      contract: contract && String(contract.companyCnpj || '').replace(/\D+/g, '') === String(proposal.companyCnpj || '').replace(/\D+/g, '') ? contract : null,
+    });
+    const company = os.companyId ? this.repo.getCompanyById(os.companyId) : null;
+    const cnpjError = validateServiceOrderCnpj(os as unknown as Record<string, unknown>, company);
+    if (cnpjError) return { status: 400, body: { error: cnpjError, code: 'SERVICE_ORDER_CNPJ_INVALID' } };
+    if (!String(os.companyName || '').trim()) return { status: 400, body: { error: 'O orçamento não tem cliente.' } };
+    const saved = this.repo.upsertErpCollectionRecord('serviceOrders', os as unknown as Record<string, unknown>, this.sessionActorName(query));
+    return { status: 200, body: { data: saved } };
+  }
+
+  /**
+   * Monta o documento da OS. Dados do chamado (defeito, interacoes publicas, solucao)
+   * so entram para quem tambem tem acesso a Chamados. Emissor = cadastro do emitente.
+   * CNPJ do cliente: empresa do chamado; sem chamado, so se o nome bater com UMA empresa.
+   */
+  buildServiceOrderDocument(
+    ref: string,
+    opts: { includeTicket: boolean; origin?: string }
+  ): { model: ServiceOrderDocumentModel; serviceOrder: ErpServiceOrder; fileName: string } | null {
+    const os = this.repo.findServiceOrderByRef(ref);
+    if (!os) return null;
+    const ticket = opts.includeTicket ? findTicketForServiceOrder(os, this.repo.listServiceTickets()) : undefined;
+    let customerCnpj = '';
+    const company = ticket?.companyId ? this.repo.getCompanyById(ticket.companyId) : undefined;
+    if (company) {
+      customerCnpj = String((company as { cnpj?: string | null }).cnpj || '');
+    } else {
+      const norm = (v: string) => v.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/\s+/g, ' ').trim();
+      const target = norm(String(os.companyName || ''));
+      const sameName = target
+        ? this.repo.listCompanies().filter((c) => norm(String(c.name || '')) === target)
+        : [];
+      const cnpjs = new Set(sameName.map((c) => String((c as { cnpj?: string | null }).cnpj || '').replace(/\D+/g, '')).filter(Boolean));
+      // Trava Fiscal: nomes iguais com CNPJs diferentes => nao escolhe nenhum.
+      if (cnpjs.size === 1) customerCnpj = String((sameName.find((c) => (c as { cnpj?: string | null }).cnpj) as { cnpj?: string | null }).cnpj || '');
+    }
+    const model = buildServiceOrderDocumentModel({
+      serviceOrder: os,
+      ticket: ticket || null,
+      issuer: serviceOrderIssuerFromEmitter(this.companyEmitter),
+      customerCnpj,
+      origin: opts.origin,
+    });
+    return { model, serviceOrder: os, fileName: serviceOrderPdfFileName(model.osCode, model.customerName) };
+  }
+
+  /** GET /api/erp/service-orders/:ref/document e POST /api/erp/service-orders/:ref/pdf. */
+  private serviceOrderDocumentRoute(
+    ref: string,
+    generatePdf: boolean,
+    query: Record<string, string | undefined>,
+    ctx: { trustedInternal: boolean; serviceAccount?: boolean }
+  ): ApiResponse {
+    if (!this.hasErpSessionAccess(query, ctx)) {
+      if (!query._sessionToken) {
+        return {
+          status: 401,
+          body: { error: 'Acesso não autorizado. Autenticação corporativa STI-hub + MFA 2FA obrigatória.', code: 'MFA_AUTH_REQUIRED' },
+        };
+      }
+      return { status: 403, body: { error: 'Sem acesso ao ERP.', code: 'ERP_ACCESS_FORBIDDEN' } };
+    }
+    const origin = typeof query._origin === 'string' && query._origin.trim() ? query._origin : undefined;
+    const built = this.buildServiceOrderDocument(ref, { includeTicket: this.hasChamadosTicketAccess(query, ctx), origin });
+    if (!built) return { status: 404, body: { error: 'Ordem de serviço não encontrada.' } };
+    const { model, serviceOrder, fileName } = built;
+    if (!generatePdf) {
+      return { status: 200, body: { data: model, fileName, history: serviceOrder.documentHistory || [] } };
+    }
+    const contentBase64 = serviceOrderPdfBase64(model);
+    const entry: ErpServiceOrderDocumentEntry = {
+      id: `osdoc-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`,
+      kind: 'GERADA',
+      at: new Date().toISOString(),
+      by: this.sessionActorName(query),
+      fileName,
+      accessPath: serviceOrderInternalPath(serviceOrder.id),
+    };
+    const updated = this.repo.appendServiceOrderDocument(serviceOrder.id, entry);
+    return {
+      status: 200,
+      body: { fileName, contentBase64, accessUrl: model.accessUrl, entry, history: updated?.documentHistory || [] },
+    };
   }
 
   /**
@@ -9793,6 +9979,143 @@ export class CrmApiRouter {
       //  - DELETE /api/erp/nfe-produtos/:id: só rascunho
       //  Sessão só por query (_sessionToken). Nenhuma chamada à SEFAZ.
       // ======================================================================
+      // ======================================================================
+      // NF-e A PARTIR DA VENDA — contrato para o módulo de Vendas
+      //   GET  /api/erp/vendas/:vendaId/nfe   pré-preenche (não grava)
+      //   POST /api/erp/vendas/:vendaId/nfe   cadastra rascunho e vincula saleOrderId
+      // Alçada: canIssueFiscalDocuments + 2FA (mesma de POST /api/erp/nfe-produtos).
+      // ======================================================================
+      const saleNfeMatch = cleanPath.match(SALE_NFE_PATH_RE);
+      if (saleNfeMatch && (method === 'GET' || method === 'POST')) {
+        const salePriv = this.fiscalIssuancePrivilege(query, ctx);
+        if (!salePriv.allowed) {
+          return this.denyFiscalIssuance(method, cleanPath, query, salePriv, 'NF-e de produtos a partir da venda');
+        }
+        const vendaId = decodeURIComponent(saleNfeMatch[1] || '').trim().slice(0, 80);
+        if (!vendaId) return { status: 404, body: { error: 'Venda não encontrada.', code: 'SALE_NOT_FOUND' } };
+        const sale = this.repo.getSaleOrder(vendaId);
+        if (!sale) return { status: 404, body: { error: 'Venda não encontrada.', code: 'SALE_NOT_FOUND' } };
+        const eligible = saleNfeEligibility(sale);
+        if (!eligible.ok) return { status: 422, body: { error: eligible.error, code: eligible.code } };
+
+        const fsSettings = this.repo.getFiscalDocumentSettings();
+        const env = fsSettings.nfe.environment === 'PRODUCAO' ? 'PRODUCAO' : 'HOMOLOGACAO';
+        const serie = fsSettings.nfe.serie || '1';
+        const gc = this.repo.getErpOverview().gestaoClickConfig;
+        const company = findCompanyForSale(sale, this.repo.listCompanies());
+        const prefill = mapSaleToProductNfeDraft(sale, {
+          taxRegime: gc.taxRegime,
+          emitterUf: 'SP',
+          serie,
+          additionalInfo: fsSettings.nfe.additionalInfo || '',
+          company,
+          catalog: this.repo.getErpOverview().catalog || [],
+          invoices: this.repo.getErpOverview().invoices || [],
+        });
+        const taxpayerPrefill = prefillTaxpayerType(sale, company);
+        const context = {
+          environment: env,
+          serie,
+          nextNumber: this.repo.peekNextFiscalNumber('55', serie, env),
+          taxRegime: gc.taxRegime,
+          crt: crtFromRegime(gc.taxRegime),
+          emitterUf: 'SP',
+          additionalInfo: fsSettings.nfe.additionalInfo || '',
+          canIssue: true,
+          sefazIntegration: false,
+        };
+        const prefillBody = {
+          sale: saleSummary(sale),
+          draft: {
+            ...prefill.draft,
+            recipient: { ...prefill.draft.recipient, taxpayerType: taxpayerPrefill },
+          },
+          context,
+          existing: prefill.existing,
+          warnings: prefill.warnings,
+          missingRequired: prefill.missingRequired,
+          readyToCreate: prefill.readyToCreate,
+        };
+
+        if (method === 'GET') {
+          return { status: 200, body: { data: prefillBody } };
+        }
+
+        const parsedBody = createSaleNfeBodySchema.safeParse(body && typeof body === 'object' && !Array.isArray(body) ? body : {});
+        if (!parsedBody.success) {
+          const issues = parsedBody.error.issues.slice(0, 30).map((i) => ({ path: i.path.join('.'), message: i.message }));
+          return {
+            status: 400,
+            body: {
+              error: `Dados inválidos: ${issues.map((i) => `${i.path || 'corpo'}: ${i.message}`).join('; ')}`.slice(0, 800),
+              code: 'SALE_NFE_INVALID_INPUT',
+              issues,
+            },
+          };
+        }
+        if (prefill.existing && !parsedBody.data.force) {
+          return {
+            status: 409,
+            body: {
+              error: `Já existe a NF-e ${prefill.existing.nNF} - série ${prefill.existing.serie} vinculada à venda #${sale.code}. Envie force: true para cadastrar outra.`,
+              code: 'SALE_NFE_ALREADY_EXISTS',
+              existing: prefill.existing,
+              data: prefillBody,
+            },
+          };
+        }
+        let draftToSave = parsedBody.data.draft;
+        if (!draftToSave) {
+          if (!prefill.readyToCreate) {
+            return {
+              status: 400,
+              body: {
+                error: `A venda não tem todos os dados obrigatórios da NF-e: ${prefill.missingRequired.map((i) => i.message).join(' ')}`.slice(0, 800),
+                code: 'SALE_NFE_INCOMPLETE',
+                issues: prefill.missingRequired,
+                warnings: prefill.warnings,
+                data: prefillBody,
+              },
+            };
+          }
+          const mapped = validateProductNfeDraft(prefill.draft);
+          if (!mapped.ok) {
+            return { status: 400, body: { error: mapped.error, code: 'SALE_NFE_INCOMPLETE', issues: mapped.issues, warnings: prefill.warnings } };
+          }
+          draftToSave = mapped.data;
+        }
+        const actor = salePriv.email || this.sessionActorName(query) || 'sistema';
+        await this.ensureCompanyEmitterHydrated();
+        const created = this.repo.createProductNfeDraft(draftToSave, actor, this.draftEmitterAddress(), sale.id);
+        if (!created.ok) {
+          return {
+            status: 409,
+            body: {
+              error: `O número ${draftToSave.general.number} da série ${created.serie} já foi usado em ${created.environment === 'PRODUCAO' ? 'PRODUÇÃO' : 'HOMOLOGAÇÃO'}. Próximo disponível: ${created.nextAvailable}.`,
+              code: 'PRODUCT_NFE_NUMBER_IN_USE',
+              nextAvailable: created.nextAvailable,
+            },
+          };
+        }
+        const pn = created.invoice.productNfe!;
+        try {
+          this.repo.appendSecurityAuditLog({
+            actorEmail: salePriv.email || 'sistema',
+            actorName: salePriv.name || 'Sistema STI-hub',
+            actorRole: salePriv.roleId || 'SISTEMA',
+            action: 'ERP_PRODUCT_NFE_DRAFT_CREATED',
+            module: 'ERP',
+            resource: `POST ${cleanPath}`,
+            status: 'SUCCESS',
+            ipAddress: String(query._clientIp || 'sem-ip').slice(0, 64),
+            details: `NF-e ${pn.nNF} série ${pn.serie} gravada como RASCUNHO em ${pn.environment} a partir da venda #${sale.code} (${sale.id}), CRT ${pn.crt}, vNF ${pn.totals.vNF.toFixed(2)}. Sem transmissão à SEFAZ.`,
+          });
+        } catch {
+          // auditoria nunca derruba a resposta
+        }
+        return { status: 201, body: { data: created.invoice, warnings: pn.warnings } };
+      }
+
       if (cleanPath === '/api/erp/nfe-produtos/context' && method === 'GET') {
         const npSess = ctx.trustedInternal || !query._sessionToken ? null : this.repo.resolveSessionFromToken(query._sessionToken);
         if (!ctx.trustedInternal && !(npSess && npSess.authenticated)) {
@@ -9824,13 +10147,41 @@ export class CrmApiRouter {
       if (cleanPath === '/api/erp/nfe-produtos' && method === 'POST') {
         const npPriv = this.fiscalIssuancePrivilege(query, ctx);
         if (!npPriv.allowed) return this.denyFiscalIssuance(method, cleanPath, query, npPriv, 'NF-e de produtos (rascunho)');
-        const validated = validateProductNfeDraft(body);
+        const rawBody = body && typeof body === 'object' && !Array.isArray(body) ? { ...(body as Record<string, unknown>) } : {};
+        const sourceSaleOrderId = typeof rawBody.sourceSaleOrderId === 'string' ? String(rawBody.sourceSaleOrderId).trim().slice(0, 80) : '';
+        const forceFromSale = rawBody.force === true;
+        delete rawBody.sourceSaleOrderId;
+        delete rawBody.force;
+        const validated = validateProductNfeDraft(rawBody);
         if (!validated.ok) {
           return { status: 400, body: { error: validated.error, code: 'PRODUCT_NFE_INVALID_INPUT', issues: validated.issues } };
         }
+        if (sourceSaleOrderId) {
+          const saleForLink = this.repo.getSaleOrder(sourceSaleOrderId);
+          if (!saleForLink) return { status: 404, body: { error: 'Venda não encontrada.', code: 'SALE_NOT_FOUND' } };
+          const already = this.repo.listProductNfesForSale(saleForLink.id, saleForLink.code).find((inv) => inv.status !== 'CANCELADA' && inv.productNfe?.sefaz?.status !== 'CANCELADA');
+          if (already && !forceFromSale) {
+            return {
+              status: 409,
+              body: {
+                error: `Já existe a NF-e ${already.productNfe?.nNF} - série ${already.productNfe?.serie} vinculada à venda #${saleForLink.code}. Envie force: true para cadastrar outra.`,
+                code: 'SALE_NFE_ALREADY_EXISTS',
+                existing: {
+                  id: already.id,
+                  nNF: already.productNfe?.nNF ?? null,
+                  serie: already.productNfe?.serie ?? null,
+                  status: already.status,
+                  sefazStatus: already.productNfe?.sefaz?.status ?? null,
+                  documentNumber: already.documentNumber,
+                  environment: already.productNfe?.environment ?? null,
+                },
+              },
+            };
+          }
+        }
         const actor = npPriv.email || this.sessionActorName(query) || 'sistema';
         await this.ensureCompanyEmitterHydrated();
-        const created = this.repo.createProductNfeDraft(validated.data, actor, this.draftEmitterAddress());
+        const created = this.repo.createProductNfeDraft(validated.data, actor, this.draftEmitterAddress(), sourceSaleOrderId || null);
         if (!created.ok) {
           return {
             status: 409,
@@ -10816,6 +11167,18 @@ export class CrmApiRouter {
         }
       }
 
+      // OS: documento (PDF A4), historico e link de acesso interno (/interno/os/:id).
+      const serviceOrderDocMatch = cleanPath.match(/^\/api\/erp\/service-orders\/([^/]+)\/(document|pdf)$/);
+      if (serviceOrderDocMatch && ((serviceOrderDocMatch[2] === 'document' && method === 'GET') || (serviceOrderDocMatch[2] === 'pdf' && method === 'POST'))) {
+        await this.ensureCompanyEmitterHydrated();
+        return this.serviceOrderDocumentRoute(
+          decodeURIComponent(serviceOrderDocMatch[1]).trim(),
+          serviceOrderDocMatch[2] === 'pdf',
+          query,
+          ctx
+        );
+      }
+
       const erpRecordsMatch = cleanPath.match(
         /^\/api\/erp\/records\/(bankAccounts|salesOrders|serviceOrders|suppliers|employees|purchaseOrders)(?:\/([^/]+))?$/
       );
@@ -10854,6 +11217,9 @@ export class CrmApiRouter {
               typeof body.companyId === 'string' && body.companyId ? this.repo.getCompanyById(body.companyId) : null
             );
             if (osCnpjError) return { status: 400, body: { error: osCnpjError, code: 'SERVICE_ORDER_CNPJ_INVALID' } };
+            // Historico de documentos da OS e so do servidor (gerar/enviar PDF).
+            delete (body as Record<string, unknown>).documentHistory;
+            this.sanitizeServiceOrderExtras(body as Record<string, unknown>);
           }
           const saved = this.repo.upsertErpCollectionRecord(col, {
             ...body,
@@ -10898,8 +11264,15 @@ export class CrmApiRouter {
         );
         if (osCnpjError) return { status: 400, body: { error: osCnpjError, code: 'SERVICE_ORDER_CNPJ_INVALID' } };
         rec.status = normalizeServiceOrderStatus(rec.status);
+        this.sanitizeServiceOrderExtras(rec);
         const savedOs = this.repo.upsertErpCollectionRecord('serviceOrders', rec, this.sessionActorName(query));
         return { status: 200, body: { data: savedOs } };
+      }
+
+      // OS a partir do orcamento (Gerar > OS): mapeamento completo no servidor (itens, valores, spare).
+      const osFromProposalMatch = cleanPath.match(/^\/api\/erp\/service-orders\/from-proposal\/([^/]+)$/);
+      if (osFromProposalMatch && method === 'POST') {
+        return this.createServiceOrderFromProposal(decodeURIComponent(osFromProposalMatch[1]).trim(), query, ctx);
       }
       const serviceOrderActionMatch = cleanPath.match(/^\/api\/erp\/service-orders\/([^/]+)\/(status|duplicate)$/);
       if (serviceOrderActionMatch && method === 'POST') {
@@ -11466,6 +11839,26 @@ export class CrmApiRouter {
           });
         }
 
+        // OS: anexo opcional do PDF, montado no servidor (o cliente so manda o id da OS).
+        const attachServiceOrderRef = typeof body.attachServiceOrderId === 'string' ? body.attachServiceOrderId.trim() : '';
+        let attachedServiceOrder: { id: string; fileName: string } | null = null;
+        if (attachServiceOrderRef) {
+          if (!this.hasErpSessionAccess(query, ctx)) {
+            return { status: 403, body: { error: 'Sem acesso ao ERP para anexar a OS.', code: 'ERP_ACCESS_FORBIDDEN' } };
+          }
+          await this.ensureCompanyEmitterHydrated();
+          const osDoc = this.buildServiceOrderDocument(attachServiceOrderRef, {
+            includeTicket: this.hasChamadosTicketAccess(query, ctx),
+            origin: typeof query._origin === 'string' && query._origin.trim() ? query._origin : undefined,
+          });
+          if (!osDoc) return { status: 404, body: { error: 'Ordem de serviço não encontrada.' } };
+          serverInvoiceAttachments = [
+            { filename: osDoc.fileName, content: serviceOrderPdfBase64(osDoc.model), content_type: 'application/pdf' },
+            ...serverInvoiceAttachments,
+          ];
+          attachedServiceOrder = { id: osDoc.serviceOrder.id, fileName: osDoc.fileName };
+        }
+
         const protocol = `STI-MAIL-${Date.now().toString(36).toUpperCase()}`;
         const nowIso = new Date().toISOString();
         const serverHtml = buildEmailHtmlFromText(rawEmailBody);
@@ -11583,6 +11976,18 @@ export class CrmApiRouter {
             externalRelay,
           },
         });
+
+        if (attachedServiceOrder) {
+          this.repo.appendServiceOrderDocument(attachedServiceOrder.id, {
+            id: `osdoc-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`,
+            kind: 'ENVIADA',
+            at: nowIso,
+            by: this.sessionActorName(query),
+            fileName: attachedServiceOrder.fileName,
+            accessPath: serviceOrderInternalPath(attachedServiceOrder.id),
+            sentTo: [...recipients.to, ...recipients.cc],
+          });
+        }
 
         // If linked to a ticket, also append comment to ticket
         if (body.ticketId) {

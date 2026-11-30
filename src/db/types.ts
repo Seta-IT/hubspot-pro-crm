@@ -1568,6 +1568,8 @@ export interface ErpFiscalInvoice {
   rentalContractId: string | null;
   proposalId: string | null;
   dealId: string | null;
+  /** Venda de origem quando a NF-e de produtos foi emitida por ⋮ > Emitir > NF-e. */
+  saleOrderId?: string | null;
   grossAmount: number;
   discountAmount: number;
   netAmount: number;
@@ -1785,6 +1787,30 @@ export interface ErpDashboardSummary {
   }>;
 }
 
+export interface ErpSaleOrderAddress {
+  cep?: string;
+  street?: string;
+  number?: string;
+  complement?: string;
+  district?: string;
+  city?: string;
+  uf?: string;
+  cityIbge?: string;
+  country?: string;
+}
+
+export interface ErpSaleOrderItem {
+  catalogItemId?: string | null;
+  code?: string;
+  description: string;
+  ncm?: string;
+  cfop?: string;
+  unit?: string;
+  quantity: number;
+  unitValue: number;
+  origin?: string;
+}
+
 export interface ErpSaleOrder {
   id: string;
   code: string;
@@ -1797,6 +1823,31 @@ export interface ErpSaleOrder {
   paymentMethod?: string;
   saleType?: 'PRODUTO' | 'SERVICO' | 'BALCAO' | 'DEVOLUCAO';
   commissionAmount?: number;
+  /** Campos opcionais para o Emitir NF-e (preenchidos pelo módulo de Vendas quando disponíveis). */
+  companyId?: string;
+  companyCnpj?: string;
+  companyLegalName?: string;
+  taxpayerType?: '1' | '2' | '9' | '';
+  ie?: string;
+  suframa?: string;
+  im?: string;
+  email?: string;
+  phone?: string;
+  address?: ErpSaleOrderAddress;
+  deliveryAddress?: ErpSaleOrderAddress;
+  pickupAddress?: ErpSaleOrderAddress;
+  items?: ErpSaleOrderItem[];
+  /** Código modFrete da NF-e (0-4, 9) ou rótulo (CIF, FOB, Sem frete...). */
+  freightModality?: string;
+  freightValue?: number;
+  volumes?: {
+    quantity?: number;
+    species?: string;
+    netWeightKg?: number;
+    grossWeightKg?: number;
+    brand?: string;
+    numbering?: string;
+  };
 }
 
 export interface ErpServiceOrderStatusEntry {
@@ -1834,6 +1885,54 @@ export interface ErpServiceOrder {
   serialNumber?: string;
   technicalReport?: string;
   priority?: 'BAIXA' | 'NORMAL' | 'ALTA' | 'CRITICA';
+  /** Historico dos PDFs da OS (gerados e enviados), com o link de acesso. */
+  documentHistory?: ErpServiceOrderDocumentEntry[];
+  /** Tipo de servico executado (ex.: Locacao de equipamentos, Spare parts, Manutencao). */
+  serviceType?: string;
+  /** Itens da OS: equipamentos (locados ou nao), servicos e spare, com part number e valores. */
+  items?: ErpServiceOrderItem[];
+  /** Orcamento de origem (Gerar > OS). */
+  sourceProposalId?: string;
+  sourceProposalCode?: string;
+  /** Contrato de locacao/servico vinculado (equipamentos locados e alerta de geracao). */
+  rentalContractId?: string;
+  rentalContractNumber?: string;
+  /** E-mail(s) do cliente para o envio da OS (separados por virgula). */
+  contactEmail?: string;
+  /** Periodicidade de geracao da OS para o cliente (alerta no Painel/lista). */
+  recurrence?: ErpServiceOrderRecurrence;
+  /** Dia do mes em que a OS do periodo deve ser gerada (1-28; padrao 1 = logo apos o fim do periodo). */
+  generationDay?: number;
+}
+
+export type ErpServiceOrderRecurrence = 'MENSAL' | 'BIMESTRAL' | 'TRIMESTRAL' | 'SEMESTRAL' | 'ANUAL' | 'NENHUMA';
+
+export type ErpServiceOrderItemKind = 'EQUIPAMENTO_LOCADO' | 'EQUIPAMENTO' | 'SERVICO' | 'SPARE';
+
+export interface ErpServiceOrderItem {
+  id: string;
+  kind: ErpServiceOrderItemKind;
+  partNumber: string;
+  description: string;
+  serialNumber?: string;
+  unit?: string;
+  quantity: number;
+  unitPrice: number;
+  discountAmount?: number;
+  total: number;
+  /** Valor mensal (locacao/servico recorrente). */
+  recurring?: boolean;
+  sourceProposalItemId?: string;
+}
+
+export interface ErpServiceOrderDocumentEntry {
+  id: string;
+  kind: 'GERADA' | 'ENVIADA';
+  at: string;
+  by: string;
+  fileName: string;
+  accessPath: string;
+  sentTo?: string[];
 }
 
 export interface ErpSupplierRecord {

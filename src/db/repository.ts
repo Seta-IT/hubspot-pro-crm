@@ -15,6 +15,7 @@ import { RecordIdConflictError, assertNewRecordId, formatProposalCode, nextFreeC
 import { stripLeanMarker } from '../modules/bootstrap/lean-payload';
 import { parseBillingRecipientEmails } from '../modules/erp/billing-recipient-emails';
 import { DEFAULT_COMPANY_EMITTER_SETTINGS, LEGACY_INVALID_COMPANY_CNPJ_DIGITS } from '../modules/erp/daily-sync-service';
+import { appendServiceOrderDocumentEntry } from '../modules/erp/service-order-document';
 import { isLegacyProposalCode, migrateLegacyProposalCodes, nextGcProposalNumber } from '../app/lib/proposal-number';
 import { DEFAULT_PROPOSAL_INTRODUCTION, displayProposalTitle } from '../app/lib/proposal-title';
 import { applyProposalCommercialNotesDefault, proposalNoteDefaultTypeKey } from '../app/lib/proposal-note-defaults';
@@ -77,6 +78,7 @@ import {
   ErpInvoiceEmailHistoryEntry,
   GestaoClickConfig,
   ErpServiceOrder,
+  ErpServiceOrderDocumentEntry,
   ErpSaleOrder,
   ErpSupplierRecord,
   ErpEmployeeRecord,
@@ -6518,6 +6520,23 @@ export class CrmRepository {
     return false;
   }
 
+  /** OS pelo id ou pelo numero (somente leitura). */
+  findServiceOrderByRef(ref: string): ErpServiceOrder | undefined {
+    const key = String(ref || '').trim();
+    if (!key) return undefined;
+    const erp = this.ensureErp();
+    return (erp.serviceOrders || []).find((os) => os && (os.id === key || String(os.code) === key));
+  }
+
+  /** Acrescenta um registro ao historico de documentos da OS (ultimos 50). */
+  appendServiceOrderDocument(ref: string, entry: ErpServiceOrderDocumentEntry): ErpServiceOrder | undefined {
+    const os = this.findServiceOrderByRef(ref);
+    if (!os) return undefined;
+    os.documentHistory = appendServiceOrderDocumentEntry(os.documentHistory, entry);
+    this.save();
+    return os;
+  }
+
   upsertErpCollectionRecord(
     collection: 'bankAccounts' | 'salesOrders' | 'serviceOrders' | 'suppliers' | 'employees' | 'purchaseOrders',
     record: Record<string, unknown>,
@@ -7381,7 +7400,9 @@ export class CrmRepository {
     draft: ProductNfeDraft,
     actor: string,
     /** Endereço do emitente (Configurações > Empresa). Sem ele o XML de rascunho marca o endereço como PENDENTE. */
-    emitterAddress: DraftEmitterAddress | null = null
+    emitterAddress: DraftEmitterAddress | null = null,
+    /** Venda de origem (⋮ > Emitir > NF-e). */
+    saleOrderId: string | null = null
   ): { ok: true; invoice: ErpFiscalInvoice } | { ok: false; code: 'NUMBER_IN_USE'; nextAvailable: number; environment: FiscalEnvironment; serie: string } {
     const erp = this.ensureErp();
     const settings = this.ensureFiscalDocumentSettings();
@@ -7433,6 +7454,7 @@ export class CrmRepository {
       rentalContractId: null,
       proposalId: null,
       dealId: null,
+      saleOrderId: saleOrderId ? String(saleOrderId).slice(0, 80) : null,
       grossAmount: totals.vProd,
       discountAmount: totals.vDesc,
       netAmount: totals.vNF,
@@ -7521,6 +7543,34 @@ export class CrmRepository {
   getProductNfeInvoice(id: string): ErpFiscalInvoice | null {
     const inv = this.ensureErp().invoices.find((i) => i.id === id);
     return inv && inv.productNfe ? (JSON.parse(JSON.stringify(inv)) as ErpFiscalInvoice) : null;
+  }
+
+  /** Venda por id ou, se não houver id, pelo código (cópia). */
+  getSaleOrder(idOrCode: string): ErpSaleOrder | null {
+    const key = String(idOrCode || '').trim();
+    if (!key) return null;
+    const list = this.ensureErp().salesOrders || [];
+    const found = list.find((s) => s.id === key) || list.find((s) => s.code === key);
+    return found ? (JSON.parse(JSON.stringify(found)) as ErpSaleOrder) : null;
+  }
+
+  upsertSaleOrder(sale: ErpSaleOrder): ErpSaleOrder {
+    const erp = this.ensureErp();
+    if (!erp.salesOrders) erp.salesOrders = [];
+    const copy = JSON.parse(JSON.stringify(sale)) as ErpSaleOrder;
+    const idx = erp.salesOrders.findIndex((s) => s.id === copy.id);
+    if (idx >= 0) erp.salesOrders[idx] = copy;
+    else erp.salesOrders.unshift(copy);
+    this.save();
+    return JSON.parse(JSON.stringify(copy)) as ErpSaleOrder;
+  }
+
+  listProductNfesForSale(saleId: string, saleCode?: string): ErpFiscalInvoice[] {
+    const ids = new Set([String(saleId || '').trim(), String(saleCode || '').trim()].filter(Boolean));
+    if (!ids.size) return [];
+    return this.ensureErp()
+      .invoices.filter((inv) => inv.productNfe && inv.saleOrderId && ids.has(inv.saleOrderId))
+      .map((inv) => JSON.parse(JSON.stringify(inv)) as ErpFiscalInvoice);
   }
 
   /**
