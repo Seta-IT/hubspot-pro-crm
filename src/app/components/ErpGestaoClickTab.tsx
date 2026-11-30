@@ -2,6 +2,12 @@
 
 import React, { useMemo, useRef, useState } from 'react';
 import { RowKebabMenu } from './FixedPortalMenu';
+import ListRefreshButton from './ListRefreshButton';
+import {
+  ERP_COLLECTION_URL,
+  fetchListingData,
+  type ErpCollectionKey,
+} from '../lib/list-refresh';
 import { ServiceOrderDuplicateModal, ServiceOrderEditorModal } from './ServiceOrderModals';
 import {
   SERVICE_ORDER_STATUSES,
@@ -249,6 +255,8 @@ interface ErpGestaoClickTabProps {
   contacts: Contact[];
   deals: Deal[];
   onRefresh: () => Promise<void>;
+  /** Recarrega só a listagem de clientes (GET /api/companies), sem o bootstrap inteiro. */
+  onRefreshCompanies?: () => Promise<boolean>;
   onShowToast: (msg: string) => void;
   initialSection?: GestaoClickMenuSection;
   initialSubId?: string;
@@ -408,6 +416,7 @@ export default function ErpGestaoClickTab({
   contacts,
   deals,
   onRefresh,
+  onRefreshCompanies,
   onShowToast,
   initialSection,
   initialSubId,
@@ -518,6 +527,9 @@ export default function ErpGestaoClickTab({
   // Gravações ainda não vistas num GET da lista. O journal local não alimenta esta tabela.
   const proposalListOverridesRef = useRef<ErpCommercialProposal[]>([]);
   const [proposalListOverrides, setProposalListOverrides] = useState<ErpCommercialProposal[]>([]);
+  const [proposalsRefreshNonce, setProposalsRefreshNonce] = useState(0);
+  const [erpListOverrides, setErpListOverrides] = useState<Partial<Record<ErpCollectionKey, unknown[]>>>({});
+  const [refreshingListing, setRefreshingListing] = useState<string | null>(null);
   const proposalListEpochRef = useRef(0);
   const rememberProposalOnList = (saved: ErpCommercialProposal, isNew: boolean) => {
     proposalListEpochRef.current += 1;
@@ -578,7 +590,10 @@ export default function ErpGestaoClickTab({
         })
         .catch(() => null)
         .finally(() => {
-          if (alive) setProposalsPageLoading(false);
+          if (alive) {
+            setProposalsPageLoading(false);
+            setRefreshingListing((cur: string | null) => (cur === 'proposals' ? null : cur));
+          }
         });
     }, proposalsSearch.trim() ? 300 : 0);
     return () => {
@@ -586,7 +601,8 @@ export default function ErpGestaoClickTab({
       clearTimeout(t);
     };
     // erpData muda a cada onRefresh() => recarrega a pagina depois de salvar/excluir.
-  }, [proposalsTableMode, proposalsOffset, proposalsSearch, proposalsStatusFilter, proposalsTypeParam, erpData]);
+    // proposalsRefreshNonce: recarga só desta listagem, sem perder filtros/página.
+  }, [proposalsTableMode, proposalsOffset, proposalsSearch, proposalsStatusFilter, proposalsTypeParam, erpData, proposalsRefreshNonce]);
   // Painel em tempo real (19/11/2026): Início e fluxo de caixa calculados pelo servidor com os
   // dados do STI-hub (GET /api/erp/dashboard). Nunca usa o dashboardSummary congelado do seed.
   const [liveDashboard, setLiveDashboard] = useState<ErpLiveDashboard | null>(null);
@@ -1058,19 +1074,57 @@ export default function ErpGestaoClickTab({
   const {
     kpis,
     proposals: bootstrapProposals,
-    rentalContracts,
-    invoices,
-    catalog,
-    financialEntries,
+    rentalContracts: rentalContractsFromServer,
+    invoices: invoicesFromServer,
+    catalog: catalogFromServer,
+    financialEntries: financialEntriesFromServer,
     gestaoClickConfig,
-    bankAccounts = [],
-    salesOrders = [],
+    bankAccounts: bankAccountsFromServer = [],
+    salesOrders: salesOrdersFromServer = [],
     serviceOrders: serviceOrdersFromServer = [],
-    suppliers = [],
-    employees = [],
-    purchaseOrders = [],
+    suppliers: suppliersFromServer = [],
+    employees: employeesFromServer = [],
+    purchaseOrders: purchaseOrdersFromServer = [],
   } = erpData;
-  const serviceOrders: ErpServiceOrder[] = mergeServiceOrderOverrides(serviceOrdersFromServer, osOverrides);
+  const rentalContracts = (erpListOverrides.rentalContracts as ErpRentalContract[] | undefined) ?? rentalContractsFromServer;
+  const invoices = (erpListOverrides.invoices as ErpFiscalInvoice[] | undefined) ?? invoicesFromServer;
+  const catalog = (erpListOverrides.catalog as ErpCatalogItem[] | undefined) ?? catalogFromServer;
+  const financialEntries = (erpListOverrides.financialEntries as ErpFinancialEntry[] | undefined) ?? financialEntriesFromServer;
+  const bankAccounts = (erpListOverrides.bankAccounts as ErpBankAccount[] | undefined) ?? bankAccountsFromServer;
+  const salesOrders = (erpListOverrides.salesOrders as ErpSaleOrder[] | undefined) ?? salesOrdersFromServer;
+  const suppliers = (erpListOverrides.suppliers as ErpSupplierRecord[] | undefined) ?? suppliersFromServer;
+  const employees = (erpListOverrides.employees as ErpEmployeeRecord[] | undefined) ?? employeesFromServer;
+  const purchaseOrders = (erpListOverrides.purchaseOrders as ErpPurchaseOrder[] | undefined) ?? purchaseOrdersFromServer;
+  const serviceOrders: ErpServiceOrder[] = mergeServiceOrderOverrides(
+    (erpListOverrides.serviceOrders as ErpServiceOrder[] | undefined) ?? serviceOrdersFromServer,
+    osOverrides
+  );
+  const refreshErpListing = async (key: ErpCollectionKey | 'proposals' | 'companies') => {
+    if (refreshingListing) return;
+    setRefreshingListing(key);
+    try {
+      if (key === 'proposals') {
+        if (!proposalsTableMode) return;
+        setProposalsRefreshNonce((n) => n + 1);
+        return;
+      }
+      if (key === 'companies') {
+        const ok = await onRefreshCompanies?.();
+        if (ok === false) onShowToast('Não foi possível atualizar a listagem de clientes.');
+        if (onRefreshCompanies == null) onShowToast('Não foi possível atualizar a listagem de clientes.');
+        return;
+      }
+      const result = await fetchListingData(ERP_COLLECTION_URL[key]);
+      if (!result.ok) {
+        onShowToast('Não foi possível atualizar a listagem.');
+        return;
+      }
+      setErpListOverrides((prev) => ({ ...prev, [key]: result.data }));
+    } finally {
+      if (key !== 'proposals') setRefreshingListing(null);
+    }
+  };
+
   // Modo tabela: a lista e a pagina vinda do servidor; senao, as do bootstrap (como antes).
   const proposals: ErpCommercialProposal[] = proposalsTableMode
     ? proposalsPage?.data || []
@@ -2858,6 +2912,14 @@ export default function ErpGestaoClickTab({
               </div>
               )}
 
+              {effectiveOrcTab !== 'ORC_AUXILIARES' && (
+                <ListRefreshButton
+                  listing="proposals"
+                  loading={refreshingListing === 'proposals' || proposalsPageLoading}
+                  ariaLabel="Atualizar listagem de orçamentos"
+                  onClick={() => void refreshErpListing('proposals')}
+                />
+              )}
               <button
                 type="button"
                 onClick={() =>
@@ -3774,6 +3836,12 @@ export default function ErpGestaoClickTab({
                 />
                 <Search className="w-3.5 h-3.5 text-slate-500 absolute right-2.5 pointer-events-none" />
               </div>
+              <ListRefreshButton
+                listing="rentalContracts"
+                loading={refreshingListing === 'rentalContracts'}
+                ariaLabel="Atualizar listagem de contratos"
+                onClick={() => void refreshErpListing('rentalContracts')}
+              />
               {(contractsSearchQuery.trim() !== "" || contractsStatusFilter !== "TODOS" || contractsPeriodFilter !== "TODOS") && (
                 <button
                   type="button"
@@ -5115,6 +5183,12 @@ export default function ErpGestaoClickTab({
                 placeholder="Buscar por Nº NF, cliente, CNPJ ou CFOP..."
                 className="px-3 py-1.5 rounded border border-slate-300 bg-white text-xs w-64"
               />
+              <ListRefreshButton
+                listing="invoices"
+                loading={refreshingListing === 'invoices'}
+                ariaLabel="Atualizar listagem de notas fiscais"
+                onClick={() => void refreshErpListing('invoices')}
+              />
               <select
                 aria-label="Filtrar Notas Fiscais por Status"
                 value={invoicesStatusFilter}
@@ -5600,6 +5674,33 @@ export default function ErpGestaoClickTab({
                   </h2>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
+                  {cadastrosSubTab !== 'AUXILIARES' && (
+                    <ListRefreshButton
+                      listing={cadastrosSubTab === 'CLIENTES' ? 'companies' : cadastrosSubTab === 'FUNCIONARIOS' ? 'employees' : 'suppliers'}
+                      loading={
+                        refreshingListing ===
+                        (cadastrosSubTab === 'CLIENTES' ? 'companies' : cadastrosSubTab === 'FUNCIONARIOS' ? 'employees' : 'suppliers')
+                      }
+                      ariaLabel={
+                        cadastrosSubTab === 'CLIENTES'
+                          ? 'Atualizar listagem de clientes'
+                          : cadastrosSubTab === 'FORNECEDORES'
+                            ? 'Atualizar listagem de fornecedores'
+                            : cadastrosSubTab === 'FUNCIONARIOS'
+                              ? 'Atualizar listagem de funcionários'
+                              : 'Atualizar listagem de transportadoras'
+                      }
+                      onClick={() =>
+                        void refreshErpListing(
+                          cadastrosSubTab === 'CLIENTES'
+                            ? 'companies'
+                            : cadastrosSubTab === 'FUNCIONARIOS'
+                              ? 'employees'
+                              : 'suppliers'
+                        )
+                      }
+                    />
+                  )}
                   {cadastrosSubTab === 'CLIENTES' && (() => {
                     const selComp = companies.find((c) => c.id === selectedCadastroId) || null;
                     return selComp ? (
@@ -6184,6 +6285,13 @@ export default function ErpGestaoClickTab({
                     purchasesCount={purchaseOrders.length}
                     suppliers={suppliers}
                     onRefresh={onRefresh}
+                    onRefreshList={() =>
+                      void refreshErpListing(activeSubId === 'EST_COMPRAS' || activeSubId === 'EST_COTACOES' ? 'purchaseOrders' : 'catalog')
+                    }
+                    refreshingList={
+                      refreshingListing ===
+                      (activeSubId === 'EST_COMPRAS' || activeSubId === 'EST_COTACOES' ? 'purchaseOrders' : 'catalog')
+                    }
                     onShowToast={onShowToast}
                     onCreateStockTransfer={() =>
                       setGenericModal({
@@ -6350,6 +6458,12 @@ export default function ErpGestaoClickTab({
                       })()}
                     </div>
                     <div className="flex flex-wrap items-center gap-2">
+                      <ListRefreshButton
+                        listing="catalog"
+                        loading={refreshingListing === 'catalog'}
+                        ariaLabel="Atualizar listagem de produtos e serviços"
+                        onClick={() => void refreshErpListing('catalog')}
+                      />
                       <input
                         type="text"
                         value={itensSearch}
@@ -6524,6 +6638,12 @@ export default function ErpGestaoClickTab({
                 {activeSubId !== 'VENDAS_BALCAO' && (
                   <div className="bg-white rounded-md border border-slate-200 p-3.5 flex flex-wrap items-center justify-end gap-2">
                     <div className="flex flex-wrap items-center gap-2">
+                      <ListRefreshButton
+                        listing="salesOrders"
+                        loading={refreshingListing === 'salesOrders'}
+                        ariaLabel="Atualizar listagem de vendas"
+                        onClick={() => void refreshErpListing('salesOrders')}
+                      />
                       <input
                         type="text"
                         value={vendasSearch}
@@ -6856,6 +6976,12 @@ export default function ErpGestaoClickTab({
                     >
                       Painel
                     </button>
+                    <ListRefreshButton
+                      listing="serviceOrders"
+                      loading={refreshingListing === 'serviceOrders'}
+                      ariaLabel="Atualizar listagem de ordens de serviço"
+                      onClick={() => void refreshErpListing('serviceOrders')}
+                    />
                     <button
                       type="button"
                       data-testid="os-nova"
@@ -7141,6 +7267,12 @@ export default function ErpGestaoClickTab({
               companies={companies.map((c) => ({ id: c.id, name: c.name, cnpj: (c as unknown as { cnpj?: string | null }).cnpj ?? undefined }))}
               hideBalances={hideBalances}
               onRefresh={onRefresh}
+              onRefreshFinancial={() => refreshErpListing('financialEntries')}
+              refreshingFinancial={refreshingListing === 'financialEntries'}
+              onRefreshBanks={() => refreshErpListing('bankAccounts')}
+              refreshingBanks={refreshingListing === 'bankAccounts'}
+              onRefreshInvoices={() => refreshErpListing('invoices')}
+              refreshingInvoices={refreshingListing === 'invoices'}
               onShowToast={onShowToast}
               openCollectionEditor={openCollectionEditor as any}
               setGenericModal={setGenericModal}

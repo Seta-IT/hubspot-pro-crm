@@ -10056,6 +10056,11 @@ export class CrmApiRouter {
           | 'employees'
           | 'purchaseOrders';
         const recId = erpRecordsMatch[2] ? decodeURIComponent(erpRecordsMatch[2]) : undefined;
+        if (method === 'GET' && !recId) {
+          const state = this.repo.getErpState();
+          const list = (state[col] || []) as unknown[];
+          return { status: 200, body: { data: list, total: list.length } };
+        }
         if (method === 'POST' || method === 'PATCH' || method === 'PUT') {
           if (col === 'suppliers' && typeof body.cnpj === 'string' && body.cnpj.trim().length > 0) {
             const digits = body.cnpj.replace(/\D/g, '');
