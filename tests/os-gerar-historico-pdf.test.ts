@@ -92,8 +92,8 @@ const pdfText = (bytes: Uint8Array) => Buffer.from(bytes).toString('latin1');
 describe('OS: documento e PDF', () => {
   it('emissor vem do cadastro, notas internas ficam fora, solução e defeito do chamado', () => {
     const m = buildServiceOrderDocumentModel({ serviceOrder: OS, ticket: ticket(), issuer, customerCnpj: '03.241.757/0001-65', origin: 'https://sti-hub.vercel.app' });
-    assert.equal(m.issuer.cnpj, '14.806.925/0001-32');
-    assert.equal(m.issuer.legalName, 'SETA TELECOM LTDA');
+    assert.equal(m.issuer.cnpj, '09.449.088/0001-06');
+    assert.equal(m.issuer.legalName, DEFAULT_COMPANY_EMITTER_SETTINGS.legalName);
     assert.equal(m.customerCnpj, '03.241.757/0001-65');
     assert.deepEqual(m.interactions.map((i) => i.text), ['Caiu de novo', 'Fonte trocada']);
     assert.equal(m.reportedDefect, 'Reinicia 3x por dia');
@@ -103,9 +103,9 @@ describe('OS: documento e PDF', () => {
   });
 
   it('Trava Fiscal: CNPJ do cliente igual ao do emissor não é repetido como do cliente', () => {
-    const m = buildServiceOrderDocumentModel({ serviceOrder: OS, issuer, customerCnpj: '14806925000132' });
+    const m = buildServiceOrderDocumentModel({ serviceOrder: OS, issuer, customerCnpj: '09449088000106' });
     assert.equal(m.customerCnpj, 'Não informado');
-    assert.equal(m.issuer.cnpj, '14.806.925/0001-32');
+    assert.equal(m.issuer.cnpj, '09.449.088/0001-06');
   });
 
   it('PDF A4 válido, sem nota interna, com quebra de página para muitas interações', () => {
@@ -116,7 +116,7 @@ describe('OS: documento e PDF', () => {
     assert.ok(txt.includes('/Count 1 '));
     assert.equal(txt.includes('SEGREDO INTERNO'), false);
     assert.ok(txt.includes('ORDEM DE SERVI'));
-    assert.ok(txt.includes('14.806.925/0001-32'));
+    assert.ok(txt.includes('09.449.088/0001-06'));
     const many = ticket({
       comments: Array.from({ length: 60 }, (_, i) => ({ id: `c${i}`, author: 'Tecnico', authorRole: 'AGENT' as const, isInternal: false, body: `Interação ${i} `.repeat(12), createdAt: `2026-11-10T12:${String(i % 60).padStart(2, '0')}:00Z` })),
     });
