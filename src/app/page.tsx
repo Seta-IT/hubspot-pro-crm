@@ -1028,16 +1028,42 @@ export default function HubSpotProCrmApp() {
     autoCreateTicket: boolean;
     submitButtonText: string;
     fields: WebFormField[];
+    redirectUrl?: string;
+    requireLgpdConsent?: boolean;
+    lgpdConsentText?: string;
+    isActive?: boolean;
   }) => {
     const res = await fetch('/api/forms', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
+      body: JSON.stringify({ ...payload, redirectUrl: payload.redirectUrl || null }),
     });
     if (res.ok) {
       const json = await res.json();
       if (json.data) recordUpsertedForm(json.data);
       showToast(`Formulário "${payload.name}" publicado com código embed pronto!`);
+      await fetchAllCrmData();
+    }
+  };
+
+  const handleUpdateForm = async (id: string, payload: Parameters<typeof handleCreateForm>[0]) => {
+    const res = await fetch(`/api/forms/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...payload, redirectUrl: payload.redirectUrl || null }),
+    });
+    if (res.ok) {
+      const json = await res.json();
+      if (json.data) recordUpsertedForm(json.data);
+      showToast(`Formulário "${payload.name}" atualizado.`);
+      await fetchAllCrmData();
+    }
+  };
+
+  const handleDeleteForm = async (id: string) => {
+    const res = await fetch(`/api/forms/${encodeURIComponent(id)}`, { method: 'DELETE' });
+    if (res.ok) {
+      showToast('Formulário excluído.');
       await fetchAllCrmData();
     }
   };
@@ -2929,6 +2955,8 @@ export default function HubSpotProCrmApp() {
                     summary={formsSummary}
                     onSubmitForm={handleSubmitForm}
                     onCreateForm={handleCreateForm}
+                    onUpdateForm={handleUpdateForm}
+                    onDeleteForm={handleDeleteForm}
                     onRunHubSpotMigration={handleRunHubSpotMigration}
                     onNavigateToServiceDesk={() => setActiveModule('SERVICE_DESK')}
                     onNavigateToDeals={() => {

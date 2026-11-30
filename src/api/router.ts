@@ -225,6 +225,9 @@ import type { SequenceExitRuleTrigger } from '../db/types';
 import { AiInsightsService } from '../modules/ai-insights/ai-insights-service';
 import nodemailer from 'nodemailer';
 import { STI_HUB_MODULES_LIST, canEditCrmDealsKanban, isModuleFullControl } from '../modules/erp/rbac-seed';
+import { canAccessWebForms, mergeWebFormsActor, type WebFormsAction } from '../modules/web-forms/forms-rbac';
+import { isTruthyConsent, missingRequiredFields, sanitizeFormValues } from '../modules/web-forms/form-fields';
+import { notifyCommercialOfFormSubmission } from '../modules/web-forms/notify-commercial';
 import {
   effectiveHomeScreenFor,
   getHomeScreen,
@@ -1396,6 +1399,31 @@ export class CrmApiRouter {
     const actorRec = this.repo.findRbacUserRecord(user.id, user.email);
     const allowed = Boolean(sess.mfaVerified && (sess.effectiveActionGuards?.canManageUsersRbac || isModuleFullControl(actorRec, 'CRM')));
     return { allowed, authenticated: true, actor: String(user.email || user.name || '').toLowerCase() };
+  }
+
+  /** Formulários Web: RBAC fail-closed no item crm.marketing_lists_scoring_forms. Contexto interno confiável passa. */
+  private denyWebFormsAccess(
+    query: Record<string, string | undefined>,
+    ctx: { trustedInternal: boolean; serviceAccount?: boolean },
+    action: WebFormsAction
+  ): ApiResponse | null {
+    if (ctx.trustedInternal) return null;
+    const sess = query._sessionToken ? this.repo.resolveSessionFromToken(query._sessionToken) : null;
+    const user = sess && sess.authenticated && sess.mfaVerified ? sess.user : null;
+    if (!user || !sess || !sess.authenticated) {
+      return {
+        status: 401,
+        body: { error: 'Acesso não autorizado. Autenticação corporativa STI-hub + MFA 2FA obrigatória.', code: 'MFA_AUTH_REQUIRED' },
+      };
+    }
+    const actor = mergeWebFormsActor(user, sess.role);
+    if (!canAccessWebForms(actor, action)) {
+      return {
+        status: 403,
+        body: { error: 'Permissão negada: seu perfil não pode gerenciar Formulários Web.', code: 'WEB_FORMS_FORBIDDEN', action },
+      };
+    }
+    return null;
   }
 
   /** Fase 3: rotas de campanhas reais (modelos, dominio, fila, funil, eventos do ESP, descadastro). */
@@ -7814,6 +7842,8 @@ export class CrmApiRouter {
       // MARKETING HUB — WEB FORMS (/api/forms, /api/forms/submit)
       // ======================================================================
       if (cleanPath === '/api/forms') {
+        const formsDenied = this.denyWebFormsAccess(query, ctx, method === 'GET' ? 'view' : 'edit');
+        if (formsDenied) return formsDenied;
         if (method === 'GET') {
           const forms = this.repo.listWebForms();
           const submissions = this.repo.listFormSubmissions(query.formId);
@@ -7847,20 +7877,52 @@ export class CrmApiRouter {
         }
       }
 
+      const formItemMatch = cleanPath.match(/^\/api\/forms\/([^/]+)$/);
+      if (formItemMatch && formItemMatch[1] !== 'submit') {
+        const formItemId = decodeURIComponent(formItemMatch[1]);
+        if (method === 'PATCH') {
+          const formsDenied = this.denyWebFormsAccess(query, ctx, 'edit');
+          if (formsDenied) return formsDenied;
+          const current = this.repo.getWebFormById(formItemId);
+          if (!current || current.id !== formItemId) {
+            return { status: 404, body: { error: 'Formulário não encontrado.', code: 'FORM_NOT_FOUND' } };
+          }
+          const patch: Partial<WebForm> = {};
+          const allowed: Array<keyof WebForm> = [
+            'name', 'slug', 'title', 'description', 'targetType', 'fields', 'submitButtonText',
+            'redirectUrl', 'lifecycleStageOnSubmit', 'autoCreateDeal', 'autoCreateTicket',
+            'requireLgpdConsent', 'lgpdConsentText', 'defaultCampaignId', 'externalHubSpotFormId', 'isActive',
+          ];
+          for (const key of allowed) {
+            if (body[key] !== undefined) (patch as Record<string, unknown>)[key] = body[key];
+          }
+          const updated = this.repo.updateWebForm(formItemId, patch);
+          return { status: 200, body: { data: updated } };
+        }
+        if (method === 'DELETE') {
+          const formsDenied = this.denyWebFormsAccess(query, ctx, 'delete');
+          if (formsDenied) return formsDenied;
+          const current = this.repo.getWebFormById(formItemId);
+          if (!current || current.id !== formItemId) {
+            return { status: 404, body: { error: 'Formulário não encontrado.', code: 'FORM_NOT_FOUND' } };
+          }
+          this.repo.deleteWebForm(formItemId);
+          return { status: 200, body: { data: { id: formItemId, deleted: true } } };
+        }
+      }
+
       if (cleanPath === '/api/forms/submit' && method === 'POST') {
-        const formId = String(body.formId || 'form-enterprise-demo');
-        const form = this.repo.getWebFormById(formId) || this.repo.listWebForms()[0];
-        if (!form) {
-          return { status: 404, body: { error: 'Formulário não encontrado.' } };
+        const formId = String(body.formId || '').trim();
+        if (!formId) {
+          return { status: 400, body: { error: 'Informe o formulário.', code: 'FORM_ID_REQUIRED' } };
+        }
+        const form = this.repo.getWebFormById(formId);
+        if (!form || !form.isActive) {
+          return { status: 404, body: { error: 'Formulário não encontrado.', code: 'FORM_NOT_FOUND' } };
         }
 
         const rawValues = (body.values && typeof body.values === 'object' ? body.values : body) as Record<string, unknown>;
-        const values: Record<string, string> = {};
-        for (const [k, v] of Object.entries(rawValues)) {
-          if (v !== undefined && v !== null && k !== 'formId' && k !== 'values') {
-            values[k] = String(v);
-          }
-        }
+        const { values } = sanitizeFormValues(form, rawValues);
 
         const email = (values.email || '').trim().toLowerCase();
         const firstName = (values.firstName || values.name || 'Visitante').trim();
@@ -7887,9 +7949,18 @@ export class CrmApiRouter {
             ? body.lgpdConsent
             : values.lgpdConsent !== undefined
               ? values.lgpdConsent
-              : true;
-        const lgpdConsent =
-          rawLgpd !== false && String(rawLgpd).toLowerCase() !== 'false' && String(rawLgpd) !== '0';
+              : undefined;
+        const lgpdConsent = isTruthyConsent(rawLgpd);
+        if (form.requireLgpdConsent !== false && !lgpdConsent) {
+          return {
+            status: 400,
+            body: { error: 'É necessário o consentimento LGPD para enviar o formulário.', code: 'LGPD_CONSENT_REQUIRED' },
+          };
+        }
+        const requiredMissing = missingRequiredFields(form, values);
+        if (requiredMissing.length > 0) {
+          return { status: 400, body: { error: 'Preencha os campos obrigatórios.', code: 'REQUIRED_FIELDS', fields: requiredMissing } };
+        }
         const lgpdLegalBasis =
           ((values.lgpdLegalBasis || (body.lgpdLegalBasis as string) || 'CONSENTIMENTO_OPT_IN') as
             | 'CONSENTIMENTO_OPT_IN'
@@ -7994,9 +8065,11 @@ export class CrmApiRouter {
 
         let createdDeal = null;
         if (form.autoCreateDeal) {
+          const parsedDealValue = Number(values.estimatedValue);
+          const dealValue = Number.isFinite(parsedDealValue) && parsedDealValue > 0 ? parsedDealValue : 0;
           createdDeal = this.repo.createDeal({
             title: `${companyName || contact.firstName} - Inbound (${form.name})`,
-            value: Number(values.estimatedValue || 145000),
+            value: dealValue,
             stageId: 'stage-sql',
             contactId: contact.id,
             companyId: contact.companyId,
@@ -8121,6 +8194,18 @@ export class CrmApiRouter {
           }),
         ];
 
+        const notification = await notifyCommercialOfFormSubmission({
+          formName: form.name,
+          formId: form.id,
+          email,
+          firstName,
+          lastName,
+          phone,
+          companyName,
+          message: values.message || values.description,
+          values,
+        });
+
         return {
           status: 201,
           body: {
@@ -8130,6 +8215,7 @@ export class CrmApiRouter {
               deal: createdDeal,
               ticket: createdTicket,
               workflowExecutions: wfExecutions,
+              notification,
             },
           },
         };

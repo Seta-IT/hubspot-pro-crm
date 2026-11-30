@@ -629,7 +629,7 @@ export interface DataHealthIssue {
 
 export type WebFormTargetType = 'LEAD_CAPTURE' | 'DEMO_REQUEST' | 'SUPPORT_TICKET' | 'NEWSLETTER';
 
-export type WebFormFieldType = 'TEXT' | 'EMAIL' | 'PHONE' | 'COMPANY' | 'SELECT' | 'TEXTAREA';
+export type WebFormFieldType = 'TEXT' | 'EMAIL' | 'PHONE' | 'COMPANY' | 'SELECT' | 'TEXTAREA' | 'DATE' | 'HIDDEN' | 'CHECKBOX' | 'LGPD_CONSENT';
 
 export interface WebFormField {
   name: string;
@@ -659,6 +659,8 @@ export interface WebForm {
   requireLgpdConsent?: boolean;
   lgpdConsentText?: string;
   defaultCampaignId?: string | null;
+  /** formId do HubSpot de origem, quando o formulário substitui um embed do site. */
+  externalHubSpotFormId?: string | null;
   isActive: boolean;
   createdAt: string;
   updatedAt: string;

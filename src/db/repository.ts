@@ -3212,9 +3212,13 @@ export class CrmRepository {
       lifecycleStageOnSubmit: input.lifecycleStageOnSubmit || 'MQL',
       autoCreateDeal: Boolean(input.autoCreateDeal),
       autoCreateTicket: Boolean(input.autoCreateTicket || input.targetType === 'SUPPORT_TICKET'),
-      viewsCount: input.viewsCount ?? 100,
+      viewsCount: input.viewsCount ?? 0,
       submissionsCount: input.submissionsCount ?? 0,
       conversionRate: input.conversionRate ?? 0,
+      requireLgpdConsent: input.requireLgpdConsent !== undefined ? Boolean(input.requireLgpdConsent) : true,
+      lgpdConsentText: input.lgpdConsentText,
+      defaultCampaignId: input.defaultCampaignId ?? null,
+      externalHubSpotFormId: input.externalHubSpotFormId ?? null,
       isActive: input.isActive !== undefined ? input.isActive : true,
       createdAt: now,
       updatedAt: now,
@@ -3238,6 +3242,25 @@ export class CrmRepository {
     this.state.webForms[idx] = updated;
     this.save();
     return updated;
+  }
+
+  deleteWebForm(id: string): boolean {
+    if (!this.state.webForms) this.state.webForms = [];
+    const idx = this.state.webForms.findIndex((f) => f.id === id);
+    if (idx === -1) return false;
+    this.state.webForms.splice(idx, 1);
+    this.save();
+    return true;
+  }
+
+  incrementWebFormViews(id: string): WebForm | null {
+    const form = this.getWebFormById(id);
+    if (!form) return null;
+    form.viewsCount = (form.viewsCount || 0) + 1;
+    form.conversionRate = Number(((form.submissionsCount / Math.max(1, form.viewsCount)) * 100).toFixed(2));
+    form.updatedAt = new Date().toISOString();
+    this.save();
+    return form;
   }
 
   listFormSubmissions(formId?: string): FormSubmission[] {
