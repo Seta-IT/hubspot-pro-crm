@@ -9,6 +9,8 @@ export interface FixedMenuCoords {
   width: number;
   maxHeight: number;
   openUp: boolean;
+  /** Abrindo para cima: distância da base do menu até a base da janela (o menu fica colado ao campo). */
+  bottom?: number;
 }
 
 /** Returns true when a scroll event should close the portal menu (page/table
@@ -63,7 +65,10 @@ export function computeFixedMenuPosition(
     align === 'stretch'
       ? Math.min(Math.max(8, anchor.left), Math.max(8, vw - width - 8))
       : Math.min(Math.max(8, anchor.right - width), Math.max(8, vw - width - 8));
-  return { top, left, width, maxHeight, openUp };
+  // Para cima, o menu é ancorado pela base: com poucos itens (ex.: busca filtrada) ele continua
+  // colado ao campo em vez de flutuar no lugar calculado para a altura estimada.
+  const bottom = openUp ? Math.max(8, vh - anchor.top + gap) : undefined;
+  return { top, left, width, maxHeight, openUp, bottom };
 }
 
 export function FixedPortalMenu({
@@ -153,7 +158,7 @@ export function FixedPortalMenu({
       data-testid={testId}
       className={`fixed max-h-[70vh] bg-white border border-slate-200 rounded-md shadow-xl py-1.5 text-left z-[1000] ${className}`}
       style={{
-        top: coords.top,
+        ...(coords.openUp && coords.bottom !== undefined ? { bottom: coords.bottom } : { top: coords.top }),
         left: coords.left,
         width: lockWidth ? coords.width : undefined,
         minWidth: lockWidth ? undefined : coords.width,
