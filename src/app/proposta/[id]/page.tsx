@@ -25,7 +25,7 @@ import {
   ExternalLink,
   X,
 } from 'lucide-react';
-import { ErpCommercialProposal, ErpProposalDigitalSignature, ErpProposalVersionEntry } from '../../../db/types';
+import { ErpCatalogItem, ErpCommercialProposal, ErpProposalDigitalSignature, ErpProposalVersionEntry } from '../../../db/types';
 import { formatBRL as formatBRLWhole } from '../../components/ui-helpers';
 import { isoToBrDate } from '../../lib/br-date';
 import { formatClientProposalViews } from '../../lib/proposal-client-view';
@@ -130,6 +130,8 @@ function PublicProposalPrintContent() {
 
   // Full In-Page Editor State
   const [isEditing, setIsEditing] = useState(false);
+  // Catálogo de produtos/serviços do editor (lista do campo Produto). Carregado ao abrir a edição.
+  const [editorCatalog, setEditorCatalog] = useState<ErpCatalogItem[] | null>(null);
   const [showInternalVersionsModal, setShowInternalVersionsModal] = useState(() => searchParams?.get("versions") === "1");
   const [savedNotice, setSavedNotice] = useState(false);
   const [approvingContract, setApprovingContract] = useState(false);
@@ -147,6 +149,22 @@ function PublicProposalPrintContent() {
   // Sessao interna STI-hub: somente usuarios logados (MFA) veem a barra de edicao,
   // versoes e restauracao. O cliente sem login so visualiza, imprime/PDF e aprova.
   const [isInternalUser, setIsInternalUser] = useState(false);
+
+  useEffect(() => {
+    if (!isEditing || !isInternalUser || editorCatalog !== null) return;
+    let alive = true;
+    fetch('/api/erp/catalog', { credentials: 'same-origin', cache: 'no-store' })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((j) => {
+        if (alive) setEditorCatalog(Array.isArray(j?.data) ? (j.data as ErpCatalogItem[]) : []);
+      })
+      .catch(() => {
+        if (alive) setEditorCatalog([]);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [isEditing, isInternalUser, editorCatalog]);
   const [signerRole, setSignerRole] = useState("Diretor / Representante Legal");
   const [signatureModality, setSignatureModality] = useState<"ICP_BRASIL_A1" | "ICP_BRASIL_A3">("ICP_BRASIL_A1");
 
@@ -1315,10 +1333,11 @@ function PublicProposalPrintContent() {
         </div>
       )}
 
-      {isEditing && isInternalUser && (
+      {isEditing && isInternalUser && editorCatalog !== null && (
         <div className="print:hidden">
           <ProposalEditModal
             proposal={proposal}
+            catalog={editorCatalog}
             onClose={() => setIsEditing(false)}
             onSave={handleSaveEdit}
           />
