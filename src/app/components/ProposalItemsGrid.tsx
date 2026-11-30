@@ -641,6 +641,7 @@ export function ProposalItemsGrid({
                       testIdPrefix={`proposal-grid-${noun}`}
                       priceFor={(c) => catalogPriceForTable(c, PRICE_TABLE_VAREJO, kind, isProduct ? defaultRental : true)}
                       onAdd={appendItem}
+                      catalogKind={kind}
                       placeholder="Digite ou cole o produto"
                       inputClassName={inputBase}
                     />
