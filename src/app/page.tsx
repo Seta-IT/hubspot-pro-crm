@@ -80,6 +80,11 @@ import ClientEmailComposerModal, { ClientEmailInitialPayload } from './component
 import AssistenteIaPanel from './components/AssistenteIaPanel';
 import { ALVO_SECAO_ERP } from './lib/assistente-chat-texto';
 import {
+  CRM_LISTING_URL,
+  fetchListingData,
+  type CrmListingKey,
+} from './lib/list-refresh';
+import {
   loadDurableJournal,
   acknowledgeDurableJournal,
   stripEmojisDeep,
@@ -213,6 +218,8 @@ export default function HubSpotProCrmApp() {
   });
   const [contacts, setContacts] = useState<EnrichedContactItem[]>([]);
   const [companies, setCompanies] = useState<EnrichedCompanyItem[]>([]);
+  const companiesRef = useRef<EnrichedCompanyItem[]>([]);
+  companiesRef.current = companies;
   const [healthSummary, setHealthSummary] = useState<DataHealthSummaryReport | null>(null);
   const [duplicates, setDuplicates] = useState<DuplicatesPayload | null>(null);
   const [workflows, setWorkflows] = useState<Workflow[]>([]);
@@ -331,6 +338,37 @@ export default function HubSpotProCrmApp() {
     } finally {
       setLoadingAll(false);
     }
+  }, []);
+
+  const refreshCrmListing = useCallback(async (key: CrmListingKey): Promise<boolean> => {
+    const result = await fetchListingData(CRM_LISTING_URL[key]);
+    if (!result.ok) return false;
+    if (key === 'companies') {
+      setCompanies(mergeCompaniesWithJournal(result.data as EnrichedCompanyItem[]));
+      return true;
+    }
+    if (key === 'contacts') {
+      setContacts((prev) => {
+        // A lista nova vem do endpoint da tela; o journal e as empresas atuais preenchem o restante.
+        return mergeContactsWithJournal(result.data as EnrichedContactItem[], companiesRef.current);
+      });
+      return true;
+    }
+    if (key === 'deals') {
+      setDeals(mergeDealsWithJournal(result.data as EnrichedDeal[]));
+      if (result.raw && result.raw.forecast) {
+        setDealsForecast(result.raw.forecast as typeof dealsForecast);
+      }
+      return true;
+    }
+    if (key === 'tickets') {
+      setTickets(mergeTicketsWithJournal(result.data as EnrichedServiceTicket[]));
+      if (result.raw && result.raw.kpis) {
+        setTicketKpis(result.raw.kpis as ServiceDeskKpis);
+      }
+      return true;
+    }
+    return false;
   }, []);
 
   useEffect(() => {
@@ -2450,6 +2488,7 @@ export default function HubSpotProCrmApp() {
               onRefresh={async () => {
                 await fetchAllCrmData();
               }}
+              onRefreshCompanies={async () => refreshCrmListing('companies')}
               onShowToast={showToast}
               initialSection={erpInitialSection}
               initialSubId={erpInitialSubId}
@@ -2493,6 +2532,7 @@ export default function HubSpotProCrmApp() {
               onDeleteTicket={handleDeleteTicket}
               onCreateOsFromTicket={handleCreateOsFromTicket}
               onAddTicketComment={handleAddTicketComment}
+              onRefreshTickets={async () => refreshCrmListing('tickets')}
             />
           )}
 
@@ -2793,6 +2833,7 @@ export default function HubSpotProCrmApp() {
                     onRefreshAll={async () => {
                       await fetchAllCrmData();
                     }}
+                    onRefreshDeals={async () => refreshCrmListing('deals')}
                     currentOwnerName={activeRbacUser?.name || null}
                     canCreateContact={canCreateContactInPanel}
                     canCreateCompany={canCreateCompanyInPanel}
@@ -2824,6 +2865,7 @@ export default function HubSpotProCrmApp() {
                     onAddContactActivity={handleAddContactActivity}
                     canSendContactEmail={canSendContactEmail}
                     canSendCompanyEmail={canSendCompanyEmail}
+                    onRefreshList={async (sub) => refreshCrmListing(sub === 'COMPANIES' ? 'companies' : 'contacts')}
                   />
                 )}
 
