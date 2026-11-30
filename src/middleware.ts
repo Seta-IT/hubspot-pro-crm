@@ -26,6 +26,33 @@ const PUBLIC_PATH_PREFIXES = [
   '/favicon.ico',
 ];
 
+const PUBLIC_FORM_ID_RE = /^[A-Za-z0-9_-]{1,100}$/;
+const PUBLIC_FORM_RESERVED_IDS = new Set(['submit', 'embed']);
+
+/**
+ * Parecer CISO 30/11: rotas publicas dos Formularios Web. Caminho cru (sem barra final, sem
+ * toLowerCase, sem decodificar) e metodo explicito:
+ * - OPTIONS: embed.js, embed, submit, :id, :id/submit
+ * - GET: embed.js, embed, :id
+ * - POST: submit, :id/submit
+ */
+export function isPublicWebFormsPath(pathname: string, method = 'GET'): boolean {
+  const raw = String(pathname || '');
+  const upper = String(method || 'GET').toUpperCase();
+  if (upper !== 'GET' && upper !== 'POST' && upper !== 'OPTIONS') return false;
+  const prefix = '/api/public/forms/';
+  if (!raw.startsWith(prefix)) return false;
+  const rest = raw.slice(prefix.length);
+  if (rest === 'embed.js' || rest === 'embed') return upper === 'GET' || upper === 'OPTIONS';
+  if (rest === 'submit') return upper === 'POST' || upper === 'OPTIONS';
+  const parts = rest.split('/');
+  const id = parts[0];
+  if (!PUBLIC_FORM_ID_RE.test(id) || PUBLIC_FORM_RESERVED_IDS.has(id)) return false;
+  if (parts.length === 1) return upper === 'GET' || upper === 'OPTIONS';
+  if (parts.length === 2 && parts[1] === 'submit') return upper === 'POST' || upper === 'OPTIONS';
+  return false;
+}
+
 export function isPublicStiHubPath(pathname: string, method = 'GET'): boolean {
   const clean = (pathname || '/').replace(/\/+$/, '') || '/';
   // Minha Conta (/api/auth/me, qualquer metodo/caixa/%2F): exige sessao MFA, apesar do prefixo /api/auth.
@@ -59,6 +86,10 @@ export function isPublicStiHubPath(pathname: string, method = 'GET'): boolean {
     }
     if (upper === 'POST' && clean === '/api/marketing/webhooks/resend') return true;
   }
+  // Parecer CISO 30/11: Formularios Web (widget JS do site). Lista exata por metodo, sem prefixo
+  // amplo /api/public. :id = 1..100 de [A-Za-z0-9_-] (sem barra, ponto, %XX ou ..), nunca
+  // "submit"/"embed". /api/forms (CRUD) continua exigindo sessao MFA + RBAC no router.
+  if (isPublicWebFormsPath(pathname, method)) return true;
   // Public proposal view & external ICP-Brasil client approval link (/proposta/[id]).
   // Restricts public access exclusively to individual proposal routes with a specific :id
   // (GET /api/erp/proposals/:id and POST /api/erp/proposals/:id/approve).

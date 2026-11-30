@@ -41,6 +41,20 @@ export const PUBLIC_FORM_READ_LIMIT = { max: 60, windowMs: 60 * 1000 };
 type Bucket = number[];
 const buckets = new Map<string, Bucket>();
 
+/** Parecer CISO 30/11: teto de chaves em memoria (muitos IPs nao crescem o Map sem limite). */
+const MAX_RATE_LIMIT_KEYS = 20000;
+function pruneBuckets(now: number): void {
+  const maxWindow = Math.max(PUBLIC_FORM_SUBMIT_LIMIT.windowMs, PUBLIC_FORM_READ_LIMIT.windowMs);
+  for (const [k, ts] of buckets) {
+    if (!ts.length || ts[ts.length - 1] <= now - maxWindow) buckets.delete(k);
+  }
+  // Ainda acima do teto: descarta as chaves mais antigas (ordem de insercao do Map).
+  for (const k of buckets.keys()) {
+    if (buckets.size <= MAX_RATE_LIMIT_KEYS) break;
+    buckets.delete(k);
+  }
+}
+
 export function resetPublicFormRateLimit(): void {
   buckets.clear();
 }
@@ -53,6 +67,7 @@ export function publicFormRateLimitAllow(
   const key = `${kind}:${rateLimitIpKey(ip)}`;
   const cfg = kind === 'submit' ? PUBLIC_FORM_SUBMIT_LIMIT : PUBLIC_FORM_READ_LIMIT;
   const windowStart = now - cfg.windowMs;
+  if (buckets.size > MAX_RATE_LIMIT_KEYS) pruneBuckets(now);
   const prev = (buckets.get(key) || []).filter((t) => t > windowStart);
   if (prev.length >= cfg.max) {
     const retryAfterSec = Math.max(1, Math.ceil((prev[0] + cfg.windowMs - now) / 1000));

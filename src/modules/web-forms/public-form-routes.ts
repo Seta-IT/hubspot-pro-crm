@@ -15,6 +15,21 @@ import {
   verifyPublicFormCaptcha,
 } from './public-form-security';
 
+/** Chaves que o router aceita fora do schema, mas que o visitante anonimo nao pode definir. */
+export const PUBLIC_FORM_INTERNAL_KEYS = ['lgpdLegalBasis', 'estimatedValue', 'campaignId'] as const;
+
+/** So https:// absoluto; qualquer outro esquema (javascript:, data:, http:) vira null. */
+export function safePublicRedirectUrl(raw: unknown): string | null {
+  const s = String(raw ?? '').trim();
+  if (!s) return null;
+  try {
+    const u = new URL(s);
+    return u.protocol === 'https:' && !u.username && !u.password ? u.toString() : null;
+  } catch {
+    return null;
+  }
+}
+
 export interface PlainPublicResponse {
   status: number;
   headers: Record<string, string>;
@@ -25,6 +40,7 @@ export type TrustedFormSubmit = (payload: {
   formId: string;
   values: Record<string, string>;
   lgpdConsent?: boolean;
+  publicSubmission?: boolean;
 }) => Promise<{ status: number; body: unknown }>;
 
 export interface PublicFormDeps {
@@ -77,12 +93,13 @@ export function matchPublicFormsPath(pathname: string): {
   const clean = (pathname || '/').replace(/\/+$/, '') || '/';
   if (clean === '/api/public/forms/embed.js' || clean === '/api/public/forms/embed') return { kind: 'embed' };
   if (clean === '/api/public/forms/submit') return { kind: 'submit' };
-  const def = clean.match(/^\/api\/public\/forms\/([^/]+)$/);
-  if (def && def[1] !== 'submit' && def[1] !== 'embed.js' && def[1] !== 'embed') {
-    return { kind: 'definition', id: decodeURIComponent(def[1]) };
+  // Parecer CISO 30/11: :id so com [A-Za-z0-9_-] (sem %XX, ponto ou barra), igual ao middleware.
+  const def = clean.match(/^\/api\/public\/forms\/([A-Za-z0-9_-]{1,100})$/);
+  if (def && def[1] !== 'submit' && def[1] !== 'embed') {
+    return { kind: 'definition', id: def[1] };
   }
-  const sub = clean.match(/^\/api\/public\/forms\/([^/]+)\/submit$/);
-  if (sub) return { kind: 'submit', id: decodeURIComponent(sub[1]) };
+  const sub = clean.match(/^\/api\/public\/forms\/([A-Za-z0-9_-]{1,100})\/submit$/);
+  if (sub && sub[1] !== 'submit' && sub[1] !== 'embed') return { kind: 'submit', id: sub[1] };
   return { kind: 'other' };
 }
 
@@ -211,6 +228,12 @@ export async function handlePublicFormsRequest(
 
   const { values } = sanitizeFormValues(form, parsed.values);
   delete values[PUBLIC_FORM_HONEYPOT_FIELD];
+  // Parecer CISO 30/11: visitante anonimo nao escolhe base legal, valor de negocio nem campanha
+  // (so se o proprio formulario declarar o campo).
+  const declared = new Set((form.fields || []).map((f) => f.name));
+  for (const k of PUBLIC_FORM_INTERNAL_KEYS) {
+    if (!declared.has(k)) delete values[k];
+  }
   const missing = missingRequiredFields(form, values);
   if (missing.length > 0) {
     return json(400, { error: 'Preencha os campos obrigatórios.', code: 'REQUIRED_FIELDS', fields: missing }, input.origin, env);
@@ -222,13 +245,18 @@ export async function handlePublicFormsRequest(
     return json(400, { error: 'É necessário o consentimento LGPD para enviar o formulário.', code: 'LGPD_CONSENT_REQUIRED' }, input.origin, env);
   }
 
-  const result = await deps.submit({ formId: form.id, values, lgpdConsent: consent });
-  const body =
-    result.body && typeof result.body === 'object'
-      ? { ...(result.body as Record<string, unknown>) }
-      : { data: result.body };
-  if (result.status >= 200 && result.status < 300 && body.data && typeof body.data === 'object') {
-    (body.data as Record<string, unknown>).redirectUrl = form.redirectUrl;
+  const result = await deps.submit({ formId: form.id, values, lgpdConsent: consent, publicSubmission: true });
+  // Parecer CISO 30/11: o visitante nunca recebe o contato, negocio, chamado, automacoes nem o
+  // destino da notificacao (a resposta interna traz o registro completo do CRM). So o aceite.
+  if (result.status >= 200 && result.status < 300) {
+    return json(201, { data: { accepted: true, redirectUrl: safePublicRedirectUrl(form.redirectUrl) } }, input.origin, env);
   }
-  return json(result.status, body, input.origin, env);
+  const rb = (result.body && typeof result.body === 'object' ? result.body : {}) as Record<string, unknown>;
+  const errBody: Record<string, unknown> = {
+    error: typeof rb.error === 'string' ? rb.error : 'Não foi possível enviar o formulário.',
+  };
+  if (typeof rb.code === 'string') errBody.code = rb.code;
+  if (Array.isArray(rb.fields)) errBody.fields = rb.fields.filter((f) => typeof f === 'string');
+  const status = result.status >= 400 && result.status < 500 ? result.status : 502;
+  return json(status, errBody, input.origin, env);
 }

@@ -178,6 +178,18 @@ export function isTruthyConsent(raw: unknown): boolean {
   return s === 'true' || s === '1' || s === 'on' || s === 'yes' || s === 'sim';
 }
 
+/** Parecer CISO 30/11: so https:// absoluto sai para o widget publico. */
+function safeHttpsUrl(raw: unknown): string | null {
+  const s = String(raw ?? '').trim();
+  if (!s) return null;
+  try {
+    const u = new URL(s);
+    return u.protocol === 'https:' && !u.username && !u.password ? u.toString() : null;
+  } catch {
+    return null;
+  }
+}
+
 export function publicFormDefinition(form: WebForm) {
   return {
     id: form.id,
@@ -199,7 +211,7 @@ export function publicFormDefinition(form: WebForm) {
       .filter((f) => f.type === 'HIDDEN')
       .map((f) => ({ name: f.name, placeholder: f.placeholder || '' })),
     submitButtonText: form.submitButtonText || 'Enviar',
-    redirectUrl: form.redirectUrl,
+    redirectUrl: safeHttpsUrl(form.redirectUrl),
     requireLgpdConsent: form.requireLgpdConsent !== false,
     lgpdConsentText:
       form.lgpdConsentText ||

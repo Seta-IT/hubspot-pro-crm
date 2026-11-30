@@ -3579,6 +3579,11 @@ export class CrmApiRouter {
       sanitizedJournal.upsertedProposals = [];
       sanitizedJournal.deletedProposalIds = [];
     }
+    // Parecer CISO 30/11: Formularios Web viram publicos no site; o journal do navegador so os
+    // cria/altera com a mesma alcada "edit" do PATCH /api/forms/:id (sem ela, descarta).
+    if (Array.isArray(sanitizedJournal.upsertedForms) && sanitizedJournal.upsertedForms.length > 0) {
+      if (this.denyWebFormsAccess(query, ctx, 'edit')) sanitizedJournal.upsertedForms = [];
+    }
     // Pacote O: modelos de e-mail no journal so com a alcada do PUT; o journal nunca cria modelo.
     if (Array.isArray(sanitizedJournal.upsertedEmailTemplates) && sanitizedJournal.upsertedEmailTemplates.length > 0) {
       const tplPriv = emailTemplateWritePrivilege(this.repo, query, ctx);
@@ -7975,7 +7980,31 @@ export class CrmApiRouter {
 
         // 1. Find or Create Contact (preserving hard-bounce or explicit global suppression unless legitimate consent is given)
         let contact = this.repo.listContacts().find((c) => c.email.toLowerCase() === email);
-        if (contact) {
+        if (contact && body.publicSubmission === true) {
+          // Parecer CISO 30/11: envio ANONIMO do site com e-mail de contato existente nao
+          // sobrescreve nome, telefone, cargo, estagio, base legal, inscricao nem UTMs (qualquer um
+          // pode digitar o e-mail de outra pessoa). So preenche o que estiver vazio; o envio fica
+          // registrado em formSubmissions com os valores digitados para o comercial conferir.
+          const c0 = contact;
+          contact =
+            this.repo.updateContact(c0.id, {
+              firstName: c0.firstName || firstName,
+              lastName: c0.lastName || lastName,
+              phone: c0.phone || phone || null,
+              jobTitle: c0.jobTitle || jobTitle || null,
+              lifecycleStage: c0.lifecycleStage || form.lifecycleStageOnSubmit || 'MQL',
+              lgpdConsent: c0.lgpdConsent ?? lgpdConsent,
+              lgpdConsentAt: c0.lgpdConsentAt || (lgpdConsent ? nowIso : null),
+              lgpdLegalBasis: c0.lgpdLegalBasis || lgpdLegalBasis,
+              subscriptionStatus: c0.subscriptionStatus || (lgpdConsent ? 'SUBSCRIBED' : 'UNSUBSCRIBED_MARKETING'),
+              utmSource: c0.utmSource || utmSource || null,
+              utmMedium: c0.utmMedium || utmMedium || null,
+              utmCampaign: c0.utmCampaign || utmCampaign || null,
+              utmTerm: c0.utmTerm || utmTerm || null,
+              utmContent: c0.utmContent || utmContent || null,
+              customProperties: { ...(c0.customProperties || {}), lastFormSubmitted: form.name },
+            }) || c0;
+        } else if (contact) {
           contact =
             this.repo.updateContact(contact.id, {
               firstName: firstName || contact.firstName,

@@ -133,14 +133,14 @@ describe('Formulários Web — submit público isolado', () => {
       publicDeps(router, repo)
     );
     assert.equal(res.status, 201);
-    const body = JSON.parse(res.body) as {
-      data: { contact: { email: string; companyId: string | null }; notification: { skipped: boolean }; deal: unknown; redirectUrl: string };
-    };
-    assert.equal(body.data.contact.email, 'ana.paula@exemplo.com.br');
-    assert.ok(body.data.contact.companyId);
-    assert.equal(body.data.deal, null);
-    assert.equal(body.data.notification.skipped, true);
+    // Parecer CISO 30/11: a resposta publica traz so o aceite e o redirect (nada do CRM).
+    const body = JSON.parse(res.body) as { data: Record<string, unknown> };
+    assert.deepEqual(Object.keys(body.data).sort(), ['accepted', 'redirectUrl']);
+    assert.equal(body.data.accepted, true);
     assert.equal(body.data.redirectUrl, 'https://setatelecom.com.br/blog/');
+    const contact = repo.listContacts().find((c) => c.email === 'ana.paula@exemplo.com.br');
+    assert.ok(contact);
+    assert.ok(contact?.companyId);
     assert.equal(res.headers['Access-Control-Allow-Origin'], 'https://setatelecom.com.br');
   });
 

@@ -36,7 +36,6 @@ export function buildEmbedRuntimeJs(): string {
       if (k === 'style' && typeof attrs[k] === 'object') {
         Object.keys(attrs[k]).forEach(function (sk) { n.style[sk] = attrs[k][sk]; });
       } else if (k === 'text') { n.textContent = attrs[k]; }
-      else if (k === 'html') { n.innerHTML = attrs[k]; }
       else if (attrs[k] !== undefined && attrs[k] !== null) { attr(n, k, String(attrs[k])); }
     });
     (children || []).forEach(function (c) { if (c) n.appendChild(c); });
@@ -149,11 +148,8 @@ export function buildEmbedRuntimeJs(): string {
             btn.disabled = false;
             return;
           }
-          if (out.json && out.json.data && out.json.data.redirectUrl) {
-            root.location.href = out.json.data.redirectUrl;
-            return;
-          }
-          if (def.redirectUrl) { root.location.href = def.redirectUrl; return; }
+          var next = (out.json && out.json.data && out.json.data.redirectUrl) || def.redirectUrl;
+          if (next && /^https:\\/\\//i.test(String(next))) { root.location.href = String(next); return; }
           form.innerHTML = '';
           form.appendChild(el('p', { text: 'Recebemos o seu pedido. A equipe comercial entra em contato em breve.', style: { fontSize: '15px' } }));
         })
