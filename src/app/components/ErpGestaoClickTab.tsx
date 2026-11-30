@@ -165,6 +165,7 @@ import ProductNfeWorkspace from './ProductNfeWorkspace';
 import ProductNfeForm from './ProductNfeForm';
 import SaleEmitFiscalMenu, { nfeLabelForSale } from './SaleEmitFiscalMenu';
 import type { ProductNfeDraftInput } from '../../modules/erp/product-nfe-engine';
+import { saleOrderFromProposal } from '../../modules/erp/sale-to-product-nfe';
 import { decodeImportFileBytes, MAX_IMPORT_FILE_BYTES } from '../../modules/erp/sebrae-nfe-import-engine';
 import { defaultIssuerAddressLine } from '../lib/company-issuer-address';
 import StiHubAdminRbacPanel from './StiHubAdminRbacPanel';
@@ -1910,19 +1911,13 @@ export default function ErpGestaoClickTab({
       return;
     }
     if (target === "VENDA") {
-      const salePayload = {
+      const salePayload = saleOrderFromProposal(prop, {
         id: `so-from-${prop.id}-${Date.now()}`,
         code: `PV-${showCode(prop)}`,
-        customerName: prop.companyName,
-        customerCnpj: prop.companyCnpj,
         sellerName: prop.sellerName || activeUser?.name || "",
+        date: new Date().toLocaleDateString("pt-BR"),
         status: "FATURADO",
-        saleType: "PRODUTO",
-        paymentMethod: prop.paymentCondition || "Boleto / PIX",
-        totalAmount: prop.totalContractValue || prop.monthlyRecurringTotal,
-        createdAt: new Date().toISOString().slice(0, 10),
-        itemsSummary: prop.items.map((i) => `${i.quantity}x ${i.description}`).join(", "),
-      };
+      });
       await fetch("/api/erp/records/salesOrders", {
         method: "POST",
         headers: { "Content-Type": "application/json" },

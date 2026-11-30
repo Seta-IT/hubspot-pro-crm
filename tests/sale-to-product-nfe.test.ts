@@ -14,12 +14,21 @@ import { signStiHubSessionToken } from '../src/app/lib/auth';
 import type { Company, ErpCatalogItem, ErpSaleOrder } from '../src/db/types';
 import {
   findActiveProductNfeForSale,
+  findCompanyForSale,
   mapSaleToProductNfeDraft,
   paymentMethodToTPag,
   prefillTaxpayerType,
+  saleCustomerRefs,
   saleNfeEligibility,
+  saleOrderFromProposal,
   suggestDestination,
 } from '../src/modules/erp/sale-to-product-nfe';
+import {
+  DEFAULT_NFE_OPERATION_NATURES,
+  cfopForDestination,
+  filterOperationNatures,
+  mergeOperationNatures,
+} from '../src/modules/erp/nfe-operation-natures';
 
 const ROOT = path.resolve(__dirname, '..', '..');
 const PATH_OF = (id: string) => `/api/erp/vendas/${encodeURIComponent(id)}/nfe`;
@@ -205,17 +214,99 @@ describe('Mapeamento venda → NF-e', () => {
     assert.ok(out.warnings.some((w) => /resumo da venda/i.test(w)));
   });
 
-  it('tipo de contribuinte vazio fica pendente (obrigatório) e o PIX vira tPag 17', () => {
+  it('sem IE o destinatário é não contribuinte (9) e o PIX vira tPag 17', () => {
     assert.equal(paymentMethodToTPag('PIX Corporativo').tPag, '17');
     const bare = company({ customProperties: { legalName: 'CLIENTE SEM IE' } });
     const out = mapSaleToProductNfeDraft(sale({ taxpayerType: '', ie: '', paymentMethod: 'PIX Corporativo' }), {
       ...simplesCtx,
       company: bare,
     });
-    assert.equal(prefillTaxpayerType(sale({ taxpayerType: '', ie: '' }), bare), '');
-    assert.ok(out.missingRequired.some((i) => i.path === 'recipient.taxpayerType'));
+    assert.equal(prefillTaxpayerType(sale({ taxpayerType: '', ie: '' }), bare), '9');
+    assert.equal(out.draft.recipient.taxpayerType, '9');
+    assert.ok(!out.missingRequired.some((i) => i.path === 'recipient.taxpayerType'));
     assert.equal(out.draft.transport?.hasPayment, true);
     assert.equal(out.draft.transport?.payment?.tPag, '17');
+  });
+
+  it('venda gravada só com customerName/customerCnpj (Gerar > Venda) preenche o destinatário pelo cadastro', () => {
+    const cli = company();
+    const raw = {
+      id: 'vnd-alias-1',
+      code: 'PV-4701',
+      companyName: '',
+      sellerName: 'Marcelo Mira',
+      date: '30/11/2026',
+      status: 'FATURADO',
+      totalAmount: 1500,
+      itemsSummary: '2x ROTEADOR WI-FI 6',
+      saleType: 'PRODUTO' as const,
+      customerName: 'CLIENTE TESTE INDUSTRIA LTDA',
+      customerCnpj: '11.222.333/0001-81',
+      items: [
+        { catalogItemId: 'cat-router', description: 'ROTEADOR WI-FI 6', quantity: 2, unitValue: 750 },
+      ],
+    };
+    const refs = saleCustomerRefs(raw as never);
+    assert.equal(refs.companyName, 'CLIENTE TESTE INDUSTRIA LTDA');
+    assert.equal(refs.companyCnpj, '11.222.333/0001-81');
+    const found = findCompanyForSale(raw as never, [cli]);
+    assert.equal(found?.id, cli.id);
+    const out = mapSaleToProductNfeDraft(raw as never, { ...simplesCtx, company: found });
+    assert.equal(out.draft.recipient.document, CNPJ_OK);
+    assert.equal(out.draft.recipient.name, 'CLIENTE TESTE INDUSTRIA LTDA');
+    assert.equal(out.draft.recipient.address.street, 'Rua das Palmeiras');
+    assert.equal(out.draft.recipient.address.city, 'Campinas');
+    assert.equal(out.draft.recipient.address.uf, 'SP');
+    assert.equal(out.draft.recipient.address.cityIbge, '3509502');
+    assert.equal(out.draft.recipient.taxpayerType, '1');
+    assert.equal(out.draft.recipient.ie, '110.042.490.114');
+    assert.equal(out.draft.recipient.phone, '(19) 3333-4444');
+    assert.equal(out.draft.recipient.email, 'fiscal@cliente.com.br');
+    assert.equal(out.draft.items[0].ncm, '85176259');
+    assert.equal(out.readyToCreate, true);
+    assert.ok(!out.warnings.some((w) => /UF do destinatário não veio/i.test(w)));
+    assert.ok(!out.warnings.some((w) => /resumo da venda/i.test(w)));
+  });
+
+  it('IE ISENTO vira contribuinte 2; com IE numérica, contribuinte 1', () => {
+    const isento = company({ customProperties: { legalName: 'CLIENTE ISENTO', stateRegistration: 'ISENTO' } });
+    assert.equal(prefillTaxpayerType(sale({ taxpayerType: '', ie: '' }), isento), '2');
+    const withIe = company();
+    assert.equal(prefillTaxpayerType(sale({ taxpayerType: '', ie: '' }), withIe), '1');
+  });
+
+  it('saleOrderFromProposal grava companyId, CNPJ e itens reais (não só o resumo)', () => {
+    const built = saleOrderFromProposal(
+      {
+        id: 'prop-1',
+        code: '4701',
+        companyId: 'comp-cliente-nfe-1',
+        companyName: 'CLIENTE TESTE INDUSTRIA LTDA',
+        companyCnpj: '11.222.333/0001-81',
+        sellerName: 'Marcelo Mira',
+        paymentCondition: 'PIX',
+        totalContractValue: 1500,
+        items: [
+          {
+            sku: 'GC-EQ-1',
+            description: 'ROTEADOR WI-FI 6',
+            ncmOrServiceCode: 'NCM 8517.62.59',
+            quantity: 2,
+            unitPrice: 750,
+            unit: 'UN',
+            fiscalNature: 'VENDA_EQUIPAMENTO',
+          },
+        ],
+      },
+      { id: 'so-from-prop-1', code: 'PV-4701' }
+    );
+    assert.equal(built.companyId, 'comp-cliente-nfe-1');
+    assert.equal(built.companyName, 'CLIENTE TESTE INDUSTRIA LTDA');
+    assert.equal(built.companyCnpj, '11.222.333/0001-81');
+    assert.equal(built.items?.length, 1);
+    assert.equal(built.items?.[0].ncm, '85176259');
+    assert.equal(built.items?.[0].quantity, 2);
+    assert.match(built.itemsSummary, /ROTEADOR/);
   });
 
   it('não é elegível para serviço, devolução ou venda cancelada', () => {
@@ -330,6 +421,41 @@ describe('GET/POST /api/erp/vendas/:vendaId/nfe', () => {
     assert.equal(after, before);
   });
 
+  it('GET preenche destinatário de venda só com customerName e devolve as naturezas de operação', async () => {
+    const { repo, router } = setup();
+    repo.createCompany(company());
+    repo.upsertSaleOrder({
+      id: 'vnd-alias-api',
+      code: 'PV-4702',
+      companyName: '',
+      sellerName: 'Marcelo Mira',
+      date: '30/11/2026',
+      status: 'FATURADO',
+      totalAmount: 1500,
+      itemsSummary: '2x ROTEADOR WI-FI 6',
+      saleType: 'PRODUTO',
+      customerName: 'CLIENTE TESTE INDUSTRIA LTDA',
+      customerCnpj: '11222333000181',
+      items: [{ catalogItemId: 'cat-router', description: 'ROTEADOR WI-FI 6', ncm: '85176259', quantity: 2, unitValue: 750 }],
+    } as never);
+    const get = await router.dispatch({ method: 'GET', path: PATH_OF('vnd-alias-api'), query: admin(), body: {} });
+    assert.equal(get.status, 200, JSON.stringify(get.body));
+    const data = (get.body as { data: { draft: { recipient: { document: string; name: string; address: { uf: string; street: string } }; general: { natOp: string } }; context: { operationNatures?: Array<{ label: string; cfopInternal: string }> }; readyToCreate: boolean; warnings: string[] } }).data;
+    assert.equal(data.draft.recipient.document, CNPJ_OK);
+    assert.equal(data.draft.recipient.name, 'CLIENTE TESTE INDUSTRIA LTDA');
+    assert.equal(data.draft.recipient.address.uf, 'SP');
+    assert.equal(data.draft.recipient.address.street, 'Rua das Palmeiras');
+    assert.equal(data.readyToCreate, true);
+    assert.ok((data.context.operationNatures || []).some((n) => n.cfopInternal === '5102'));
+    assert.ok((data.context.operationNatures || []).some((n) => n.cfopInternal === '5908'));
+    const ctx = await router.dispatch({ method: 'GET', path: '/api/erp/nfe-produtos/context', query: admin(), body: {} });
+    assert.equal(ctx.status, 200);
+    const natures = (ctx.body as { data: { operationNatures: Array<{ label: string }> } }).data.operationNatures;
+    assert.ok(natures.some((n) => /VENDA DE MERCADORIA$/.test(n.label)));
+    assert.ok(natures.some((n) => /CONSUMIDOR FINAL/.test(n.label)));
+    assert.ok(natures.some((n) => /LOCACAO/.test(n.label)));
+  });
+
   it('POST com corpo desconhecido é rejeitado (zod .strict()) e a tela de Vendas aponta o contrato', () => {
     const tab = fs.readFileSync(path.join(ROOT, 'src/app/components/ErpGestaoClickTab.tsx'), 'utf8');
     const form = fs.readFileSync(path.join(ROOT, 'src/app/components/ProductNfeForm.tsx'), 'utf8');
@@ -342,5 +468,46 @@ describe('GET/POST /api/erp/vendas/:vendaId/nfe', () => {
     assert.match(menu, /Em breve/);
     assert.match(router, /SALE_NFE_PATH_RE/);
     assert.match(router, /saleOrderId/);
+    assert.match(tab, /saleOrderFromProposal/);
+    assert.match(form, /filterOperationNatures/);
+    assert.match(form, /minQueryLength=\{0\}/);
+    assert.match(form, /applyOperationNature/);
+    assert.doesNotMatch(form, /NAT_OP_SUGGESTIONS/);
+  });
+});
+
+describe('Naturezas de operação da NF-e', () => {
+  it('ao digitar VENDA DE MERCADORIA lista a venda e a venda a consumidor final, com CFOP 5.102/6.102', () => {
+    const list = mergeOperationNatures(undefined);
+    const hits = filterOperationNatures('VENDA DE MERCADORIA', list);
+    assert.ok(hits.some((n) => n.label === 'VENDA DE MERCADORIA'));
+    assert.ok(hits.some((n) => n.label === 'VENDA DE MERCADORIA A CONSUMIDOR FINAL'));
+    assert.ok(hits.length >= 2);
+    const venda = hits.find((n) => n.label === 'VENDA DE MERCADORIA')!;
+    assert.equal(cfopForDestination(venda, '1'), '5102');
+    assert.equal(cfopForDestination(venda, '2'), '6102');
+    assert.equal(venda.finNFe, '1');
+  });
+
+  it('traz remessa em locação 5.908/6.908, outras saídas 5.949/6.949 e devolução', () => {
+    const list = DEFAULT_NFE_OPERATION_NATURES;
+    const remessa = filterOperationNatures('5.908', list);
+    assert.ok(remessa.some((n) => n.cfopInternal === '5908' && n.cfopInterstate === '6908'));
+    const outras = filterOperationNatures('5949', list);
+    assert.ok(outras.some((n) => n.cfopInternal === '5949' && n.cfopInterstate === '6949'));
+    const dev = filterOperationNatures('DEVOLUCAO', list);
+    assert.ok(dev.some((n) => n.finNFe === '4' && n.cfopInternal === '5202'));
+    const allOnFocus = filterOperationNatures('', list);
+    assert.equal(allOnFocus.length, list.length);
+    assert.ok(allOnFocus.length >= 7);
+  });
+
+  it('naturezas cadastradas entram na lista junto com as padrão, sem duplicar o mesmo rótulo', () => {
+    const merged = mergeOperationNatures([
+      { id: 'custom-1', label: 'REMESSA PARA DEMONSTRACAO', cfopInternal: '5912', cfopInterstate: '6912', finNFe: '1' },
+      { id: 'dup', label: 'VENDA DE MERCADORIA', cfopInternal: '5102', cfopInterstate: '6102', finNFe: '1' },
+    ]);
+    assert.ok(merged.some((n) => n.label === 'REMESSA PARA DEMONSTRACAO' && n.cfopInternal === '5912'));
+    assert.equal(merged.filter((n) => n.label === 'VENDA DE MERCADORIA').length, 1);
   });
 });
