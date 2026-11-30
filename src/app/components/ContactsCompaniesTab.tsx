@@ -45,6 +45,7 @@ import {
   getScoreColorClasses,
 } from './ui-helpers';
 import PhoneInput from './PhoneInput';
+import ListRefreshButton from './ListRefreshButton';
 
 export interface EnrichedContactItem extends Contact {
   company?: Company | null;
@@ -126,6 +127,7 @@ interface ContactsCompaniesTabProps {
   }) => Promise<void>;
   canSendContactEmail?: boolean;
   canSendCompanyEmail?: boolean;
+  onRefreshList?: (sub: 'CONTACTS' | 'COMPANIES') => Promise<boolean | void> | void;
 }
 
 export default function ContactsCompaniesTab({
@@ -152,8 +154,10 @@ export default function ContactsCompaniesTab({
   onAddContactActivity,
   canSendContactEmail = false,
   canSendCompanyEmail = false,
+  onRefreshList,
 }: ContactsCompaniesTabProps) {
   const [subView, setSubView] = useState<'CONTACTS' | 'COMPANIES' | 'TASKS'>(initialSubView || 'CONTACTS');
+  const [refreshingList, setRefreshingList] = useState(false);
   const [cannotDeleteText, setCannotDeleteText] = useState<string | null>(null);
   useEffect(() => {
     if (initialSubView) setSubView(initialSubView);
@@ -703,6 +707,21 @@ export default function ContactsCompaniesTab({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            {onRefreshList && subView !== 'TASKS' && (
+              <ListRefreshButton
+                listing={subView === 'COMPANIES' ? 'companies' : 'contacts'}
+                loading={refreshingList}
+                ariaLabel={subView === 'COMPANIES' ? 'Atualizar listagem de empresas' : 'Atualizar listagem de contatos'}
+                onClick={async () => {
+                  setRefreshingList(true);
+                  try {
+                    await onRefreshList(subView === 'COMPANIES' ? 'COMPANIES' : 'CONTACTS');
+                  } finally {
+                    setRefreshingList(false);
+                  }
+                }}
+              />
+            )}
             <button
               type="button"
               disabled={batchEnriching}

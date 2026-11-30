@@ -46,6 +46,7 @@ import { formatBRL } from './ui-helpers';
 import { recordUpsertedCatalogItem, recordUpsertedPurchaseOrder } from '../lib/durable-storage';
 import { GestaoClickMenuSection } from './ErpGestaoClickTab';
 import { ClientEmailInitialPayload } from './ClientEmailComposerModal';
+import ListRefreshButton from './ListRefreshButton';
 
 // ============================================================================
 // MATRIZ INICIAL SETA ERP — 10 PILARES OFICIAIS (ZERO REDUNDÂNCIA, 100% CLICÁVEL)
@@ -839,6 +840,8 @@ export function SetaErpStockAndPurchasesSubbar({
   onCreatePurchaseOrder,
   onCreateStockTransfer,
   onRefresh,
+  onRefreshList,
+  refreshingList,
   onShowToast,
 }: {
   activeSubId: string;
@@ -849,6 +852,8 @@ export function SetaErpStockAndPurchasesSubbar({
   onCreatePurchaseOrder: () => void;
   onCreateStockTransfer: () => void;
   onRefresh?: () => Promise<void>;
+  onRefreshList?: () => void;
+  refreshingList?: boolean;
   onShowToast?: (msg: string) => void;
 }) {
   const [showXmlModal, setShowXmlModal] = useState(false);
@@ -924,6 +929,14 @@ export function SetaErpStockAndPurchasesSubbar({
         <h2 className="text-base font-semibold text-slate-900">{subTitle}</h2>
 
         <div className="flex flex-wrap items-center gap-2">
+          {onRefreshList && activeSubId !== 'EST_AUXILIARES' && (
+            <ListRefreshButton
+              listing={activeSubId === 'EST_COMPRAS' || activeSubId === 'EST_COTACOES' ? 'purchaseOrders' : 'catalog'}
+              loading={refreshingList}
+              ariaLabel={activeSubId === 'EST_COMPRAS' || activeSubId === 'EST_COTACOES' ? 'Atualizar listagem de compras' : 'Atualizar listagem de estoque'}
+              onClick={() => onRefreshList()}
+            />
+          )}
           <button
             type="button"
             onClick={() => {

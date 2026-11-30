@@ -50,6 +50,7 @@ import { copySignedProposalLink } from '../lib/proposal-link-client';
 import { copyInternalProposalLink } from '../lib/internal-proposal-summary';
 import { SalesHubProToolsStrip } from './MarketingAndSalesHubSuites';
 import PipelineSelect from './PipelineSelect';
+import ListRefreshButton from './ListRefreshButton';
 import { formatPipelineDisplayName } from '../lib/pipeline-display';
 import { displayContactEmail } from '../../modules/data-health/invented-contact-email';
 import {
@@ -152,6 +153,7 @@ interface DealsKanbanTabProps {
   onOpenNewProposalFromDeal?: (deal: EnrichedDeal) => void;
   onShowToast?: (msg: string) => void;
   onRefreshAll?: () => Promise<void>;
+  onRefreshDeals?: () => Promise<boolean | void> | void;
   /** Nome do usuário autenticado, para a aba salva “Meus negócios”. */
   currentOwnerName?: string | null;
   /** RBAC do item (crm.contacts / crm.companies edit): "Criar novo" do painel de associação. */
@@ -216,6 +218,7 @@ export default function DealsKanbanTab({
   onOpenNewProposalFromDeal,
   onShowToast,
   onRefreshAll,
+  onRefreshDeals,
   currentOwnerName = null,
   canCreateContact = false,
   canCreateCompany = false,
@@ -287,6 +290,7 @@ export default function DealsKanbanTab({
   const [filterPriority, setFilterPriority] = useState<string>('ALL');
   const [searchQuery, setSearchQuery] = useState('');
   const [savedView, setSavedView] = useState<'MINE' | 'ALL'>('ALL');
+  const [refreshingDeals, setRefreshingDeals] = useState(false);
   const [sortBy, setSortBy] = useState<DealSortKey>('createdAt');
   const [filterCreatedRange, setFilterCreatedRange] = useState<PastDateRange>('ALL');
   const [filterActivityRange, setFilterActivityRange] = useState<PastDateRange>('ALL');
@@ -768,14 +772,31 @@ export default function DealsKanbanTab({
               onChange={handleSelectPipe}
             />
           </div>
-          <button
-            type="button"
-            onClick={() => openCreateDealModal(stages[0]?.id || 'stage-discovery')}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[4px] bg-accent hover:bg-accent-hover text-white text-xs font-semibold shadow-sm cursor-pointer"
-          >
-            <Plus className="w-4 h-4" />
-            Criar negócio
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            {onRefreshDeals && (
+              <ListRefreshButton
+                listing="deals"
+                loading={refreshingDeals}
+                ariaLabel="Atualizar listagem de negócios"
+                onClick={async () => {
+                  setRefreshingDeals(true);
+                  try {
+                    await onRefreshDeals();
+                  } finally {
+                    setRefreshingDeals(false);
+                  }
+                }}
+              />
+            )}
+            <button
+              type="button"
+              onClick={() => openCreateDealModal(stages[0]?.id || 'stage-discovery')}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[4px] bg-accent hover:bg-accent-hover text-white text-xs font-semibold shadow-sm cursor-pointer"
+            >
+              <Plus className="w-4 h-4" />
+              Criar negócio
+            </button>
+          </div>
         </div>
 
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#cbd6e2]">

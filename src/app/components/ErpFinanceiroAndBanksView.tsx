@@ -1,5 +1,7 @@
 'use client';
 
+import ListRefreshButton from './ListRefreshButton';
+
 import React, { useMemo, useRef, useState } from 'react';
 import {
   Building2,
@@ -46,6 +48,12 @@ export interface ErpFinanceiroAndBanksViewProps {
   companies: Array<{ id: string; name: string; cnpj?: string }>;
   hideBalances?: boolean;
   onRefresh: () => Promise<void>;
+  onRefreshFinancial?: () => Promise<void> | void;
+  refreshingFinancial?: boolean;
+  onRefreshBanks?: () => Promise<void> | void;
+  refreshingBanks?: boolean;
+  onRefreshInvoices?: () => Promise<void> | void;
+  refreshingInvoices?: boolean;
   onShowToast: (msg: string) => void;
   openCollectionEditor: (
     collection: 'bankAccounts' | 'salesOrders' | 'serviceOrders' | 'suppliers' | 'employees' | 'purchaseOrders',
@@ -152,6 +160,12 @@ export default function ErpFinanceiroAndBanksView(props: ErpFinanceiroAndBanksVi
     companies,
     hideBalances,
     onRefresh,
+    onRefreshFinancial,
+    refreshingFinancial,
+    onRefreshBanks,
+    refreshingBanks,
+    onRefreshInvoices,
+    refreshingInvoices,
     onShowToast,
     openCollectionEditor,
     setGenericModal,
@@ -561,7 +575,17 @@ export default function ErpFinanceiroAndBanksView(props: ErpFinanceiroAndBanksVi
       <div className="space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h2 className="text-lg font-semibold text-slate-900">{isPagar ? 'Contas a pagar' : 'Contas a receber'}</h2>
-          <Btn variant="primary" onClick={() => newEntry(isPagar ? 'PAGAR' : 'RECEBER')} icon={Plus}>Adicionar</Btn>
+          <div className="flex flex-wrap items-center gap-2">
+            {onRefreshFinancial && (
+              <ListRefreshButton
+                listing="financialEntries"
+                loading={refreshingFinancial}
+                ariaLabel={isPagar ? 'Atualizar listagem de contas a pagar' : 'Atualizar listagem de contas a receber'}
+                onClick={() => void onRefreshFinancial()}
+              />
+            )}
+            <Btn variant="primary" onClick={() => newEntry(isPagar ? 'PAGAR' : 'RECEBER')} icon={Plus}>Adicionar</Btn>
+          </div>
         </div>
         <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
           <Kpi label="Previsto" value={money(kpis.total)} tone="text-slate-900" />
@@ -737,7 +761,17 @@ export default function ErpFinanceiroAndBanksView(props: ErpFinanceiroAndBanksVi
     <div className="space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h2 className="text-lg font-semibold text-slate-900">Boletos e PIX</h2>
-        <Btn variant="primary" onClick={() => setShowNewInvoiceModal(true)} icon={Plus}>Emitir boleto / fatura</Btn>
+        <div className="flex flex-wrap items-center gap-2">
+          {onRefreshInvoices && (
+            <ListRefreshButton
+              listing="invoices"
+              loading={refreshingInvoices}
+              ariaLabel="Atualizar listagem de boletos e faturas"
+              onClick={() => void onRefreshInvoices()}
+            />
+          )}
+          <Btn variant="primary" onClick={() => setShowNewInvoiceModal(true)} icon={Plus}>Emitir boleto / fatura</Btn>
+        </div>
       </div>
       <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
         <Kpi label="Emitidos" value={String(invKpis.emitidos)} tone="text-slate-900" />
@@ -923,7 +957,17 @@ export default function ErpFinanceiroAndBanksView(props: ErpFinanceiroAndBanksVi
         <div className="space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h2 className="text-lg font-semibold text-slate-900">Contas bancárias</h2>
-            <Btn variant="primary" onClick={() => openCollectionEditor('bankAccounts', 'Nova Conta Bancária', { name: '', balance: 0, status: 'ZERO', lastMovedAt: new Date().toISOString().slice(0, 10) }, bankFields)} icon={Plus}>Adicionar</Btn>
+            <div className="flex flex-wrap items-center gap-2">
+              {onRefreshBanks && (
+                <ListRefreshButton
+                  listing="bankAccounts"
+                  loading={refreshingBanks}
+                  ariaLabel="Atualizar listagem de contas bancárias"
+                  onClick={() => void onRefreshBanks()}
+                />
+              )}
+              <Btn variant="primary" onClick={() => openCollectionEditor('bankAccounts', 'Nova Conta Bancária', { name: '', balance: 0, status: 'ZERO', lastMovedAt: new Date().toISOString().slice(0, 10) }, bankFields)} icon={Plus}>Adicionar</Btn>
+            </div>
           </div>
           <div className="bg-white rounded-md border border-slate-200 overflow-x-auto">
             <table className="w-full text-xs">
