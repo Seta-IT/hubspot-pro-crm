@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { isPublicStiHubPath, isPublicWebFormsPath, evaluateStiHubRouteProtection } from '../src/middleware';
 import { CrmApiRouter, TRUSTED_INTERNAL_CONTEXT } from '../src/api/router';
 import { createInMemoryRepository } from '../src/db/repository';
-import { handlePublicFormsRequest, matchPublicFormsPath, safePublicRedirectUrl } from '../src/modules/web-forms/public-form-routes';
+import { handlePublicFormsRequest, matchPublicFormsPath, publicResponseBody, safePublicRedirectUrl } from '../src/modules/web-forms/public-form-routes';
 import { publicFormCorsOrigin, resetPublicFormRateLimit } from '../src/modules/web-forms/public-form-security';
 import { publicFormDefinition } from '../src/modules/web-forms/form-fields';
 import { buildEmbedRuntimeJs } from '../src/modules/web-forms/embed-runtime';
@@ -95,6 +95,17 @@ describe('CISO 30/11 — handler publico', () => {
     assert.equal(ok.headers['Access-Control-Allow-Origin'], 'https://www.setatelecom.com.br');
     assert.equal(ok.headers['Access-Control-Allow-Credentials'], undefined);
     assert.equal(ok.headers.Vary, 'Origin');
+  });
+
+  it('preflight 204 vira Response valida (corpo nulo), sem 500', async () => {
+    const repo = createInMemoryRepository();
+    for (const p of [`${P}/submit`, `${P}/embed.js`, `${P}/${SITE_CONTACT_FORM_ID}/submit`]) {
+      const r = await handlePublicFormsRequest({ method: 'OPTIONS', pathname: p, origin: 'https://setatelecom.com.br' }, deps(repo));
+      assert.equal(r.status, 204);
+      const res = new Response(publicResponseBody(r), { status: r.status, headers: r.headers });
+      assert.equal(res.status, 204);
+      assert.equal(res.headers.get('access-control-allow-origin'), 'https://setatelecom.com.br');
+    }
   });
 
   it('formulario inexistente ou inativo => 404 sem dados', async () => {

@@ -4,7 +4,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { resolveTrustedClientIp } from '../../../../../api/client-ip';
 import { CrmApiRouter, TRUSTED_INTERNAL_CONTEXT } from '../../../../../api/router';
 import { getRepository } from '../../../../../db/repository';
-import { handlePublicFormsRequest } from '../../../../../modules/web-forms/public-form-routes';
+import { handlePublicFormsRequest, publicResponseBody } from '../../../../../modules/web-forms/public-form-routes';
 import { readBodyWithCap } from '../../../../lib/bridge-body-limit';
 import { PUBLIC_FORM_SUBMIT_MAX_BODY_BYTES } from '../../../../../modules/web-forms/public-form-security';
 
@@ -16,7 +16,7 @@ export const runtime = 'nodejs';
 const router = new CrmApiRouter();
 
 function toNext(r: { status: number; headers: Record<string, string>; body: string }): NextResponse {
-  return new NextResponse(r.body, { status: r.status, headers: r.headers });
+  return new NextResponse(publicResponseBody(r), { status: r.status, headers: r.headers });
 }
 
 async function handle(req: NextRequest): Promise<NextResponse> {

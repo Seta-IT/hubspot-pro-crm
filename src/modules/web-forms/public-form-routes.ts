@@ -30,6 +30,11 @@ export function safePublicRedirectUrl(raw: unknown): string | null {
   }
 }
 
+/** 204/304 exigem corpo nulo: new Response('', { status: 204 }) lança e o preflight vira 500. */
+export function publicResponseBody(r: { status: number; body: string }): string | null {
+  return r.status === 204 || r.status === 304 ? null : r.body;
+}
+
 export interface PlainPublicResponse {
   status: number;
   headers: Record<string, string>;
