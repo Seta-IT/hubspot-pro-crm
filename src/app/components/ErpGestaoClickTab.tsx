@@ -1,4 +1,5 @@
 'use client';
+import { CATALOG_QUICK_CREATE_TITLE, catalogQuickCreateInitialValues } from './GenericRecordEditModal';
 
 import React, { useMemo, useRef, useState } from 'react';
 import { RowKebabMenu } from './FixedPortalMenu';
@@ -6512,19 +6513,8 @@ export default function ErpGestaoClickTab({
                         type="button"
                         onClick={() =>
                           setGenericModal({
-                            title: 'Novo Item no Catálogo (SKU, CFOP, Locação & Setup/Venda)',
-                            initialValues: {
-                              gestaoClickCode: '',
-                              name: '',
-                              category: activeSubId === 'ITENS_SERVICOS' ? 'SERVICO_TECNICO_LC116' : 'EQUIPAMENTO_LOCACAO',
-                              fiscalNature: activeSubId === 'ITENS_SERVICOS' ? 'SERVICO_TECNICO_TI_TELECOM' : 'LOCACAO_BENS_MOVEIS',
-                              ncmOrLc116: '',
-                              cfopDefault: activeSubId === 'ITENS_SERVICOS' ? '5.933' : '5.908',
-                              stockAvailable: 0,
-                              stockRentedInClients: 0,
-                              monthlyRentalPrice: 0,
-                              saleOrSetupPrice: 0,
-                            },
+                            title: CATALOG_QUICK_CREATE_TITLE,
+                            initialValues: catalogQuickCreateInitialValues(activeSubId === 'ITENS_SERVICOS'),
                             fields: CATALOG_ITEM_EDITOR_FIELDS,
                             onSave: async (vals) => {
                               const res = await fetch('/api/erp/catalog', {

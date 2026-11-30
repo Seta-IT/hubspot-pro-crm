@@ -5,7 +5,14 @@ import { Plus } from 'lucide-react';
 import type { ErpCatalogItem } from '../../db/types';
 import { formatBRL } from './ui-helpers';
 import { filterCatalogProducts, findExactCatalogMatch } from '../lib/catalog-search';
+import { createPortal } from 'react-dom';
 import { FixedPortalMenu } from './FixedPortalMenu';
+import {
+  CATALOG_ITEM_EDITOR_FIELDS,
+  CATALOG_QUICK_CREATE_TITLE,
+  catalogQuickCreateInitialValues,
+  GenericRecordEditModal,
+} from './GenericRecordEditModal';
 
 export {
   catalogPriceFor,
@@ -40,6 +47,25 @@ export interface CatalogItemPickerProps {
   maxResults?: number;
   /** Sobrescreve o estilo do campo (a grade do orçamento usa fundo branco). */
   inputClassName?: string;
+  /** Grade de serviços: o cadastro rápido de "Adicionar novo" abre com os padrões de serviço da tela Itens. */
+  catalogKind?: 'PRODUCT' | 'SERVICE';
+}
+
+/** Grava o item do cadastro rápido no catálogo (mesmo POST da tela Itens) e devolve o item criado. */
+export async function createCatalogItemFromQuickForm(
+  values: Record<string, unknown>,
+  fetcher: typeof fetch = fetch
+): Promise<ErpCatalogItem> {
+  const res = await fetcher('/api/erp/catalog', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(values),
+  });
+  const j = await res.json().catch(() => null);
+  if (!res.ok || !j?.data) {
+    throw new Error(String(j?.error || 'Não foi possível salvar o item no catálogo.'));
+  }
+  return j.data as ErpCatalogItem;
 }
 
 /** Se o campo voltou a ter foco (limpar e escolher outro), o blur atrasado não fecha a lista. */
@@ -69,7 +95,10 @@ export function CatalogItemPicker({
   invalid = false,
   maxResults = 8,
   inputClassName,
+  catalogKind = 'PRODUCT',
 }: CatalogItemPickerProps) {
+  /** Cadastro rápido aberto por "Adicionar novo" (nome = texto digitado). */
+  const [quickCreateName, setQuickCreateName] = useState<string | null>(null);
   const [query, setQuery] = useState(value ?? '');
   const [open, setOpen] = useState(false);
   const [focused, setFocused] = useState(false);
@@ -250,8 +279,10 @@ export function CatalogItemPicker({
               type="button"
               onPointerDown={keepOpenOnTouch}
               onMouseDown={keepOpenOnTouch}
-              onClick={() => add(null)}
-              disabled={!query.trim()}
+              onClick={() => {
+                setOpen(false);
+                setQuickCreateName(query.trim());
+              }}
               className="w-full inline-flex items-center justify-center gap-1 h-8 rounded-[3px] bg-[#28a745] hover:bg-[#218838] disabled:opacity-60 text-white text-[12px] font-semibold cursor-pointer"
             >
               <Plus className="w-3.5 h-3.5" /> Adicionar novo
@@ -259,6 +290,38 @@ export function CatalogItemPicker({
           </div>
         )}
       </FixedPortalMenu>
+      {quickCreateName !== null &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          // Acima do editor (z-50) e da lista em portal (z-[1000]). O submit do cadastro não sobe
+          // para o formulário do orçamento (eventos do React atravessam o portal).
+          <div
+            className="relative z-[1100]"
+            data-testid={`${testIdPrefix}-quick-create`}
+            onSubmit={(e) => e.stopPropagation()}
+            onKeyDown={(e) => e.stopPropagation()}
+          >
+            <GenericRecordEditModal
+              title={CATALOG_QUICK_CREATE_TITLE}
+              initialValues={catalogQuickCreateInitialValues(catalogKind === 'SERVICE', quickCreateName)}
+              fields={CATALOG_ITEM_EDITOR_FIELDS}
+              onClose={() => setQuickCreateName(null)}
+              onSave={async (vals) => {
+                let created: ErpCatalogItem;
+                try {
+                  created = await createCatalogItemFromQuickForm(vals);
+                } catch (err) {
+                  window.alert(err instanceof Error ? err.message : String(err));
+                  return;
+                }
+                setQuickCreateName(null);
+                // O item novo entra na linha atual com código, nome e valor.
+                add(created, created.name);
+              }}
+            />
+          </div>,
+          document.body
+        )}
     </div>
   );
 }
