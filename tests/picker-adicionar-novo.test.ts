@@ -22,11 +22,8 @@ describe('"+ Adicionar novo" do campo de produtos abre o cadastro rápido da tel
     assert.equal(srv.name, '');
     assert.equal(srv.category, 'SERVICO_TECNICO_LC116');
     assert.equal(srv.cfopDefault, '5.933');
-    // mesmos campos do cadastro da tela Itens, sem campo novo
-    assert.deepEqual(
-      Object.keys(prod).sort(),
-      CATALOG_ITEM_EDITOR_FIELDS.map((f) => f.key).sort()
-    );
+    // todo campo da tela tem valor inicial (os ocultos guardam os padrões)
+    for (const f of CATALOG_ITEM_EDITOR_FIELDS) assert.ok(f.key in prod, `sem valor inicial: ${f.key}`);
   });
 
   it('grava por POST /api/erp/catalog e devolve o item criado', async () => {

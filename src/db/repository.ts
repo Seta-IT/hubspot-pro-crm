@@ -7829,6 +7829,9 @@ export class CrmRepository {
       stockRentedInClients: Number(input.stockRentedInClients ?? 0),
       monthlyRentalPrice: Number(input.monthlyRentalPrice ?? 1500),
       saleOrSetupPrice: Number(input.saleOrSetupPrice ?? 8500),
+      ...(input.costPrice !== undefined && input.costPrice !== null && String(input.costPrice) !== ''
+        ? { costPrice: Number(input.costPrice) || 0 }
+        : {}),
       isActive: true,
     };
     erp.catalog.unshift(item);

@@ -18,43 +18,33 @@ import {
 export interface GenericFieldSpec {
   key: string;
   label: string;
-  type?: 'text' | 'number' | 'select' | 'textarea';
+  /** integer: só números inteiros (ex.: Estoque Disponível). */
+  type?: 'text' | 'number' | 'integer' | 'select' | 'textarea';
   options?: string[];
   placeholder?: string;
 }
 
+/**
+ * Campos da tela "Novo Item no Catálogo" / "Editar Item" (cadastro rápido).
+ * Categoria, natureza fiscal e qtd locada não aparecem na tela: o cadastro mantém os padrões
+ * (catalogQuickCreateInitialValues) e a edição mantém os valores já gravados no item.
+ */
 export const CATALOG_ITEM_EDITOR_FIELDS: GenericFieldSpec[] = [
   { key: 'gestaoClickCode', label: 'Código / SKU *' },
   { key: 'name', label: 'Descrição do Equipamento / Serviço *' },
-  {
-    key: 'category',
-    label: 'Grupo / Categoria do Item',
-    type: 'select',
-    options: [
-      'EQUIPAMENTO_LOCACAO',
-      'VENDA_HARDWARE',
-      'SERVICO_TECNICO_LC116',
-      'TELECOM_SCM_SVA',
-    ],
-  },
-  {
-    key: 'fiscalNature',
-    label: 'Natureza Fiscal Padrão',
-    type: 'select',
-    options: [
-      'LOCACAO_BENS_MOVEIS',
-      'VENDA_EQUIPAMENTO',
-      'SERVICO_TECNICO_TI_TELECOM',
-      'SERVICO_COMUNICACAO_SCM_SVA',
-    ],
-  },
   { key: 'ncmOrLc116', label: 'Classificação NCM / Item LC 116' },
   { key: 'cfopDefault', label: 'CFOP Padrão (5.908 / 5.102 / 5.933 / 5.303)' },
-  { key: 'stockAvailable', label: 'Estoque Disponível (Almoxarifado Matriz)', type: 'number' },
-  { key: 'stockRentedInClients', label: 'Qtd Locada em Clientes (Comodato/Locação)', type: 'number' },
+  { key: 'stockAvailable', label: 'Estoque Disponível', type: 'integer' },
   { key: 'monthlyRentalPrice', label: 'Valor Mensal de Locação (R$)', type: 'number' },
-  { key: 'saleOrSetupPrice', label: 'Valor de Venda Avulsa / Setup (R$)', type: 'number' },
+  { key: 'saleOrSetupPrice', label: 'Valor de venda', type: 'number' },
+  { key: 'costPrice', label: 'Valor de custo', type: 'number' },
 ];
+
+/** Estoque só aceita inteiros: "0.98" vira 1, vazio/ inválido vira 0. */
+export function toIntegerStock(value: unknown): number {
+  const n = Number(String(value ?? '').replace(',', '.'));
+  return Number.isFinite(n) ? Math.round(n) : 0;
+}
 
 /** Título e valores iniciais do "Cadastro rápido" de item (tela Itens e campo de produtos/serviços). */
 export const CATALOG_QUICK_CREATE_TITLE = 'Novo Item no Catálogo (SKU, CFOP, Locação & Setup/Venda)';
@@ -71,6 +61,7 @@ export function catalogQuickCreateInitialValues(isService: boolean, name = ''): 
     stockRentedInClients: 0,
     monthlyRentalPrice: 0,
     saleOrSetupPrice: 0,
+    costPrice: 0,
   };
 }
 
@@ -120,8 +111,12 @@ export function GenericRecordEditModal({
     }
     setErrorMsg(null);
     setSaving(true);
+    const toSave = { ...values };
+    for (const f of fields) {
+      if (f.type === 'integer' && f.key in toSave) toSave[f.key] = toIntegerStock(toSave[f.key]);
+    }
     try {
-      await onSave(values);
+      await onSave(toSave);
     } finally {
       setSaving(false);
     }
@@ -198,8 +193,14 @@ export function GenericRecordEditModal({
                   ) : (
                     <div>
                       <input
-                        type={f.type === 'number' ? 'number' : 'text'}
-                        step={f.type === 'number' ? '0.01' : undefined}
+                        type={f.type === 'number' || f.type === 'integer' ? 'number' : 'text'}
+                        step={f.type === 'number' ? '0.01' : f.type === 'integer' ? '1' : undefined}
+                        inputMode={f.type === 'integer' ? 'numeric' : undefined}
+                        onBlur={
+                          f.type === 'integer'
+                            ? (e) => setValues((prev) => ({ ...prev, [f.key]: toIntegerStock(e.target.value) }))
+                            : undefined
+                        }
                         placeholder={
                           f.placeholder ||
                           (/cnpj/i.test(f.key)
@@ -211,7 +212,9 @@ export function GenericRecordEditModal({
                         value={String(values[f.key] ?? '')}
                         onChange={(e) => {
                           let nextVal: unknown =
-                            f.type === 'number' ? Number(e.target.value) : e.target.value;
+                            f.type === 'number'
+                              ? Number(e.target.value)
+                              : e.target.value;
                           if (typeof nextVal === 'string') {
                             if (/cnpj|cpf/i.test(f.key)) {
                               const d = nextVal.replace(/\D/g, '');
