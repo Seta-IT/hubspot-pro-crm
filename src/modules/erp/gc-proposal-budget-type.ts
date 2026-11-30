@@ -128,6 +128,7 @@ function isServiceOffer(cc: string, head: string, items: string, onlyServices: b
  * Ordem:
  * 0. “Proposta de Compra/Venda/Aquisição” no texto comercial (não AWS, não proposta de locação) → Produtos,
  *    mesmo com centro de custo LOCA ou o modelo “XX meses” nas observações.
+ * 0b. “Locação - N meses” / proposta de locação no texto comercial → Locação, mesmo com outro centro de custo.
  * 1. Centro de custo com LOCA → Locação
  * 2. Texto comercial de proposta/valor mensal/aluguel/comodato (não alocação/colocação) → Locação
  * 3. Proposta de spare / RMA mensal / abertura de chamado → Serviço
@@ -153,6 +154,11 @@ export function inferGcProposalBudgetType(o: GcOrcamentoHint): GcBudgetTypeResul
 
   if (hasEquipmentPurchaseOffer(head)) {
     return { budgetType: 'PRODUTOS', confidence: 'alta', reason: 'proposta_compra_venda' };
+  }
+
+  // “Locação - N meses” / proposta de locação no texto comercial manda sobre o centro de custo.
+  if (hasPropLoc(head)) {
+    return { budgetType: 'LOCACAO', confidence: 'alta', reason: 'locacao_explicita' };
   }
 
   if (ccCompact.includes('LOCA')) {

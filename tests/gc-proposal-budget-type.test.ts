@@ -164,6 +164,19 @@ describe('inferGcProposalBudgetType — regra compartilhada do import e do sync'
     );
   });
 
+  it('"Locação - 48 meses" e valor mensal mandam sobre um centro de custo que não é LOCA (4557)', () => {
+    const intro =
+      'Proposta Comercial / Valores em Reais - Locação - 48 meses\nValor Mensal de R$275,00';
+    const r = inferGcProposalBudgetType({
+      nome_centro_custo: 'VENDAS',
+      introducao: intro,
+      produtos: [{ produto: { nome_produto: 'Access Point' } }],
+    });
+    assert.equal(r.budgetType, 'LOCACAO');
+    assert.equal(r.confidence, 'alta');
+    assert.equal(inferGcContractMonths({ introducao: intro }), 48);
+  });
+
   it('venda + “Proposta de Locação – 36 meses” no mesmo texto comercial permanece Locação (4678)', () => {
     const r = inferGcProposalBudgetType({
       introducao:
