@@ -5,6 +5,7 @@ import { Plus } from 'lucide-react';
 import type { ErpCatalogItem } from '../../db/types';
 import { formatBRL } from './ui-helpers';
 import { filterCatalogProducts, findExactCatalogMatch } from '../lib/catalog-search';
+import { FixedPortalMenu } from './FixedPortalMenu';
 
 export {
   catalogPriceFor,
@@ -41,11 +42,20 @@ export interface CatalogItemPickerProps {
   inputClassName?: string;
 }
 
+/** Se o campo voltou a ter foco (limpar e escolher outro), o blur atrasado não fecha a lista. */
+export function shouldCloseCatalogPickerAfterBlur(
+  input: object | null | undefined,
+  activeElement: object | null | undefined
+): boolean {
+  return !input || activeElement !== input;
+}
+
 /**
  * Campo de adicionar produto/serviço da grade de orçamentos, reutilizado no contrato.
  * Linha vazia sempre pronta: ao focar lista os primeiros itens; ao digitar filtra por nome,
  * código (ignorando separadores), marca e modelo; setas + Enter escolhem; "Adicionar novo"
  * inclui um item livre com o texto digitado. Depois de adicionar, o foco volta para o campo.
+ * A listagem abre no FixedPortalMenu, acima do overflow da grade/modal.
  */
 export function CatalogItemPicker({
   catalog,
@@ -65,9 +75,19 @@ export function CatalogItemPicker({
   const [focused, setFocused] = useState(false);
   const [highlight, setHighlight] = useState(0);
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const valueRef = useRef(value);
+  valueRef.current = value;
 
   useEffect(() => {
-    if (!focused) setQuery(value ?? '');
+    if (!focused) {
+      setQuery(value ?? '');
+      return;
+    }
+    // O pai limpou o produto (botão Limpar) com o campo ainda focado: esvazia e abre a lista.
+    if (!(value ?? '').trim()) {
+      setQuery('');
+      setOpen(true);
+    }
   }, [value, focused]);
 
   const matches = useMemo(() => {
@@ -104,12 +124,15 @@ export function CatalogItemPicker({
    * Na linha preenchida, o texto atual (value) não conta: sair do campo sem mudar nada não troca o item.
    */
   const autoSelectIfExact = (text: string): boolean => {
-    if (value !== undefined && text.trim() === value.trim()) return false;
+    const current = valueRef.current;
+    if (current !== undefined && text.trim() === String(current).trim()) return false;
     const found = findExactCatalogMatch(catalog, text);
     if (!found) return false;
     add(found, text);
     return true;
   };
+
+  const listOpen = open && !disabled && (!!query.trim() || matches.length > 0);
 
   return (
     <div className="relative" data-testid="catalog-item-picker">
@@ -122,7 +145,7 @@ export function CatalogItemPicker({
         placeholder={placeholder}
         autoComplete="off"
         role="combobox"
-        aria-expanded={open}
+        aria-expanded={listOpen}
         aria-autocomplete="list"
         onFocus={() => {
           setFocused(true);
@@ -132,10 +155,11 @@ export function CatalogItemPicker({
         onBlur={() => {
           const text = inputRef.current?.value || query;
           setTimeout(() => {
+            if (!shouldCloseCatalogPickerAfterBlur(inputRef.current, document.activeElement)) return;
             if (autoSelectIfExact(text)) return;
             setOpen(false);
             setFocused(false);
-            if (value !== undefined) setQuery(value);
+            if (valueRef.current !== undefined) setQuery(valueRef.current);
           }, 200);
         }}
         onPaste={(e) => {
@@ -179,42 +203,48 @@ export function CatalogItemPicker({
         }}
         className={`${inputClassName || CATALOG_GRID_INPUT} ${invalid ? 'border-rose-500' : ''}`}
       />
-      {open && !disabled && (query.trim() || matches.length > 0) && (
-        <div
-          data-testid={`${testIdPrefix}-dropdown`}
-          className="absolute left-0 top-full mt-0.5 z-50 w-[min(560px,80vw)] bg-white border border-[#ced4da] rounded-[3px] shadow-lg"
-        >
-          <ul className="max-h-72 overflow-y-auto py-0.5" role="listbox">
-            {matches.length === 0 && (
-              <li className="px-3 py-2 text-[12px] text-slate-500">Nenhum item do catálogo encontrado.</li>
-            )}
-            {matches.map((c, i) => (
-              <li key={c.id || c.gestaoClickCode} role="option" aria-selected={i === highlight}>
-                <button
-                  type="button"
-                  onPointerDown={keepOpenOnTouch}
-                  onMouseDown={keepOpenOnTouch}
-                  onMouseEnter={() => setHighlight(i)}
-                  onClick={() => add(c)}
-                  className={`w-full text-left px-3 py-1.5 cursor-pointer ${
-                    i === highlight ? 'bg-[#1b2559] text-white' : 'text-slate-800 hover:bg-slate-100'
-                  }`}
-                >
-                  <div className="text-[13px] font-semibold leading-snug truncate">
-                    {c.gestaoClickCode && !String(c.name || '').startsWith(c.gestaoClickCode)
-                      ? `${c.gestaoClickCode} - ${c.name}`
-                      : c.name}
-                  </div>
-                  <div className={`text-[10.5px] leading-tight ${i === highlight ? 'text-white/75' : 'text-slate-500'}`}>
-                    {c.gestaoClickCode}
-                    {' • '}
-                    {formatBRL(priceFor(c))}
-                  </div>
-                </button>
-              </li>
-            ))}
-          </ul>
-          {!onSelectItem && (
+      <FixedPortalMenu
+        open={listOpen}
+        onClose={() => setOpen(false)}
+        anchorRef={inputRef}
+        width={560}
+        estimatedHeight={320}
+        align="stretch"
+        testId={`${testIdPrefix}-dropdown`}
+        role="listbox"
+        className="p-0 rounded-[3px] border border-[#ced4da] shadow-lg"
+      >
+        <ul className="max-h-72 overflow-y-auto py-0.5" role="listbox">
+          {matches.length === 0 && (
+            <li className="px-3 py-2 text-[12px] text-slate-500">Nenhum item do catálogo encontrado.</li>
+          )}
+          {matches.map((c, i) => (
+            <li key={c.id || c.gestaoClickCode} role="option" aria-selected={i === highlight}>
+              <button
+                type="button"
+                onPointerDown={keepOpenOnTouch}
+                onMouseDown={keepOpenOnTouch}
+                onMouseEnter={() => setHighlight(i)}
+                onClick={() => add(c)}
+                className={`w-full text-left px-3 py-1.5 cursor-pointer ${
+                  i === highlight ? 'bg-[#1b2559] text-white' : 'text-slate-800 hover:bg-slate-100'
+                }`}
+              >
+                <div className="text-[13px] font-semibold leading-snug truncate">
+                  {c.gestaoClickCode && !String(c.name || '').startsWith(c.gestaoClickCode)
+                    ? `${c.gestaoClickCode} - ${c.name}`
+                    : c.name}
+                </div>
+                <div className={`text-[10.5px] leading-tight ${i === highlight ? 'text-white/75' : 'text-slate-500'}`}>
+                  {c.gestaoClickCode}
+                  {' • '}
+                  {formatBRL(priceFor(c))}
+                </div>
+              </button>
+            </li>
+          ))}
+        </ul>
+        {!onSelectItem && (
           <div className="p-1.5 border-t border-slate-100">
             <button
               type="button"
@@ -227,9 +257,8 @@ export function CatalogItemPicker({
               <Plus className="w-3.5 h-3.5" /> Adicionar novo
             </button>
           </div>
-          )}
-        </div>
-      )}
+        )}
+      </FixedPortalMenu>
     </div>
   );
 }
