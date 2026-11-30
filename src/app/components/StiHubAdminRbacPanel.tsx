@@ -2586,7 +2586,7 @@ export default function StiHubAdminRbacPanel({
                         onClick={() => handleLoadUserTotpQr(editingUser.email, false)}
                         className="w-full py-2 px-3 rounded-lg bg-[#0d2b4e] hover:bg-[#1e3a6e] text-white font-semibold cursor-pointer"
                       >
-                        Parear Google Authenticator (QR / Base32)
+                        Configurar Google Autenticador
                       </button>
                     ) : (
                       <button

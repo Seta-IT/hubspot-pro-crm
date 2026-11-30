@@ -1,5 +1,6 @@
 'use client';
 
+import ListRefreshButton from './ListRefreshButton';
 import { contactEmailForRead, displayContactEmail } from '../../modules/data-health/invented-contact-email';
 import React, { useEffect, useRef, useState } from 'react';
 import {
@@ -149,6 +150,7 @@ interface ServiceDeskTabProps {
       newStatus?: TicketStatus;
     }
   ) => Promise<void>;
+  onRefreshTickets?: () => Promise<boolean | void> | void;
 }
 
 const STATUS_COLUMNS: Array<{ id: TicketStatus; label: string; color: string }> = [
@@ -255,6 +257,7 @@ export default function ServiceDeskTab({
   onDeleteTicket,
   onCreateOsFromTicket,
   onAddTicketComment,
+  onRefreshTickets,
 }: ServiceDeskTabProps) {
   const [viewMode, setViewMode] = useState<TicketsViewMode>(() => {
     if (typeof window !== 'undefined') {
@@ -303,6 +306,8 @@ export default function ServiceDeskTab({
     }
   };
   const [searchQuery, setSearchQuery] = useState('');
+  const [refreshingTickets, setRefreshingTickets] = useState(false);
+  const [ticketsListRefreshNonce, setTicketsListRefreshNonce] = useState(0);
   const [serverSearchHits, setServerSearchHits] = useState<EnrichedServiceTicket[] | null>(null);
   const [serverSearchPending, setServerSearchPending] = useState(false);
   const [priorityFilter, setPriorityFilter] = useState<string>('ALL');
@@ -575,7 +580,7 @@ export default function ServiceDeskTab({
         if (!ac.signal.aborted) setServerSearchPending(false);
       });
     return () => ac.abort();
-  }, [searchQuery]);
+  }, [searchQuery, ticketsListRefreshNonce]);
 
   useEffect(() => {
     if (activeTicket && editingSerialForId !== activeTicket.id) {
@@ -1290,6 +1295,22 @@ export default function ServiceDeskTab({
               className="w-full pl-8 pr-3 py-1.5 rounded-xl border border-slate-200 text-xs bg-slate-50 focus:bg-white focus:outline-none focus:border-accent"
             />
           </div>
+          {onRefreshTickets && (
+            <ListRefreshButton
+              listing="tickets"
+              loading={refreshingTickets || serverSearchPending}
+              ariaLabel="Atualizar listagem de chamados"
+              onClick={async () => {
+                setRefreshingTickets(true);
+                try {
+                  setTicketsListRefreshNonce((n) => n + 1);
+                  await onRefreshTickets();
+                } finally {
+                  setRefreshingTickets(false);
+                }
+              }}
+            />
+          )}
 
           <select
             value={pipelineFilter}
