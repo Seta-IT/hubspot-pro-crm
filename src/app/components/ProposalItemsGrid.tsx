@@ -488,6 +488,8 @@ export function ProposalItemsGrid({
                             type="button"
                             title="Limpar produto"
                             aria-label="Limpar produto"
+                            data-testid={`proposal-grid-${noun}-row-clear`}
+                            onMouseDown={(e) => e.preventDefault()}
                             onClick={() => clearProduct(idx, item)}
                             className="absolute right-1 top-1/2 -translate-y-1/2 p-1 rounded text-slate-500 hover:text-rose-600 hover:bg-rose-50 cursor-pointer"
                           >
