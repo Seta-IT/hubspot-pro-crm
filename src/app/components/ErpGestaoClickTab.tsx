@@ -196,6 +196,10 @@ import { withoutEmailHistoryBccList } from '../lib/email-send-history';
 import { buildProposalCrmEmailPayload } from '../lib/proposal-crm-email-payload';
 import { copySignedProposalLink, copySignedProposalVersionLink, openSignedProposalLink, openWithSignedProposalLink } from '../lib/proposal-link-client';
 import { copyInternalProposalLink, openInternalProposalLink } from '../lib/internal-proposal-summary';
+import { downloadServiceOrderPdfFromModel, fetchServiceOrderDocument } from '../lib/service-order-pdf-client';
+import { buildServiceOrderEmailPayload } from '../lib/service-order-email-payload';
+import { serviceOrderEquipmentSummary, serviceOrderItemsFromRentalContract } from '../../modules/erp/service-order-items';
+import { computeServiceOrderAlerts, SERVICE_ORDER_RECURRENCE_LABEL, type ServiceOrderAlert } from '../../modules/erp/service-order-schedule';
 import { copySignedInvoiceLink } from '../lib/invoice-link-client';
 import { buildIssuedInvoiceEmailPayload, findLinkedRentalContract } from '../lib/invoice-email-payload';
 import { buildContractEmailPayload } from '../lib/contract-email-payload';
@@ -691,6 +695,7 @@ export default function ErpGestaoClickTab({
   >([]);
   const [osViewMode, setOsViewMode] = useState<"LISTA" | "PAINEL">("LISTA");
   const [osSearch, setOsSearch] = useState<string>("");
+  const [osHistoryOpenId, setOsHistoryOpenId] = useState<string | null>(null);
   const [osTechFilter, setOsTechFilter] = useState<string>("TODOS");
   const [osStatusFilter, setOsStatusFilter] = useState<string>("TODOS");
   const [kardexFilter, setKardexFilter] = useState<"TODOS" | "ENTRADA" | "REMESSA" | "SAIDA">("TODOS");
@@ -762,6 +767,7 @@ export default function ErpGestaoClickTab({
   const [osEditor, setOsEditor] = useState<{ order: ErpServiceOrder; isNew: boolean } | null>(null);
   const [osDuplicateSource, setOsDuplicateSource] = useState<ErpServiceOrder | null>(null);
   const [osOverrides, setOsOverrides] = useState<Record<string, ErpServiceOrder>>({});
+  const [osAlertsShowNoOs, setOsAlertsShowNoOs] = useState(false);
   const [osDragId, setOsDragId] = useState<string | null>(null);
   const [osDragOverCol, setOsDragOverCol] = useState<string | null>(null);
   const [customerStatusFilter, setCustomerStatusFilter] = useState<string>("TODOS");
@@ -1821,26 +1827,21 @@ export default function ErpGestaoClickTab({
       return;
     }
     if (target === "OS") {
-      const osPayload = {
-        id: `os-from-${prop.id}-${Date.now()}`,
-        code: `OS-${showCode(prop)}`,
-        customerName: prop.companyName,
-        customerCnpj: prop.companyCnpj,
-        technicianName: "Equipe Engenharia & NOC Seta Telecom",
-        equipmentSummary: prop.items.map((i) => `${i.quantity}x ${i.description}`).join(" • "),
-        serviceDescription: `Implantação e ativação referente ao Orçamento ${showCode(prop)} (${prop.title})`,
-        status: "ABERTA",
-        priority: "ALTA",
-        slaTargetHours: 4,
-        openedAt: new Date().toISOString().slice(0, 10),
-        totalAmount: prop.servicesSubtotal || prop.oneTimeSetupTotal || 0,
-      };
-      await fetch("/api/erp/records/serviceOrders", {
+      // Mapeamento completo no servidor: equipamentos (part number), servicos, spare, quantidades e valores.
+      const res = await fetch(`/api/erp/service-orders/from-proposal/${encodeURIComponent(prop.id)}`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(osPayload),
+        body: JSON.stringify({}),
       }).catch(() => null);
-      onShowToast(`Ordem de Serviço OS-${showCode(prop)} gerada a partir do orçamento!`);
+      const json = res ? await res.json().catch(() => null) : null;
+      if (!res || !res.ok || !json?.data) {
+        onShowToast(`O.S. não gerada: ${(json && json.error) || "falha de conexão."}`);
+        return;
+      }
+      const created = json.data as ErpServiceOrder;
+      setOsOverrides((prev) => ({ ...prev, [created.id]: created }));
+      recordUpsertedServiceOrder(created);
+      onShowToast(`O.S. #${created.code} gerada a partir do orçamento ${showCode(prop)} com ${(created.items || []).length} itens.`);
       await onRefresh();
       return;
     }
@@ -6877,6 +6878,81 @@ export default function ErpGestaoClickTab({
               { status: 'Cancelada', title: 'Cancelada' },
             ];
 
+            // OS: PDF (guardado no historico), link de acesso interno e envio ao cliente com anexo.
+            const serviceOrderAccessUrl = (os: ErpServiceOrder) =>
+              `${typeof window !== 'undefined' ? window.location.origin : ''}/interno/os/${encodeURIComponent(os.id)}`;
+            const handleServiceOrderPdf = async (os: ErpServiceOrder) => {
+              const res = await fetch(`/api/erp/service-orders/${encodeURIComponent(os.id)}/pdf`, { method: 'POST' }).catch(() => null);
+              const json = res ? await res.json().catch(() => null) : null;
+              if (!res || !res.ok || !json?.contentBase64) {
+                onShowToast(json?.error || 'Não foi possível gerar o PDF da OS.');
+                return;
+              }
+              const bin = atob(String(json.contentBase64));
+              const bytes = new Uint8Array(bin.length);
+              for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+              const url = URL.createObjectURL(new Blob([bytes], { type: 'application/pdf' }));
+              const a = document.createElement('a');
+              a.href = url;
+              a.download = String(json.fileName || `OS-${os.code}.pdf`);
+              a.click();
+              setTimeout(() => URL.revokeObjectURL(url), 2000);
+              recordUpsertedServiceOrder({ ...os, documentHistory: Array.isArray(json.history) ? json.history : os.documentHistory });
+              onShowToast(`PDF da OS ${os.code} gerado e guardado no histórico.`);
+            };
+            const handleCopyServiceOrderLink = async (os: ErpServiceOrder) => {
+              const url = serviceOrderAccessUrl(os);
+              try {
+                await navigator.clipboard.writeText(url);
+                onShowToast(`Link da OS ${os.code} copiado: ${url}`);
+              } catch {
+                onShowToast(`Link da OS ${os.code}: ${url}`);
+              }
+            };
+            const handleEmailServiceOrder = (os: ErpServiceOrder) =>
+              setEmailModalPayload(
+                buildServiceOrderEmailPayload(os, { contacts, contracts: rentalContracts, companies, senderName: activeUser?.name })
+              );
+            // Alerta: OS a gerar / atrasadas por cliente (periodicidade da ultima OS ou contrato ativo).
+            const osAlerts = computeServiceOrderAlerts({ orders: serviceOrders, contracts: rentalContracts });
+            const osAlertsMain = osAlerts.filter((a) => a.status !== 'SEM_OS');
+            const osAlertsNoOs = osAlerts.filter((a) => a.status === 'SEM_OS');
+            const handleGenerateFromAlert = (a: ServiceOrderAlert) => {
+              const last = a.lastOrderId ? serviceOrders.find((o) => o.id === a.lastOrderId) : undefined;
+              if (last) {
+                setOsDuplicateSource(last);
+                return;
+              }
+              const contract = a.contractId ? rentalContracts.find((c) => c.id === a.contractId) : undefined;
+              setOsEditor({
+                isNew: true,
+                order: {
+                  id: `os-${Date.now()}`,
+                  code: nextServiceOrderCode(serviceOrders),
+                  companyName: a.companyName,
+                  companyId: a.companyId,
+                  companyCnpj: a.companyCnpj || undefined,
+                  sellerName: contract?.sellerName || '',
+                  technicianName: '',
+                  priority: 'NORMAL',
+                  entryDate: todayBr(),
+                  exitDate: '',
+                  status: 'Em aberto',
+                  totalAmount: 0,
+                  description: '',
+                  technicalReport: '',
+                  serviceType: 'Locação de equipamentos',
+                  measurementPeriodStart: a.periodStart,
+                  measurementPeriodEnd: a.periodEnd,
+                  recurrence: 'MENSAL',
+                  rentalContractId: contract?.id,
+                  rentalContractNumber: contract?.contractNumber,
+                  items: contract ? serviceOrderItemsFromRentalContract(contract) : [],
+                  contactEmail: (contract?.billingRecipientEmails || []).join(', ') || undefined,
+                },
+              });
+            };
+
             const osEditorFields: GenericFieldSpec[] = [
               { key: 'code', label: 'Nº da O.S.' },
               { key: 'companyName', label: 'Cliente' },
@@ -6984,6 +7060,54 @@ export default function ErpGestaoClickTab({
                     )}
                 </div>
 
+                {(osAlertsMain.length > 0 || osAlertsNoOs.length > 0) && (
+                  <div className="rounded-md border border-amber-200 bg-amber-50 p-3 space-y-2" data-testid="os-alertas">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-xs font-semibold text-amber-900">
+                        O.S. a gerar: {osAlertsMain.filter((a) => a.status === 'ATRASADA').length} atrasada(s), {osAlertsMain.filter((a) => a.status === 'A_GERAR').length} nos próximos 7 dias
+                        {osAlertsNoOs.length > 0 ? ` • ${osAlertsNoOs.length} contrato(s) ativo(s) sem O.S.` : ''}
+                      </span>
+                      {osAlertsNoOs.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => setOsAlertsShowNoOs((v) => !v)}
+                          className="text-[11px] font-semibold text-amber-900 underline cursor-pointer"
+                        >
+                          {osAlertsShowNoOs ? 'Ocultar contratos sem O.S.' : 'Ver contratos sem O.S.'}
+                        </button>
+                      )}
+                    </div>
+                    <ul className="space-y-1">
+                      {[...osAlertsMain, ...(osAlertsShowNoOs ? osAlertsNoOs : [])].slice(0, 30).map((a) => (
+                        <li key={`${a.key}-${a.status}`} className="flex flex-wrap items-center gap-2 text-[11px] text-slate-800 bg-white rounded border border-amber-100 px-2 py-1" data-testid={`os-alerta-${a.status}`}>
+                          <span
+                            className={`px-1.5 py-0.5 rounded text-[10px] font-semibold ${
+                              a.status === 'ATRASADA' ? 'bg-rose-100 text-rose-800' : a.status === 'A_GERAR' ? 'bg-amber-100 text-amber-900' : 'bg-slate-100 text-slate-700'
+                            }`}
+                          >
+                            {a.status === 'ATRASADA' ? `Atrasada ${Math.abs(a.daysToDue)} dia(s)` : a.status === 'A_GERAR' ? (a.daysToDue === 0 ? 'Gerar hoje' : `Gerar em ${a.daysToDue} dia(s)`) : 'Sem O.S.'}
+                          </span>
+                          <span className="font-semibold">{a.companyName}</span>
+                          {a.companyCnpj && <span className="font-mono text-slate-500">{a.companyCnpj}</span>}
+                          <span className="text-slate-600">
+                            Período {a.periodStart} a {a.periodEnd} • gerar até {a.dueDate} • {SERVICE_ORDER_RECURRENCE_LABEL[a.recurrence]}
+                            {a.lastOrderCode ? ` • última O.S. #${a.lastOrderCode}` : ''}
+                            {a.contractNumber ? ` • contrato ${a.contractNumber}` : ''}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => handleGenerateFromAlert(a)}
+                            data-testid="os-alerta-gerar"
+                            className="ml-auto px-2 py-0.5 rounded bg-[#1e3a6e] hover:bg-accent-hover text-white text-[10px] font-semibold cursor-pointer"
+                          >
+                            {a.lastOrderId ? 'Gerar (duplicar última)' : 'Gerar O.S.'}
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+
                 {isKanban ? (
                   <div className="grid grid-cols-1 md:grid-cols-3 xl:grid-cols-5 gap-3" data-testid="os-kanban">
                     {kanbanCols.map((col) => {
@@ -7045,8 +7169,11 @@ export default function ErpGestaoClickTab({
                                 </div>
                                 <div className="font-semibold text-slate-900">{os.companyName}</div>
                                 <div className="p-2 rounded bg-slate-50 border border-slate-100 text-[11px] space-y-0.5">
+                                  {os.serviceType && (
+                                    <div className="text-[10px] font-semibold uppercase text-[#1e3a6e]" data-testid="os-card-service-type">{os.serviceType}</div>
+                                  )}
                                   <div className="font-semibold text-slate-800">
-                                    {os.equipmentName || '—'}
+                                    {serviceOrderEquipmentSummary(os) || '—'}
                                   </div>
                                   <div className="font-mono text-[10px] text-slate-500">
                                     S/N: {os.serialNumber || '—'}
@@ -7091,6 +7218,14 @@ export default function ErpGestaoClickTab({
                                   <div className="flex items-center gap-1">
                                     <button
                                       type="button"
+                                      data-testid={`os-card-enviar-${os.code}`}
+                                      onClick={() => handleEmailServiceOrder(os)}
+                                      className="px-2 py-1 rounded border border-[#1e3a6e] bg-white hover:bg-blue-50 text-[#1e3a6e] text-[10px] font-semibold cursor-pointer"
+                                    >
+                                      Enviar
+                                    </button>
+                                    <button
+                                      type="button"
                                       onClick={() => setOsDuplicateSource(os)}
                                       className="px-2 py-1 rounded border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-[10px] font-semibold cursor-pointer"
                                     >
@@ -7116,16 +7251,21 @@ export default function ErpGestaoClickTab({
                 ) : (
                   <table className="w-full text-left text-xs">
                     <thead className="bg-slate-50 text-slate-500 uppercase text-[10px] border-b">
-                      <tr><th className="py-2 px-3">OS Nº</th><th className="py-2 px-3">Cliente</th><th className="py-2 px-3">Equipamento / S/N</th><th className="py-2 px-3">Técnico</th><th className="py-2 px-3">Entrada</th><th className="py-2 px-3">Situação</th><th className="py-2 px-3 text-right">Valor</th><th className="py-2 px-3 text-right">Ações</th></tr>
+                      <tr><th className="py-2 px-3">OS Nº</th><th className="py-2 px-3">Cliente</th><th className="py-2 px-3">Serviço / Equipamentos</th><th className="py-2 px-3">Técnico</th><th className="py-2 px-3">Entrada</th><th className="py-2 px-3">Situação</th><th className="py-2 px-3 text-right">Valor</th><th className="py-2 px-3 text-right">Ações</th></tr>
                     </thead>
                     <tbody className="divide-y">
                       {filteredOs.map((os) => (
-                        <tr key={os.id} className="hover:bg-slate-50">
+                        <React.Fragment key={os.id}>
+                        <tr className="hover:bg-slate-50">
                           <td className="py-2 px-3 font-mono font-semibold">#{os.code}</td>
                           <td className="py-2 px-3 font-semibold">{os.companyName}</td>
                           <td className="py-2 px-3">
-                            <div className="font-semibold text-slate-800">{os.equipmentName || os.description || '—'}</div>
-                            <div className="font-mono text-[10px] text-slate-500">S/N: {os.serialNumber || '—'}</div>
+                            {os.serviceType && <div className="text-[10px] font-semibold uppercase text-[#1e3a6e]" data-testid="os-row-service-type">{os.serviceType}</div>}
+                            <div className="font-semibold text-slate-800">{serviceOrderEquipmentSummary(os) || os.description || '—'}</div>
+                            <div className="font-mono text-[10px] text-slate-500">
+                              S/N: {os.serialNumber || '—'}
+                              {(os.items || []).length > 0 ? ` • ${(os.items || []).length} item(ns)` : ''}
+                            </div>
                           </td>
                           <td className="py-2 px-3">{os.technicianName}</td>
                           <td className="py-2 px-3">{os.entryDate}</td>
@@ -7163,6 +7303,39 @@ export default function ErpGestaoClickTab({
                             </button>
                             <button
                               type="button"
+                              data-testid="os-pdf"
+                              onClick={() => handleServiceOrderPdf(os)}
+                              className="px-2.5 py-1 rounded bg-[#1e3a6e] hover:bg-accent-hover text-white text-[11px] font-semibold cursor-pointer"
+                            >
+                              PDF
+                            </button>
+                            <button
+                              type="button"
+                              data-testid="os-link"
+                              onClick={() => handleCopyServiceOrderLink(os)}
+                              className="px-2.5 py-1 rounded border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-[11px] font-semibold cursor-pointer"
+                            >
+                              Link
+                            </button>
+                            <button
+                              type="button"
+                              data-testid="os-email"
+                              onClick={() => handleEmailServiceOrder(os)}
+                              title="Gera o PDF na hora, anexa e envia ao cliente; fica registrado no histórico"
+                              className="px-2.5 py-1 rounded border border-[#1e3a6e] bg-white hover:bg-blue-50 text-[#1e3a6e] text-[11px] font-semibold cursor-pointer"
+                            >
+                              Enviar ao cliente
+                            </button>
+                            <button
+                              type="button"
+                              data-testid="os-historico"
+                              onClick={() => setOsHistoryOpenId(osHistoryOpenId === os.id ? null : os.id)}
+                              className="px-2.5 py-1 rounded border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-[11px] font-semibold cursor-pointer"
+                            >
+                              Histórico ({(os.documentHistory || []).length})
+                            </button>
+                            <button
+                              type="button"
                               onClick={() => handleDeleteCollectionRecord('serviceOrders', os.id, `O.S. #${os.code}`)}
                               className="px-2 py-1 rounded bg-rose-50 text-rose-700 border border-rose-200 text-[11px] font-semibold cursor-pointer"
                             >
@@ -7170,6 +7343,44 @@ export default function ErpGestaoClickTab({
                             </button>
                           </td>
                         </tr>
+                        {osHistoryOpenId === os.id && (
+                          <tr data-testid="os-historico-linhas" className="bg-slate-50">
+                            <td colSpan={8} className="py-2 px-3">
+                              {(os.documentHistory || []).length === 0 ? (
+                                <span className="text-[11px] text-slate-500">Nenhum PDF gerado ainda. Use o botão PDF para gerar e guardar no histórico.</span>
+                              ) : (
+                                <ul className="space-y-1">
+                                  {[...(os.documentHistory || [])].reverse().map((h) => (
+                                    <li key={h.id} className="flex flex-wrap items-center gap-2 text-[11px] text-slate-700">
+                                      <span className="font-semibold text-[#1e3a6e]">{h.kind === 'ENVIADA' ? 'Enviada ao cliente' : 'Gerada'}</span>
+                                      <span>{new Date(h.at).toLocaleString('pt-BR')}</span>
+                                      <span>por {h.by}</span>
+                                      {h.sentTo && h.sentTo.length > 0 && <span>para {h.sentTo.join(', ')}</span>}
+                                      <button
+                                        type="button"
+                                        onClick={async () => {
+                                          const doc = await fetchServiceOrderDocument(os.id);
+                                          if (!doc.ok) {
+                                            onShowToast(doc.error);
+                                            return;
+                                          }
+                                          downloadServiceOrderPdfFromModel(doc.model, doc.fileName);
+                                        }}
+                                        className="underline font-semibold text-[#1e3a6e] cursor-pointer"
+                                      >
+                                        Baixar {h.fileName}
+                                      </button>
+                                      <a href={h.accessPath} target="_blank" rel="noreferrer" className="underline font-semibold text-[#1e3a6e]">
+                                        Link de acesso
+                                      </a>
+                                    </li>
+                                  ))}
+                                </ul>
+                              )}
+                            </td>
+                          </tr>
+                        )}
+                        </React.Fragment>
                       ))}
                     </tbody>
                   </table>
@@ -7182,6 +7393,7 @@ export default function ErpGestaoClickTab({
                     isNew={osEditor.isNew}
                     companies={companies}
                     statusOptions={osStatusOptions}
+                    contracts={rentalContracts}
                     onClose={() => setOsEditor(null)}
                     onSave={(values) => handleSaveServiceOrder(values, osEditor.isNew)}
                   />

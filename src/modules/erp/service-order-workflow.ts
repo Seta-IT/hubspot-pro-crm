@@ -234,7 +234,7 @@ export function replaceServiceOrderInList(list: ErpServiceOrder[], updated: ErpS
   return next;
 }
 
-function parseBr(v: string | undefined): Date | null {
+export function parseBr(v: string | undefined): Date | null {
   const m = String(v || '').trim().match(/^(\d{2})\/(\d{2})\/(\d{4})$/);
   if (!m) return null;
   const d = new Date(Number(m[3]), Number(m[2]) - 1, Number(m[1]));
@@ -247,8 +247,10 @@ function parseBr(v: string | undefined): Date | null {
  */
 export function suggestNextMeasurementPeriod(
   source: Pick<ErpServiceOrder, 'measurementPeriodStart' | 'measurementPeriodEnd'>,
-  now: Date = new Date()
+  now: Date = new Date(),
+  months = 1
 ): { start: string; end: string } {
+  const step = Math.max(1, Math.min(12, Math.floor(Number(months) || 1)));
   const s = parseBr(source.measurementPeriodStart);
   const e = parseBr(source.measurementPeriodEnd);
   const monthStart = (y: number, m: number) => new Date(y, m, 1);
@@ -256,11 +258,11 @@ export function suggestNextMeasurementPeriod(
   if (s && e) {
     const fullMonth = s.getDate() === 1 && e.getDate() === monthEnd(e.getFullYear(), e.getMonth()).getDate();
     if (fullMonth) {
-      return { start: todayBr(monthStart(s.getFullYear(), s.getMonth() + 1)), end: todayBr(monthEnd(e.getFullYear(), e.getMonth() + 1)) };
+      return { start: todayBr(monthStart(s.getFullYear(), s.getMonth() + step)), end: todayBr(monthEnd(e.getFullYear(), e.getMonth() + step)) };
     }
     const shift = (d: Date) => {
-      const last = monthEnd(d.getFullYear(), d.getMonth() + 1).getDate();
-      return new Date(d.getFullYear(), d.getMonth() + 1, Math.min(d.getDate(), last));
+      const last = monthEnd(d.getFullYear(), d.getMonth() + step).getDate();
+      return new Date(d.getFullYear(), d.getMonth() + step, Math.min(d.getDate(), last));
     };
     return { start: todayBr(shift(s)), end: todayBr(shift(e)) };
   }
