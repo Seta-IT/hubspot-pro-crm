@@ -156,18 +156,50 @@ export function mapFreightModality(sale: ErpSaleOrder): '0' | '1' | '2' | '3' | 
   return '9';
 }
 
+/** Campos em que a tela de Vendas / Gerar>Venda / sincronização podem gravar o cliente. */
+export function saleCustomerRefs(sale: ErpSaleOrder): { companyId: string; companyName: string; companyCnpj: string } {
+  const rec = sale as unknown as Record<string, unknown>;
+  const first = (...keys: string[]) => {
+    for (const k of keys) {
+      const v = rec[k];
+      if (v != null && String(v).trim()) return String(v).trim();
+    }
+    return '';
+  };
+  return {
+    companyId: first('companyId', 'clientId', 'customerId', 'clienteId'),
+    companyName: first('companyName', 'customerName', 'clientName', 'nomeCliente', 'nome_cliente'),
+    companyCnpj: first('companyCnpj', 'customerCnpj', 'clientCnpj', 'cnpj', 'cpf'),
+  };
+}
+
+function companyLegalName(c: Company): string {
+  return String((c.customProperties || {}).legalName || (c.customProperties || {}).razaoSocial || c.name || '');
+}
+
+function companyTradeNames(c: Company): string[] {
+  const cp = (c.customProperties || {}) as Record<string, unknown>;
+  return [c.name, cp.legalName, cp.razaoSocial, cp.tradeName, cp.nomeFantasia, cp.fantasia].map((v) => normName(v)).filter(Boolean);
+}
+
 export function findCompanyForSale(sale: ErpSaleOrder, companies: Company[]): Company | null {
-  const byId = sale.companyId ? companies.find((c) => c.id === sale.companyId) : undefined;
-  if (byId) return byId;
-  const cnpj = onlyDigits(sale.companyCnpj);
+  if (!companies?.length) return null;
+  const refs = saleCustomerRefs(sale);
+  if (refs.companyId) {
+    const byId = companies.find((c) => c.id === refs.companyId);
+    if (byId) return byId;
+  }
+  const cnpj = onlyDigits(refs.companyCnpj);
   if (cnpj.length >= 11) {
     const byCnpj = companies.find((c) => onlyDigits(c.cnpj) === cnpj);
     if (byCnpj) return byCnpj;
   }
-  const name = normName(sale.companyName);
+  const name = normName(refs.companyName);
   if (!name) return null;
-  const exact = companies.filter((c) => normName(c.name) === name || normName((c.customProperties || {}).legalName) === name);
-  return exact.length === 1 ? exact[0] : exact[0] || null;
+  const exact = companies.filter((c) => companyTradeNames(c).includes(name));
+  if (exact.length >= 1) return exact[0];
+  const fuzzy = companies.filter((c) => companyTradeNames(c).some((n) => n.includes(name) || name.includes(n)));
+  return fuzzy.length === 1 ? fuzzy[0] : null;
 }
 
 export function matchCatalogItem(
@@ -252,15 +284,16 @@ function taxpayerFromCompany(company: Company | null, sale: ErpSaleOrder): { tax
     };
   }
   const cp = (company?.customProperties || {}) as Record<string, unknown>;
-  const ieVal = String(sale.ie || cp.stateRegistration || '');
-  const ieInd = String(cp.ieIndicator || '').toLowerCase();
+  const ieVal = String(sale.ie || cp.stateRegistration || cp.ie || cp.inscricaoEstadual || '');
+  const ieInd = String(cp.ieIndicator || cp.indicadorIe || '').toLowerCase();
+  // Com IE = contribuinte (1); "ISENTO" = isento (2); sem IE = não contribuinte (9).
   const taxpayerType = /isento/.test(ieInd) || /^isento$/i.test(ieVal)
     ? '2'
     : /não|nao/.test(ieInd)
       ? '9'
       : onlyDigits(ieVal)
         ? '1'
-        : '';
+        : '9';
   return {
     taxpayerType,
     ie: /^isento$/i.test(ieVal) ? '' : ieVal,
@@ -269,22 +302,35 @@ function taxpayerFromCompany(company: Company | null, sale: ErpSaleOrder): { tax
   };
 }
 
+function firstFilled(...vals: unknown[]): string {
+  for (const v of vals) {
+    const s = String(v ?? '').trim();
+    if (s) return s;
+  }
+  return '';
+}
+
 function addressFromSaleOrCompany(sale: ErpSaleOrder, company: Company | null) {
   const a = sale.address || {};
   const cp = (company?.customProperties || {}) as Record<string, unknown>;
-  const ca = (Array.isArray(cp.addresses) && cp.addresses[0] ? cp.addresses[0] : {}) as Record<string, unknown>;
-  const cs = parseCityState(ca.cityState);
+  const ca = (
+    (Array.isArray(cp.addresses) && cp.addresses[0]) ||
+    cp.address ||
+    cp.billingAddress ||
+    {}
+  ) as Record<string, unknown>;
+  const cs = parseCityState(ca.cityState || cp.cityState);
   return {
-    cep: String(a.cep || ca.cep || ''),
-    street: String(a.street || ca.street || ''),
-    number: String(a.number || ca.number || ''),
-    complement: String(a.complement || ca.complement || ''),
-    district: String(a.district || ca.neighborhood || ''),
-    city: String(a.city || cs.city || company?.city || ''),
-    uf: String(a.uf || cs.uf || company?.state || '')
+    cep: firstFilled(a.cep, ca.cep, ca.zipCode, cp.cep, cp.zipCode),
+    street: firstFilled(a.street, ca.street, ca.logradouro, cp.street, cp.logradouro),
+    number: firstFilled(a.number, ca.number, ca.numero, cp.number, cp.numero),
+    complement: firstFilled(a.complement, ca.complement, ca.complemento, cp.complement),
+    district: firstFilled(a.district, ca.neighborhood, ca.district, ca.bairro, cp.neighborhood, cp.bairro),
+    city: firstFilled(a.city, cs.city, ca.city, company?.city, cp.city),
+    uf: firstFilled(a.uf, cs.uf, ca.uf, ca.state, company?.state, cp.state, cp.uf)
       .toUpperCase()
       .slice(0, 2),
-    cityIbge: onlyDigits(a.cityIbge || ca.ibgeCode).slice(0, 7),
+    cityIbge: onlyDigits(a.cityIbge || ca.ibgeCode || ca.cityIbge || cp.ibgeCode).slice(0, 7),
   };
 }
 
@@ -304,6 +350,7 @@ export function mapSaleToProductNfeDraft(sale: ErpSaleOrder, ctx: MapSaleToNfeCo
   const missingRequired: SaleNfeMissingField[] = [];
   const company = ctx.company ?? null;
   const catalog = ctx.catalog || [];
+  const refs = saleCustomerRefs(sale);
   const tax = taxpayerFromCompany(company, sale);
   const addr = addressFromSaleOrCompany(sale, company);
   const dest = suggestDestination(ctx.emitterUf || 'SP', addr.uf);
@@ -313,9 +360,9 @@ export function mapSaleToProductNfeDraft(sale: ErpSaleOrder, ctx: MapSaleToNfeCo
     warnings.push(`Operação interestadual (${addr.uf}): CFOP 6.102 aplicado nos itens.`);
   }
   const cp = (company?.customProperties || {}) as Record<string, unknown>;
-  const docDigits = onlyDigits(sale.companyCnpj || company?.cnpj);
+  const docDigits = onlyDigits(refs.companyCnpj || company?.cnpj);
   const documentType: 'CNPJ' | 'CPF' = docDigits.length === 11 ? 'CPF' : 'CNPJ';
-  const name = String(sale.companyLegalName || cp.legalName || company?.name || sale.companyName || '')
+  const name = String(sale.companyLegalName || cp.legalName || company?.name || refs.companyName || '')
     .trim()
     .slice(0, 60);
 
@@ -412,11 +459,11 @@ export function mapSaleToProductNfeDraft(sale: ErpSaleOrder, ctx: MapSaleToNfeCo
       referencedKeys: [],
     },
     recipient: {
-      companyId: company?.id || sale.companyId || null,
+      companyId: company?.id || refs.companyId || sale.companyId || null,
       supplierId: null,
       documentType,
       document: docDigits,
-      name: name || sale.companyName || '',
+      name: name || refs.companyName || sale.companyName || '',
       taxpayerType: (tax.taxpayerType || '1') as '1' | '2' | '9',
       ie: tax.ie,
       suframa: tax.suframa,
@@ -430,7 +477,7 @@ export function mapSaleToProductNfeDraft(sale: ErpSaleOrder, ctx: MapSaleToNfeCo
         ? {
             deliveryAddress: {
               document: docDigits,
-              name: name || sale.companyName || '',
+              name: name || refs.companyName || sale.companyName || '',
               cep: String(sale.deliveryAddress.cep || ''),
               street: String(sale.deliveryAddress.street || ''),
               number: String(sale.deliveryAddress.number || ''),
@@ -502,12 +549,73 @@ export function saleSummary(sale: ErpSaleOrder) {
     status: sale.status,
     saleType: sale.saleType || null,
     totalAmount: sale.totalAmount,
-    companyName: sale.companyName,
+    companyName: saleCustomerRefs(sale).companyName || sale.companyName,
   };
 }
 
 export function crtContext(taxRegime: ErpTaxRegime) {
   return { taxRegime, crt: crtFromRegime(taxRegime) };
+}
+
+/** Monta o pedido de venda a partir de um orçamento (Gerar > Venda), com cliente e itens reais. */
+export function saleOrderFromProposal(
+  prop: {
+    id: string;
+    code: string;
+    companyId?: string | null;
+    companyName: string;
+    companyCnpj?: string;
+    sellerName?: string;
+    paymentCondition?: string;
+    totalContractValue?: number;
+    monthlyRecurringTotal?: number;
+    items?: Array<{
+      sku?: string;
+      description: string;
+      itemType?: string;
+      fiscalNature?: string;
+      ncmOrServiceCode?: string;
+      unit?: string;
+      quantity: number;
+      unitPrice: number;
+    }>;
+  },
+  opts: { id: string; code: string; sellerName?: string; date?: string; status?: string }
+): ErpSaleOrder {
+  const isService = (it: { itemType?: string; fiscalNature?: string }) =>
+    it.itemType === 'SERVICE' ||
+    it.fiscalNature === 'SERVICO_TECNICO_TI_TELECOM' ||
+    it.fiscalNature === 'SERVICO_COMUNICACAO_SCM_SVA';
+  const raw = Array.isArray(prop.items) ? prop.items : [];
+  const productItems = raw.filter((it) => !isService(it));
+  const source = productItems.length > 0 ? productItems : raw;
+  const items = source.map((it) => ({
+    catalogItemId: it.sku || null,
+    code: String(it.sku || ''),
+    description: String(it.description || '').trim(),
+    ncm: extractNcm(it.ncmOrServiceCode),
+    unit: String(it.unit || 'UN').slice(0, 6) || 'UN',
+    quantity: Number(it.quantity) > 0 ? Number(it.quantity) : 1,
+    unitValue: Number(it.unitPrice) || 0,
+  }));
+  const itemsSummary =
+    items.map((it) => `${it.quantity}x ${it.description}`).filter((s) => s.trim() !== 'x').join(', ') ||
+    raw.map((it) => `${it.quantity}x ${it.description}`).join(', ');
+  return {
+    id: opts.id,
+    code: opts.code,
+    companyId: prop.companyId || undefined,
+    companyName: String(prop.companyName || '').trim(),
+    companyCnpj: String(prop.companyCnpj || '').trim() || undefined,
+    sellerName: String(opts.sellerName || prop.sellerName || '').trim(),
+    date: opts.date || new Date().toLocaleDateString('pt-BR'),
+    status: opts.status || 'FATURADO',
+    saleType: productItems.length > 0 || raw.length === 0 ? 'PRODUTO' : 'SERVICO',
+    paymentMethod: prop.paymentCondition || 'Boleto / PIX',
+    totalAmount: Number(prop.totalContractValue || prop.monthlyRecurringTotal || 0),
+    itemsSummary,
+    items,
+  };
 }
 
 /** Corpo de POST /api/erp/vendas/:vendaId/nfe (zod .strict()). */

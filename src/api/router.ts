@@ -412,6 +412,7 @@ import {
   toFiscalSettingsView,
 } from '../modules/erp/fiscal-settings';
 import { crtFromRegime, validateProductNfeDraft } from '../modules/erp/product-nfe-engine';
+import { DEFAULT_NFE_OPERATION_NATURES } from '../modules/erp/nfe-operation-natures';
 import {
   SALE_NFE_PATH_RE,
   createSaleNfeBodySchema,
@@ -10023,6 +10024,7 @@ export class CrmApiRouter {
           additionalInfo: fsSettings.nfe.additionalInfo || '',
           canIssue: true,
           sefazIntegration: false,
+          operationNatures: DEFAULT_NFE_OPERATION_NATURES,
         };
         const prefillBody = {
           sale: saleSummary(sale),
@@ -10139,6 +10141,7 @@ export class CrmApiRouter {
               additionalInfo: fsSettings.nfe.additionalInfo || '',
               canIssue: priv.allowed,
               sefazIntegration: false,
+              operationNatures: DEFAULT_NFE_OPERATION_NATURES,
             },
           },
         };

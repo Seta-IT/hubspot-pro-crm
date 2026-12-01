@@ -68,6 +68,16 @@ import {
   suggestIcmsCode,
   type ProductNfeDraftInput,
 } from '../../modules/erp/product-nfe-engine';
+import {
+  DEFAULT_NFE_OPERATION_NATURES,
+  cfopForDestination,
+  filterOperationNatures,
+  findNatureByLabel,
+  mergeOperationNatures,
+  natureListLabel,
+  natureListSubtitle,
+  type NfeOperationNature,
+} from '../../modules/erp/nfe-operation-natures';
 
 const NAVY = '#1e3a6e';
 const inputCls = 'w-full px-3 py-2 rounded border border-slate-300 text-xs bg-white focus:outline-none focus:ring-2 focus:ring-[#1e3a6e]/30';
@@ -83,6 +93,7 @@ interface NfeContext {
   emitterUf: string;
   additionalInfo: string;
   canIssue: boolean;
+  operationNatures?: NfeOperationNature[];
 }
 
 interface ItemRow {
@@ -256,6 +267,8 @@ function SearchBox<T>({
   onPick,
   placeholder = 'Digite para buscar',
   ariaLabel,
+  minQueryLength = 1,
+  maxItems = 8,
 }: {
   value: string;
   onText: (v: string) => void;
@@ -264,6 +277,8 @@ function SearchBox<T>({
   onPick: (it: T) => void;
   placeholder?: string;
   ariaLabel: string;
+  minQueryLength?: number;
+  maxItems?: number;
 }) {
   const [open, setOpen] = useState(false);
   const boxRef = useRef<HTMLDivElement>(null);
@@ -287,9 +302,9 @@ function SearchBox<T>({
           setOpen(true);
         }}
       />
-      {open && value.trim().length >= 1 && items.length > 0 && (
+      {open && value.trim().length >= minQueryLength && items.length > 0 && (
         <ul className="absolute z-30 left-0 right-0 mt-1 max-h-60 overflow-auto bg-white border border-slate-200 rounded shadow-lg text-xs">
-          {items.slice(0, 8).map((it) => {
+          {items.slice(0, maxItems).map((it) => {
             const r = render(it);
             return (
               <li key={r.key}>
@@ -365,15 +380,6 @@ export interface ProductNfeFormProps {
 }
 
 type Party = { kind: 'CLIENTE'; c: Company } | { kind: 'FORNECEDOR'; s: ErpSupplierRecord };
-
-const NAT_OP_SUGGESTIONS = [
-  'VENDA DE MERCADORIA',
-  'VENDA DE MERCADORIA A CONSUMIDOR FINAL',
-  'REMESSA DE BEM POR CONTA DE CONTRATO DE LOCACAO',
-  'REMESSA PARA CONSERTO',
-  'DEVOLUCAO DE MERCADORIA',
-  'REMESSA EM BONIFICACAO',
-];
 
 export default function ProductNfeForm({
   companies,
@@ -595,6 +601,13 @@ export default function ProductNfeForm({
     if (initialDraft.additionalInfo?.fisco) setInfFisco(initialDraft.additionalInfo.fisco);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- hidrata uma vez a partir do pré-preenchimento da venda
   }, [initialDraft]);
+
+  useEffect(() => {
+    const n = findNatureByLabel(natOp, mergeOperationNatures(ctx?.operationNatures));
+    if (!n) return;
+    const cfop = cfopForDestination(n, idDest);
+    setItems((prev) => prev.map((it) => (it.cfop === cfop ? it : { ...it, cfop })));
+  }, [idDest, natOp, ctx?.operationNatures]);
 
   const taxRegime: ErpTaxRegime = ctx?.taxRegime || 'LUCRO_PRESUMIDO';
   const crt = crtFromRegime(taxRegime);
@@ -849,7 +862,19 @@ export default function ProductNfeForm({
     const list = suppliers.filter((s) => s.supplierType === 'TRANSPORTADORA');
     return (list.length ? list : suppliers).filter((s) => `${s.name} ${s.legalName} ${s.cnpj}`.toLowerCase().includes(q));
   }, [carrierSearch, suppliers]);
-  const natOpResults = NAT_OP_SUGGESTIONS.filter((n) => n.includes(natOp.toUpperCase()) && n !== natOp.toUpperCase());
+  const operationNatures = useMemo(
+    () => mergeOperationNatures(ctx?.operationNatures, DEFAULT_NFE_OPERATION_NATURES),
+    [ctx?.operationNatures]
+  );
+  const natOpResults = useMemo(() => filterOperationNatures(natOp, operationNatures), [natOp, operationNatures]);
+
+  const applyOperationNature = (n: NfeOperationNature) => {
+    setNatOp(n.label);
+    setFinNFe(n.finNFe);
+    if (n.indFinal) setIndFinal(n.indFinal);
+    const cfop = cfopForDestination(n, idDest);
+    setItems((prev) => prev.map((it) => ({ ...it, cfop })));
+  };
 
   return (
     <div className="space-y-3" data-testid="product-nfe-form">
@@ -884,7 +909,17 @@ export default function ProductNfeForm({
       <Section icon={<FileText className="w-4 h-4" />} lead="Informe os" strong="dados gerais" tail="da NF-e" subtitle="A natureza da operação preencherá o título e as opções que precisam logo abaixo.">
         <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
           <Field label="Natureza de operação" required className="md:col-span-2">
-            <SearchBox ariaLabel="Natureza de operação" value={natOp} onText={(v) => setNatOp(v.toUpperCase().slice(0, 60))} items={natOpResults} render={(n) => ({ key: n, title: n })} onPick={(n) => setNatOp(n)} />
+            <SearchBox
+              ariaLabel="Natureza de operação"
+              value={natOp}
+              onText={(v) => setNatOp(v.toUpperCase().slice(0, 60))}
+              items={natOpResults}
+              minQueryLength={0}
+              maxItems={16}
+              render={(n) => ({ key: n.id, title: natureListLabel(n), subtitle: natureListSubtitle(n) })}
+              onPick={(n) => applyOperationNature(n)}
+              placeholder="Digite ou escolha a natureza (ex.: 5.102 Venda de mercadoria)"
+            />
           </Field>
           <Field label="Data de emissão" required>
             <div className="relative">
