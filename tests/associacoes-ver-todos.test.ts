@@ -62,6 +62,8 @@ describe('Exibir todos os associados', () => {
     assert.equal(isInventedContactEmail(invented), true);
     assert.equal(displayContactEmail(invented), '--');
     const drawer = src('src/app/components/DealRecordDrawer.tsx');
-    assert.match(drawer, /displayContactEmail\(c\.email\)/);
+    const card = src('src/app/components/AssocRecordCard.tsx');
+    assert.match(drawer, /<AssocRecordCard/);
+    assert.match(card, /displayContactEmail\(contact\.email\)/);
   });
 });
