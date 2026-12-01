@@ -21,10 +21,12 @@ export interface SaleEmitFiscalMenuProps {
   invoices?: ErpFiscalInvoice[];
   onEmitNfe: (sale: ErpSaleOrder) => void;
   onSoon?: (kind: 'NFCE' | 'NFSE') => void;
+  /** Abre o pedido como documento numa aba nova (/interno/venda/:id). */
+  documentHref?: string;
   disabled?: boolean;
 }
 
-export default function SaleEmitFiscalMenu({ sale, onEmitNfe, onSoon, disabled }: SaleEmitFiscalMenuProps) {
+export default function SaleEmitFiscalMenu({ sale, onEmitNfe, onSoon, documentHref, disabled }: SaleEmitFiscalMenuProps) {
   const [open, setOpen] = useState(false);
   const [emitOpen, setEmitOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
@@ -61,6 +63,19 @@ export default function SaleEmitFiscalMenu({ sale, onEmitNfe, onSoon, disabled }
           role="menu"
           className="absolute right-0 z-30 mt-1 w-52 bg-white border border-slate-200 rounded shadow-lg py-1 text-xs"
         >
+          {documentHref ? (
+            <a
+              href={documentHref}
+              target="_blank"
+              rel="noreferrer"
+              role="menuitem"
+              data-testid={`sale-menu-view-doc-${sale.id}`}
+              className="block w-full text-left px-3 py-1.5 hover:bg-slate-50 font-semibold text-slate-800"
+              onClick={() => setOpen(false)}
+            >
+              Visualizar pedido
+            </a>
+          ) : null}
           <div className="relative">
             <button
               type="button"
