@@ -4,7 +4,7 @@ import { signStiHubSessionToken } from '../src/app/lib/auth';
 import { CrmApiRouter } from '../src/api/router';
 import { createInMemoryRepository, type CrmRepository } from '../src/db/repository';
 import { buildProposalCopyDraft } from '../src/app/lib/proposal-copy';
-import { dealTitleFromProposal, defaultProposalTitle } from '../src/app/lib/proposal-title';
+import { dealTitleFromProposal, dealTypeLabelFromProposal, defaultProposalTitle } from '../src/app/lib/proposal-title';
 import {
   dealLinkedProposalId,
   linkProposalToCrmDeal,
@@ -51,25 +51,49 @@ function uniqueCnpj(suffix: number): string {
 }
 
 describe('t334u clonar proposta cria negócio novo no CRM', () => {
-  it('dealTitleFromProposal troca título legado e "(Cópia)" pelo padrão com o número atual', () => {
-    const company = 'EVAMIND SERVICOS DE TECNOLOGIA DA INFORMACAO LTDA';
+  it('dealTitleFromProposal monta "{número} - {razão social} - {tipo}", sem "(Cópia)"', () => {
+    assert.equal(
+      dealTitleFromProposal({
+        title: 'Orçamento de Produtos — FOXCONN BRASIL INDUSTRIA E COMERCIO LTDA (Cópia)',
+        budgetType: 'PRODUTOS',
+        code: 'GC-ORC-4732',
+        companyName: 'FOXCONN BRASIL INDUSTRIA E COMERCIO LTDA',
+      }),
+      '4732 - FOXCONN BRASIL INDUSTRIA E COMERCIO LTDA - Venda de Produtos'
+    );
     assert.equal(
       dealTitleFromProposal({
         title: 'Orçamento #4699 — EVAMIND SERVICOS DE TECNOLOGIA DA INFORMACAO LTDA (Cópia)',
         budgetType: 'LOCACAO',
         code: '4727',
-        companyName: company,
+        companyName: 'EVAMIND SERVICOS DE TECNOLOGIA DA INFORMACAO LTDA',
       }),
-      'Orçamento de Locação nº 4727 — EVAMIND SERVICOS DE TECNOLOGIA DA INFORMACAO LTDA'
+      '4727 - EVAMIND SERVICOS DE TECNOLOGIA DA INFORMACAO LTDA - Locação de Equipamentos'
     );
+    // Título personalizado da proposta não entra no nome do negócio.
     assert.equal(
       dealTitleFromProposal({
         title: 'Fornecimento de Switches (Cópia)',
         budgetType: 'PRODUTOS',
-        code: '4727',
-        companyName: 'FOXCONN BRASIL',
+        code: '4652',
+        companyName: 'AUTOBRAS EMPRESA BRASILEIRA DE AUTOMACAO LTDA',
       }),
-      'Fornecimento de Switches (Cópia)'
+      '4652 - AUTOBRAS EMPRESA BRASILEIRA DE AUTOMACAO LTDA - Venda de Produtos'
+    );
+  });
+
+  it('tipo do negócio vem só de budgetType/serviceType/modality; sem dado, a parte é omitida', () => {
+    assert.equal(dealTypeLabelFromProposal({ budgetType: 'SERVICOS', serviceType: ' Suporte  Técnico,  Instalação ' }), 'Suporte Técnico, Instalação');
+    assert.equal(dealTypeLabelFromProposal({ budgetType: 'SERVICOS' }), 'Prestação de Serviços');
+    // serviceType "velho" em proposta de produtos não vaza para o nome.
+    assert.equal(dealTypeLabelFromProposal({ budgetType: 'PRODUTOS', serviceType: 'Suporte Técnico' }), 'Venda de Produtos');
+    assert.equal(dealTypeLabelFromProposal({ budgetType: 'SPARE_PARTS' }), 'Spare Parts / Hard Parts');
+    assert.equal(dealTypeLabelFromProposal({ budgetType: 'CONJUNTO' }), 'Locação e Serviços');
+    assert.equal(dealTypeLabelFromProposal({ modality: 'RENTAL' }), 'Locação de Equipamentos');
+    assert.equal(dealTypeLabelFromProposal({}), '');
+    assert.equal(
+      dealTitleFromProposal({ code: '4801', companyName: 'ACME LTDA' }),
+      '4801 - ACME LTDA'
     );
   });
 
@@ -145,7 +169,7 @@ describe('t334u clonar proposta cria negócio novo no CRM', () => {
     assert.notEqual(linked.deal.id, originalDeal.id);
     assert.equal(linked.proposal.dealId, linked.deal.id);
     assert.equal(dealLinkedProposalId(linked.deal), copied.id);
-    assert.equal(linked.deal.title, 'Orçamento de Locação nº 8102 — EVAMIND SERVICOS DE TECNOLOGIA DA INFORMACAO LTDA');
+    assert.equal(linked.deal.title, '8102 - EVAMIND SERVICOS DE TECNOLOGIA DA INFORMACAO LTDA - Locação de Equipamentos');
     assert.doesNotMatch(linked.deal.title, /8101|Cópia/);
     assert.equal(linked.deal.value, 22520);
     assert.equal(linked.deal.mrr, 3645);
@@ -231,11 +255,10 @@ describe('t334u clonar proposta cria negócio novo no CRM', () => {
     assert.equal(copyBody.crmDealCreated, true);
     assert.notEqual(copyBody.crmDeal.id, sourceDealId);
     assert.equal(copyBody.data.dealId, copyBody.crmDeal.id);
-    assert.equal(copyBody.crmDeal.title, defaultProposalTitle({
-      budgetType: 'LOCACAO',
-      code: copyBody.data.code,
-      companyName: company.name,
-    }));
+    assert.equal(
+      copyBody.crmDeal.title,
+      `${copyBody.data.code} - Cliente Cópia CRM LTDA - Locação de Equipamentos`
+    );
     assert.doesNotMatch(copyBody.crmDeal.title, /9001|\(Cópia\)/);
     assert.equal(copyBody.crmDeal.value, 22520);
     assert.equal(copyBody.crmDeal.expectedCloseDate, '2026-12-11');

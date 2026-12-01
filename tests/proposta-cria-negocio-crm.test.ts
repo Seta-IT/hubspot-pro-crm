@@ -197,7 +197,7 @@ describe('t226u proposta cria negócio no CRM', () => {
     assert.ok(body.data.dealId);
     assert.equal(body.data.dealId, body.crmDeal.id);
     assert.equal(body.data.companyId, existing.id);
-    assert.equal(body.crmDeal.title, 'Orçamento API cria negócio');
+    assert.equal(body.crmDeal.title, `${body.data.code} - Seta Cliente API LTDA - Locação de Equipamentos`);
     assert.equal(body.crmDeal.value, 36000);
     assert.equal(body.crmDeal.proposalId, body.data.id);
     assert.equal(repo.listDeals().length, dealsBefore + 1);
@@ -284,7 +284,10 @@ describe('POST /api/erp/proposals/:id/create-crm-deal', () => {
     };
     assert.equal(body.crmDealCreated, true);
     assert.equal(body.data.dealId, body.crmDeal.id);
-    assert.equal(body.crmDeal.title, 'Orçamento #4728 — Cliente Menu');
+    assert.equal(
+      body.crmDeal.title,
+      `${created.code} - Cliente Menu LTDA - ${created.budgetType === 'LOCACAO' ? 'Locação de Equipamentos' : 'Venda de Produtos'}`
+    );
     assert.equal(body.crmDeal.value, 18000);
     assert.equal(body.crmDeal.proposalId, created.id);
     assert.equal(body.data.version || 1, versionBefore);

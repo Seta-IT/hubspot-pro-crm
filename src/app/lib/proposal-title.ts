@@ -77,18 +77,58 @@ export function isAutomaticProposalTitle(
   return match[1].trim().toLocaleLowerCase('pt-BR') === client.toLocaleLowerCase('pt-BR');
 }
 
-/** Nome do negócio na criação normal: padrão automático com o número atual, ou o título personalizado. */
+/**
+ * Tipo de negócio do nome gerado. Só usa dados que a proposta já tem:
+ * - Serviços: o "Tipo de serviço" digitado na proposta (serviceType), se houver;
+ * - demais: rótulo fixo do tipo do orçamento (budgetType, ou modality quando o tipo falta).
+ * Não existe categoria de item na proposta, então nada é deduzido dos itens.
+ */
+export function dealTypeLabelFromProposal(input: {
+  budgetType?: string | null;
+  serviceType?: unknown;
+  modality?: string | null;
+}): string {
+  let kind = String(input.budgetType || '').trim().toUpperCase();
+  if (!kind) {
+    const modality = String(input.modality || '').trim().toUpperCase();
+    kind = modality === 'SERVICE' ? 'SERVICOS' : modality === 'RENTAL' ? 'LOCACAO' : modality === 'HYBRID' ? 'CONJUNTO' : '';
+  }
+  switch (kind) {
+    case 'PRODUTOS':
+      return 'Venda de Produtos';
+    case 'LOCACAO':
+      return 'Locação de Equipamentos';
+    case 'CONJUNTO':
+      return 'Locação e Serviços';
+    case 'SPARE_PARTS':
+      return 'Spare Parts / Hard Parts';
+    case 'SERVICOS': {
+      const st = String(input.serviceType ?? '').replace(/\s+/g, ' ').trim();
+      return st || 'Prestação de Serviços';
+    }
+    default:
+      return '';
+  }
+}
+
+/**
+ * Nome do negócio gerado a partir da proposta: "{número} - {razão social} - {tipo}".
+ * Ex.: "4652 - AUTOBRAS EMPRESA BRASILEIRA DE AUTOMACAO LTDA - Venda de Produtos".
+ * Parte ausente é omitida. Nunca leva "(Cópia)".
+ */
 export function dealTitleFromProposal(input: {
   title?: unknown;
   budgetType?: string | null;
+  serviceType?: unknown;
+  modality?: string | null;
   code?: unknown;
   companyName?: unknown;
 }): string {
-  if (isAutomaticProposalTitle(input.title, input)) {
-    return defaultProposalTitle(input);
-  }
-  const stored = String(input.title ?? '').trim();
-  return stored || defaultProposalTitle(input);
+  const num = formatProposalDisplayCode(input.code);
+  const client = String(input.companyName ?? '').replace(/\s+/g, ' ').trim();
+  const tipo = dealTypeLabelFromProposal(input);
+  const name = [num, client, tipo].filter(Boolean).join(' - ');
+  return name || defaultProposalTitle(input);
 }
 
 /** Parágrafo padrão gravado na proposta; não aparece na folha/PDF do cliente. */
