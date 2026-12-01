@@ -546,6 +546,7 @@ export default function ErpGestaoClickTab({
   const [proposalsPageLoading, setProposalsPageLoading] = useState<boolean>(false);
   // Gravações ainda não vistas num GET da lista. O journal local não alimenta esta tabela.
   const proposalListOverridesRef = useRef<ErpCommercialProposal[]>([]);
+  const proposalsSearchInputRef = useRef<HTMLInputElement>(null);
   const [proposalListOverrides, setProposalListOverrides] = useState<ErpCommercialProposal[]>([]);
   const [proposalsRefreshNonce, setProposalsRefreshNonce] = useState(0);
   const [erpListOverrides, setErpListOverrides] = useState<Partial<Record<ErpCollectionKey, unknown[]>>>({});
@@ -3057,12 +3058,27 @@ export default function ErpGestaoClickTab({
                 <div className="relative">
                   <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-2.5" />
                   <input
+                    ref={proposalsSearchInputRef}
                     type="text"
                     value={proposalsSearch}
                     onChange={(e) => setProposalsSearch(e.target.value)}
                     placeholder="Buscar cliente, código, CNPJ, vendedor..."
-                    className="pl-8 pr-3 py-1.5 rounded border border-slate-300 text-xs w-64"
+                    className={`pl-8 ${proposalsSearch ? 'pr-7' : 'pr-3'} py-1.5 rounded border border-slate-300 text-xs w-64`}
                   />
+                  {proposalsSearch !== '' && (
+                    <button
+                      type="button"
+                      aria-label="Limpar busca"
+                      title="Limpar busca"
+                      onClick={() => {
+                        setProposalsSearch('');
+                        proposalsSearchInputRef.current?.focus();
+                      }}
+                      className="absolute right-1.5 top-1.5 p-0.5 rounded text-slate-400 hover:text-slate-700 cursor-pointer"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  )}
                 </div>
                 <select
                   aria-label="Filtrar Orçamentos por Situação"
