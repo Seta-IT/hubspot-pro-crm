@@ -12,6 +12,7 @@ import { createInMemoryRepository } from '../src/db/repository';
 import { CrmApiRouter } from '../src/api/router';
 import { signStiHubSessionToken } from '../src/app/lib/auth';
 import type { Company, ErpCatalogItem, ErpSaleOrder } from '../src/db/types';
+import { NFE_INF_CONTRIBUINTE_CPL } from '../src/modules/erp/nfe-inf-cpl';
 import {
   findActiveProductNfeForSale,
   findCompanyForSale,
@@ -180,7 +181,7 @@ describe('Mapeamento venda → NF-e', () => {
     assert.equal(out.draft.recipient.address.uf, 'SP');
     assert.equal(out.draft.recipient.taxpayerType, '1');
     assert.equal(out.draft.transport?.modFrete, '9');
-    assert.match(String(out.draft.additionalInfo?.complementary), /simples nacional/i);
+    assert.equal(String(out.draft.additionalInfo?.complementary), NFE_INF_CONTRIBUINTE_CPL);
     assert.equal(out.readyToCreate, true);
     assert.equal(out.existing, null);
   });
@@ -518,5 +519,14 @@ describe('Naturezas de operação da NF-e', () => {
     ]);
     assert.equal(merged.find((n) => n.label === 'NOTA DE CREDITO')?.finNFe, '5');
     assert.equal(merged.find((n) => n.label === 'NOTA DE DEBITO')?.finNFe, '6');
+  });
+});
+
+describe('Pré-preenchimento da venda — informações complementares', () => {
+  it('usa o literal mesmo quando a configuração ainda tem o aviso legado, e preserva outra observação', () => {
+    const out = mapSaleToProductNfeDraft(sale(), simplesCtx);
+    assert.equal(out.draft.additionalInfo?.complementary, NFE_INF_CONTRIBUINTE_CPL);
+    const withObs = mapSaleToProductNfeDraft(sale(), { ...simplesCtx, additionalInfo: 'Pedido interno 88' });
+    assert.equal(withObs.draft.additionalInfo?.complementary, `${NFE_INF_CONTRIBUINTE_CPL} - Pedido interno 88`);
   });
 });

@@ -22,6 +22,7 @@ import {
   type ProductNfeTotals,
 } from '../product-nfe-engine';
 import { MOC, buildNfeAccessKey, fmt2, fmt4, fmt10, formatSaoPauloDateTime, generateRandomCnf, xmlField } from '../sebrae-nfe-import-engine';
+import { ensureNfeInfContribuinteCpl } from '../nfe-inf-cpl';
 
 const onlyDigits = (v: unknown) => String(v ?? '').replace(/\D/g, '');
 const round2 = (v: number) => Math.round((Number(v || 0) + Number.EPSILON) * 100) / 100;
@@ -475,7 +476,7 @@ export function buildNfeXmlForTransmission(draft: ProductNfeDraft, totals: Produ
       : '';
 
   const fisco = draft.additionalInfo.fisco.trim();
-  const cpl = draft.additionalInfo.complementary.trim();
+  const cpl = ensureNfeInfContribuinteCpl(draft.additionalInfo.complementary).trim();
   const infAdic = fisco || cpl ? '<infAdic>' + (fisco ? txt('infAdFisco', fisco, 2000) : '') + (cpl ? txt('infCpl', cpl, MOC.infCpl) : '') + '</infAdic>' : '';
 
   const rt = ctx.respTec;

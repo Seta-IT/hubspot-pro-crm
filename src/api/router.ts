@@ -412,6 +412,7 @@ import {
   applyFiscalSettingsUpdate,
   parseFiscalSettingsUpdate,
   toFiscalSettingsView,
+  ensureNfeInfContribuinteCpl,
 } from '../modules/erp/fiscal-settings';
 import { crtFromRegime, validateProductNfeDraft } from '../modules/erp/product-nfe-engine';
 import { DEFAULT_NFE_OPERATION_NATURES } from '../modules/erp/nfe-operation-natures';
@@ -10046,7 +10047,7 @@ export class CrmApiRouter {
           taxRegime: gc.taxRegime,
           emitterUf: 'SP',
           serie,
-          additionalInfo: fsSettings.nfe.additionalInfo || '',
+          additionalInfo: ensureNfeInfContribuinteCpl(fsSettings.nfe.additionalInfo || ''),
           company,
           catalog: this.repo.getErpOverview().catalog || [],
           invoices: this.repo.getErpOverview().invoices || [],
@@ -10059,7 +10060,7 @@ export class CrmApiRouter {
           taxRegime: gc.taxRegime,
           crt: crtFromRegime(gc.taxRegime),
           emitterUf: 'SP',
-          additionalInfo: fsSettings.nfe.additionalInfo || '',
+          additionalInfo: ensureNfeInfContribuinteCpl(fsSettings.nfe.additionalInfo || ''),
           canIssue: true,
           sefazIntegration: false,
           operationNatures: DEFAULT_NFE_OPERATION_NATURES,
@@ -10176,7 +10177,7 @@ export class CrmApiRouter {
               taxRegime: gc.taxRegime,
               crt: crtFromRegime(gc.taxRegime),
               emitterUf: 'SP',
-              additionalInfo: fsSettings.nfe.additionalInfo || '',
+              additionalInfo: ensureNfeInfContribuinteCpl(fsSettings.nfe.additionalInfo || ''),
               canIssue: priv.allowed,
               sefazIntegration: false,
               operationNatures: DEFAULT_NFE_OPERATION_NATURES,
