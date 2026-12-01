@@ -1809,6 +1809,27 @@ export interface ErpSaleOrderItem {
   quantity: number;
   unitValue: number;
   origin?: string;
+  details?: string;
+  discountPercent?: number;
+  discountAmount?: number;
+  discountType?: 'BRL' | 'PERCENT' | string;
+  priceTableId?: string;
+  priceTableName?: string;
+  itemType?: 'PRODUCT' | 'SERVICE';
+}
+
+export interface ErpSaleOrderInstallment {
+  number: number;
+  dueDate: string;
+  amount: number;
+  paymentMethod?: string;
+}
+
+export interface ErpSaleOrderAttachment {
+  id: string;
+  fileName: string;
+  fileType?: string;
+  addedAt?: string;
 }
 
 export interface ErpSaleOrder {
@@ -1837,6 +1858,24 @@ export interface ErpSaleOrder {
   deliveryAddress?: ErpSaleOrderAddress;
   pickupAddress?: ErpSaleOrderAddress;
   items?: ErpSaleOrderItem[];
+  serviceItems?: ErpSaleOrderItem[];
+  salesChannel?: string;
+  costCenter?: string;
+  deliveryForecast?: string;
+  shippingCarrier?: string;
+  showDeliveryAddress?: boolean;
+  discountAmount?: number;
+  discountPercent?: number;
+  discountType?: 'BRL' | 'PERCENT' | string;
+  productsSubtotal?: number;
+  servicesSubtotal?: number;
+  generatePaymentConditions?: boolean;
+  paymentCondition?: string;
+  installments?: ErpSaleOrderInstallment[];
+  notes?: string;
+  internalNotes?: string;
+  attachments?: ErpSaleOrderAttachment[];
+  proposalId?: string;
   /** Código modFrete da NF-e (0-4, 9) ou rótulo (CIF, FOB, Sem frete...). */
   freightModality?: string;
   freightValue?: number;

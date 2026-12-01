@@ -51,6 +51,7 @@ import type {
   ErpCatalogItem,
   ErpFiscalInvoice,
   ErpSaleOrder,
+  ErpSaleOrderItem,
   ErpTaxRegime,
   FiscalEnvironment,
 } from '../../db/types';
@@ -558,6 +559,54 @@ export function crtContext(taxRegime: ErpTaxRegime) {
 }
 
 /** Monta o pedido de venda a partir de um orçamento (Gerar > Venda), com cliente e itens reais. */
+type SaleProposalItemSource = {
+  sku?: string;
+  description: string;
+  itemType?: string;
+  fiscalNature?: string;
+  ncmOrServiceCode?: string;
+  unit?: string;
+  quantity: number;
+  unitPrice: number;
+  lineDetails?: string;
+  details?: string;
+  discountPercent?: number;
+  discountAmount?: number;
+  discountType?: string;
+  priceTableId?: string;
+  priceTableName?: string;
+};
+
+function isProposalServiceItem(it: { itemType?: string; fiscalNature?: string }): boolean {
+  return (
+    it.itemType === 'SERVICE' ||
+    it.fiscalNature === 'SERVICO_TECNICO_TI_TELECOM' ||
+    it.fiscalNature === 'SERVICO_COMUNICACAO_SCM_SVA'
+  );
+}
+
+function saleItemFromProposalItem(
+  it: SaleProposalItemSource,
+  kind: 'PRODUCT' | 'SERVICE'
+): ErpSaleOrderItem {
+  return {
+    catalogItemId: it.sku || null,
+    code: String(it.sku || ''),
+    description: String(it.description || '').trim(),
+    ncm: extractNcm(it.ncmOrServiceCode),
+    unit: String(it.unit || 'UN').slice(0, 6) || 'UN',
+    quantity: Number(it.quantity) > 0 ? Number(it.quantity) : 1,
+    unitValue: Number(it.unitPrice) || 0,
+    details: String(it.lineDetails || it.details || '').trim() || undefined,
+    discountPercent: Number(it.discountPercent) || 0,
+    discountAmount: Number(it.discountAmount) || 0,
+    discountType: it.discountType || undefined,
+    priceTableId: it.priceTableId || undefined,
+    priceTableName: it.priceTableName || undefined,
+    itemType: kind,
+  };
+}
+
 export function saleOrderFromProposal(
   prop: {
     id: string;
@@ -569,38 +618,48 @@ export function saleOrderFromProposal(
     paymentCondition?: string;
     totalContractValue?: number;
     monthlyRecurringTotal?: number;
-    items?: Array<{
-      sku?: string;
-      description: string;
-      itemType?: string;
-      fiscalNature?: string;
-      ncmOrServiceCode?: string;
-      unit?: string;
-      quantity: number;
-      unitPrice: number;
-    }>;
+    salesChannel?: string;
+    costCenter?: string;
+    deliveryForecast?: string;
+    deliveryLeadTime?: string;
+    shippingCarrier?: string;
+    shippingCost?: number;
+    deliveryAddress?: string;
+    discountAmount?: number;
+    discountPercentGlobal?: number;
+    productsSubtotal?: number;
+    servicesSubtotal?: number;
+    commercialNotes?: string;
+    internalNotes?: string;
+    installments?: Array<{ number?: number; dueDate?: string; amount?: number; paymentMethod?: string }>;
+    items?: SaleProposalItemSource[];
   },
   opts: { id: string; code: string; sellerName?: string; date?: string; status?: string }
 ): ErpSaleOrder {
-  const isService = (it: { itemType?: string; fiscalNature?: string }) =>
-    it.itemType === 'SERVICE' ||
-    it.fiscalNature === 'SERVICO_TECNICO_TI_TELECOM' ||
-    it.fiscalNature === 'SERVICO_COMUNICACAO_SCM_SVA';
   const raw = Array.isArray(prop.items) ? prop.items : [];
-  const productItems = raw.filter((it) => !isService(it));
-  const source = productItems.length > 0 ? productItems : raw;
-  const items = source.map((it) => ({
-    catalogItemId: it.sku || null,
-    code: String(it.sku || ''),
-    description: String(it.description || '').trim(),
-    ncm: extractNcm(it.ncmOrServiceCode),
-    unit: String(it.unit || 'UN').slice(0, 6) || 'UN',
-    quantity: Number(it.quantity) > 0 ? Number(it.quantity) : 1,
-    unitValue: Number(it.unitPrice) || 0,
-  }));
+  const productItems = raw.filter((it) => !isProposalServiceItem(it));
+  const serviceSource = raw.filter((it) => isProposalServiceItem(it));
+  // items permanece produtos (ou todos, se não houver produto) para não quebrar o Emitir NF-e.
+  const productSource = productItems.length > 0 ? productItems : serviceSource.length === 0 ? raw : [];
+  const items = productSource.map((it) =>
+    saleItemFromProposalItem(it, productItems.length > 0 || raw.length === 0 ? 'PRODUCT' : 'SERVICE')
+  );
+  const serviceItems = serviceSource.map((it) => saleItemFromProposalItem(it, 'SERVICE'));
   const itemsSummary =
-    items.map((it) => `${it.quantity}x ${it.description}`).filter((s) => s.trim() !== 'x').join(', ') ||
+    [...items, ...serviceItems]
+      .map((it) => `${it.quantity}x ${it.description}`)
+      .filter((s) => s.trim() !== 'x')
+      .join(', ') ||
     raw.map((it) => `${it.quantity}x ${it.description}`).join(', ');
+  const installments = Array.isArray(prop.installments)
+    ? prop.installments.map((inst, idx) => ({
+        number: Number(inst.number) || idx + 1,
+        dueDate: String(inst.dueDate || ''),
+        amount: Number(inst.amount) || 0,
+        paymentMethod: inst.paymentMethod || prop.paymentCondition || undefined,
+      }))
+    : [];
+  const deliveryLine = String(prop.deliveryAddress || '').trim();
   return {
     id: opts.id,
     code: opts.code,
@@ -612,9 +671,27 @@ export function saleOrderFromProposal(
     status: opts.status || 'FATURADO',
     saleType: productItems.length > 0 || raw.length === 0 ? 'PRODUTO' : 'SERVICO',
     paymentMethod: prop.paymentCondition || 'Boleto / PIX',
+    paymentCondition: prop.paymentCondition || undefined,
     totalAmount: Number(prop.totalContractValue || prop.monthlyRecurringTotal || 0),
     itemsSummary,
     items,
+    serviceItems,
+    salesChannel: String(prop.salesChannel || '').trim() || undefined,
+    costCenter: String(prop.costCenter || '').trim() || undefined,
+    deliveryForecast: String(prop.deliveryForecast || prop.deliveryLeadTime || '').trim() || undefined,
+    shippingCarrier: String(prop.shippingCarrier || '').trim() || undefined,
+    freightValue: Number(prop.shippingCost) || 0,
+    showDeliveryAddress: Boolean(deliveryLine),
+    deliveryAddress: deliveryLine ? { street: deliveryLine } : undefined,
+    discountAmount: Number(prop.discountAmount) || 0,
+    discountPercent: Number(prop.discountPercentGlobal) || 0,
+    productsSubtotal: Number(prop.productsSubtotal) || undefined,
+    servicesSubtotal: Number(prop.servicesSubtotal) || undefined,
+    generatePaymentConditions: installments.length > 0,
+    installments,
+    notes: String(prop.commercialNotes || '').trim() || undefined,
+    internalNotes: String(prop.internalNotes || '').trim() || undefined,
+    proposalId: prop.id,
   };
 }
 

@@ -6,7 +6,7 @@ import { join } from 'node:path';
 const src = (p: string) => readFileSync(join(process.cwd(), p), 'utf8');
 
 describe('Gerar venda a partir do orçamento', () => {
-  it('depois de gerar a venda, leva para a tela de Vendas e filtra pelo código do pedido', () => {
+  it('depois de gerar a venda, abre a tela de Editar venda da venda criada', () => {
     const tab = src('src/app/components/ErpGestaoClickTab.tsx');
     const fnStart = tab.indexOf('const handleGenerateFromProposalMenu =');
     assert.ok(fnStart >= 0, 'handleGenerateFromProposalMenu deve existir');
@@ -21,9 +21,10 @@ describe('Gerar venda a partir do orçamento', () => {
     assert.match(venda, /\/api\/erp\/records\/salesOrders/);
     assert.match(venda, /Pedido de Venda PV-\$\{showCode\(prop\)\} gerado a partir do orçamento!/);
     assert.match(venda, /setActiveSection\("VENDAS"\)/);
-    assert.match(venda, /setActiveSubId\("VENDAS_TODAS"\)/);
     assert.match(venda, /setVendasSearch\(salePayload\.code\)/);
+    assert.match(venda, /setEditingSaleOrder\(salePayload\)/);
 
     assert.match(tab, /onClick=\{\(\) => handleGenerateFromProposalMenu\(prop, "VENDA"\)\}/);
+    assert.match(tab, /<SaleEditForm/);
   });
 });
