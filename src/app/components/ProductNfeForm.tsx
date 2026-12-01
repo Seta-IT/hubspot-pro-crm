@@ -78,6 +78,7 @@ import {
   natureListSubtitle,
   type NfeOperationNature,
 } from '../../modules/erp/nfe-operation-natures';
+import { applyCepLookup, digitsCep, fetchCepFromViaCep, type CepAddressFields } from '../../modules/erp/cep-lookup';
 
 const NAVY = '#1e3a6e';
 const inputCls = 'w-full px-3 py-2 rounded border border-slate-300 text-xs bg-white focus:outline-none focus:ring-2 focus:ring-[#1e3a6e]/30';
@@ -164,6 +165,67 @@ function parseCityState(v: unknown): { city: string; uf: string } {
   const s = String(v ?? '').trim();
   const m = /^(.*?)[\s]*[(/-][\s]*([A-Za-z]{2})\)?$/.exec(s);
   return m ? { city: m[1].trim(), uf: m[2].toUpperCase() } : { city: s, uf: '' };
+}
+
+function pickCepFields(v: Pick<PlaceState, keyof CepAddressFields>): CepAddressFields {
+  return { street: v.street, district: v.district, city: v.city, uf: v.uf, cityIbge: v.cityIbge };
+}
+
+/** Campo de CEP com busca ViaCEP: dispara ao completar 8 dígitos e ao sair do campo. */
+function CepField({
+  ariaLabel,
+  cep,
+  address,
+  onChange,
+}: {
+  ariaLabel: string;
+  cep: string;
+  address: PlaceState;
+  onChange: (patch: Partial<PlaceState>) => void;
+}) {
+  const lastAutoRef = useRef<Partial<CepAddressFields>>({});
+  const lastCepRef = useRef('');
+  const seqRef = useRef(0);
+  const addressRef = useRef(address);
+  addressRef.current = address;
+
+  const lookup = async (raw: string) => {
+    const clean = digitsCep(raw);
+    if (clean.length !== 8) return;
+    if (lastCepRef.current === clean) return;
+    const seq = ++seqRef.current;
+    try {
+      const result = await fetchCepFromViaCep(clean);
+      if (seq !== seqRef.current || !result) return;
+      lastCepRef.current = clean;
+      const current = addressRef.current;
+      const applied = applyCepLookup(pickCepFields(current), result, lastAutoRef.current);
+      lastAutoRef.current = applied.lastAuto;
+      onChange(applied.next);
+    } catch {
+      // ignore offline
+    }
+  };
+
+  useEffect(() => {
+    void lookup(cep);
+    // lookup reage só à mudança do CEP; o endereço atual entra pelo ref
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [cep]);
+
+  return (
+    <input
+      aria-label={ariaLabel}
+      className={inputCls}
+      value={cep}
+      onChange={(e) => {
+        const nextCep = formatCep(e.target.value);
+        if (digitsCep(nextCep) !== lastCepRef.current) lastCepRef.current = '';
+        onChange({ cep: nextCep });
+      }}
+      onBlur={(e) => { void lookup(e.target.value); }}
+    />
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -436,6 +498,8 @@ function Field({ label, required, children, className = '' }: { label: string; r
 }
 
 function PlaceFields({ value, onChange, title }: { value: PlaceState; onChange: (v: PlaceState) => void; title: string }) {
+  const valueRef = useRef(value);
+  valueRef.current = value;
   const set = (k: keyof PlaceState) => (e: React.ChangeEvent<HTMLInputElement>) => onChange({ ...value, [k]: e.target.value });
   return (
     <div className="border border-slate-200 rounded p-3 space-y-2">
@@ -443,7 +507,14 @@ function PlaceFields({ value, onChange, title }: { value: PlaceState; onChange: 
       <div className="grid grid-cols-1 md:grid-cols-4 gap-2">
         <Field label="CPF/CNPJ"><input aria-label={`${title}: CPF/CNPJ`} className={inputCls} value={value.document} onChange={set('document')} /></Field>
         <Field label="Nome / razão social" className="md:col-span-2"><input aria-label={`${title}: nome`} className={inputCls} value={value.name} onChange={set('name')} /></Field>
-        <Field label="CEP"><input aria-label={`${title}: CEP`} className={inputCls} value={value.cep} onChange={(e) => onChange({ ...value, cep: formatCep(e.target.value) })} /></Field>
+        <Field label="CEP">
+          <CepField
+            ariaLabel={`${title}: CEP`}
+            cep={value.cep}
+            address={value}
+            onChange={(patch) => onChange({ ...valueRef.current, ...patch })}
+          />
+        </Field>
         <Field label="Logradouro" required><input aria-label={`${title}: logradouro`} className={inputCls} value={value.street} onChange={set('street')} /></Field>
         <Field label="Número"><input aria-label={`${title}: número`} className={inputCls} value={value.number} onChange={set('number')} /></Field>
         <Field label="Complemento"><input aria-label={`${title}: complemento`} className={inputCls} value={value.complement} onChange={set('complement')} /></Field>
@@ -1139,7 +1210,7 @@ export default function ProductNfeForm({
             <input aria-label="Inscrição municipal" className={inputCls} value={im} onChange={(e) => setIm(e.target.value)} />
           </Field>
           <Field label="CEP">
-            <input aria-label="CEP" className={inputCls} value={addr.cep} onChange={(e) => setAddr({ ...addr, cep: formatCep(e.target.value) })} />
+            <CepField ariaLabel="CEP" cep={addr.cep} address={addr} onChange={(patch) => setAddr((prev) => ({ ...prev, ...patch }))} />
           </Field>
         </div>
         <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
