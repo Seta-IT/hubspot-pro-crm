@@ -3795,7 +3795,7 @@ describe("Padronização da Arquitetura de Navegação nos 3 Sistemas (CRM, ERP 
     assert.ok(crmSidebarSrc.includes("GOVERNANÇA CRM"));
 
     assert.ok(sdSrc.includes("MÓDULO • STI HUB DESK SERVICE"));
-    assert.ok(sdSrc.includes("ATENDIMENTO &amp; FILAS NOC"));
+    assert.ok(sdSrc.includes("ATENDIMENTO E FILAS"));
     assert.ok(sdSrc.includes("QUALIDADE &amp; AUDITORIA"));
     assert.ok(sdSrc.includes("Fila de Chamados (5 Visões)"));
     assert.ok(sdSrc.includes("Ordens de Serviço Vinculadas"));

@@ -76,13 +76,16 @@ import {
 } from './setadesk-route-plan';
 import { isSetaDeskEmailDirectRoute, matchMarkViewedPath, SETADESK_EMAIL_POLL_PATH } from '../modules/setadesk-email/routes';
 import { isSetaDeskEmailIntakeEnabled, resolveSetaDeskGraphConfig } from '../modules/setadesk-email/config';
+import { logEmailIntakeFailure } from '../modules/setadesk-email/intake-failure-log';
 import { createSetaDeskGraphClient, type SetaDeskFetch } from '../modules/setadesk-email/graph-app-client';
-import { createPostgresSetaDeskEmailStore } from '../modules/setadesk-email/store-postgres';
+import { createPostgresSetaDeskEmailStore, listSetaDeskEmailMessagesForTicket } from '../modules/setadesk-email/store-postgres';
 import { runSetaDeskEmailIntake } from '../modules/setadesk-email/intake';
 import { markSetaDeskTicketViewed } from '../modules/setadesk-email/first-view';
 import { resolveRequesterLink } from '../modules/setadesk-email/parse';
+import { computeRealtimeTicketSla, computeRealtimeTicketsAndKpis } from '../modules/setadesk/sla';
+import { presentTicketEmailMessages } from '../modules/setadesk/ticket-thread';
 import { ensureSetaDeskSchema } from '../db/setadesk-store';
-import { introducedMaskedFinanceArtifacts, maskTicketForResponse, omitMaskedTicketOverwrite, ticketMatchesSearchServer } from '../app/lib/setadesk-ticket-search';
+import { introducedMaskedFinanceArtifacts, maskSensitiveFinanceText, maskTicketForResponse, omitMaskedTicketOverwrite, ticketMatchesSearchServer } from '../app/lib/setadesk-ticket-search';
 import {
   countProposals,
   diffHydratedProposals,
@@ -833,138 +836,7 @@ export interface ApiResponse<T = unknown> {
 }
 
 
-export function computeRealtimeTicketSla(
-  ticket: ServiceTicket,
-  now: Date = new Date()
-): {
-  slaStatus: TicketSlaStatus;
-  remainingResolutionMinutes: number;
-  remainingFirstResponseMinutes: number;
-  firstResponseMinutesTaken: number | null;
-  resolutionMinutesTaken: number | null;
-} {
-  const nowMs = now.getTime();
-  const createdMs = new Date(ticket.createdAt).getTime() || nowMs;
-  const firstRespDueMs = new Date(ticket.slaFirstResponseDueAt).getTime() || nowMs;
-  const resolveDueMs = new Date(ticket.slaResolutionDueAt).getTime() || nowMs;
-
-  const firstResponseMinutesTaken = ticket.firstRespondedAt
-    ? Math.max(1, Math.round((new Date(ticket.firstRespondedAt).getTime() - createdMs) / 60000))
-    : null;
-
-  const resolutionMinutesTaken = ticket.resolvedAt
-    ? Math.max(1, Math.round((new Date(ticket.resolvedAt).getTime() - createdMs) / 60000))
-    : null;
-
-  const remainingResolutionMinutes = Math.round((resolveDueMs - nowMs) / 60000);
-  const remainingFirstResponseMinutes = Math.round((firstRespDueMs - nowMs) / 60000);
-
-  if (ticket.status === "RESOLVED" || ticket.status === "CLOSED") {
-    const resolvedMs = ticket.resolvedAt ? new Date(ticket.resolvedAt).getTime() : nowMs;
-    const slaStatus: TicketSlaStatus = resolvedMs > resolveDueMs ? "BREACHED" : "ON_TRACK";
-    return {
-      slaStatus,
-      remainingResolutionMinutes: Math.round((resolveDueMs - resolvedMs) / 60000),
-      remainingFirstResponseMinutes,
-      firstResponseMinutesTaken,
-      resolutionMinutesTaken,
-    };
-  }
-
-  const totalWindowMs = Math.max(1, resolveDueMs - createdMs);
-  const remainingMs = resolveDueMs - nowMs;
-
-  let slaStatus: TicketSlaStatus = "ON_TRACK";
-  if (nowMs > resolveDueMs || (!ticket.firstRespondedAt && nowMs > firstRespDueMs)) {
-    slaStatus = "BREACHED";
-  } else if (
-    remainingMs <= totalWindowMs * 0.25 ||
-    remainingMs <= 60 * 60 * 1000 ||
-    (!ticket.firstRespondedAt && firstRespDueMs - nowMs <= 30 * 60 * 1000)
-  ) {
-    slaStatus = "AT_RISK";
-  }
-
-  return {
-    slaStatus,
-    remainingResolutionMinutes,
-    remainingFirstResponseMinutes,
-    firstResponseMinutesTaken,
-    resolutionMinutesTaken,
-  };
-}
-
-export function computeRealtimeTicketsAndKpis(
-  rawTickets: ServiceTicket[],
-  now: Date = new Date()
-) {
-  const evaluated = rawTickets.map((t) => {
-    const sla = computeRealtimeTicketSla(t, now);
-    t.slaStatus = sla.slaStatus;
-    return {
-      ...t,
-      slaStatus: sla.slaStatus,
-      remainingResolutionMinutes: sla.remainingResolutionMinutes,
-      remainingFirstResponseMinutes: sla.remainingFirstResponseMinutes,
-      firstResponseMinutesTaken: sla.firstResponseMinutesTaken,
-      resolutionMinutesTaken: sla.resolutionMinutesTaken,
-    };
-  });
-
-  const openCount = evaluated.filter(
-    (t) => t.status !== "RESOLVED" && t.status !== "CLOSED"
-  ).length;
-  const criticalCount = evaluated.filter(
-    (t) => t.priority === "CRITICAL" && t.status !== "RESOLVED" && t.status !== "CLOSED"
-  ).length;
-  const onTrackCount = evaluated.filter((t) => t.slaStatus === "ON_TRACK").length;
-  const breachedCount = evaluated.filter((t) => t.slaStatus === "BREACHED").length;
-  const atRiskCount = evaluated.filter((t) => t.slaStatus === "AT_RISK").length;
-  const slaComplianceRate =
-    evaluated.length > 0
-      ? Number((((evaluated.length - breachedCount) / evaluated.length) * 100).toFixed(1))
-      : 100;
-
-  const firstRespMins = evaluated
-    .map((t) => t.firstResponseMinutesTaken)
-    .filter((m): m is number => typeof m === "number" && m > 0);
-  const avgFirstResponseMinutes =
-    firstRespMins.length > 0
-      ? Math.max(1, Math.round(firstRespMins.reduce((a, b) => a + b, 0) / firstRespMins.length))
-      : 18;
-
-  const resMins = evaluated
-    .map((t) => t.resolutionMinutesTaken)
-    .filter((m): m is number => typeof m === "number" && m > 0);
-  const avgResolutionMinutes =
-    resMins.length > 0
-      ? Math.max(1, Math.round(resMins.reduce((a, b) => a + b, 0) / resMins.length))
-      : 120;
-
-  const csatScores = evaluated
-    .map((t) => t.csatScore)
-    .filter((s): s is number => typeof s === "number");
-  const avgCsat =
-    csatScores.length > 0
-      ? Number((csatScores.reduce((a, b) => a + b, 0) / csatScores.length).toFixed(2))
-      : 4.9;
-
-  return {
-    tickets: evaluated,
-    kpis: {
-      totalTickets: evaluated.length,
-      openCount,
-      criticalCount,
-      onTrackCount,
-      atRiskCount,
-      breachedCount,
-      slaComplianceRate,
-      avgFirstResponseMinutes,
-      avgResolutionMinutes,
-      avgCsat,
-    },
-  };
-}
+export { computeRealtimeTicketSla, computeRealtimeTicketsAndKpis } from '../modules/setadesk/sla';
 
 /**
  * Revisao 7706b4a: o servidor nunca aceita nem grava segredo TOTP vindo do cliente.
@@ -8481,9 +8353,6 @@ export class CrmApiRouter {
       // vale para chamadores internos que informem id. Comportamento intencional (nao e 409).
       if (cleanPath === '/api/tickets') {
         if (method === 'GET') {
-          const allRaw = this.repo.listServiceTickets();
-          const { kpis } = computeRealtimeTicketsAndKpis(allRaw);
-
           const filteredRaw = this.repo.listServiceTickets({
             status: query.status,
             priority: query.priority,
@@ -8494,7 +8363,7 @@ export class CrmApiRouter {
             companyId: query.companyId,
             pipelineId: query.pipelineId,
           });
-          const { tickets: evaluatedFiltered } = computeRealtimeTicketsAndKpis(filteredRaw);
+          const { tickets: evaluatedFiltered, kpis } = computeRealtimeTicketsAndKpis(filteredRaw);
 
           const contacts = new Map(this.repo.listContacts().map((c) => [c.id, c]));
           const companies = new Map(this.repo.listCompanies().map((c) => [c.id, c]));
@@ -8598,6 +8467,7 @@ export class CrmApiRouter {
         }
         const cfg = resolveSetaDeskGraphConfig();
         if (!cfg.ok) {
+          logEmailIntakeFailure({ cfgCode: cfg.code });
           return { status: 503, body: { error: 'Integração com o Microsoft 365 não configurada.', code: cfg.code } };
         }
         try {
@@ -8612,7 +8482,8 @@ export class CrmApiRouter {
             resolveRequester: (email) => resolveRequesterLink(email, contacts, companies),
           });
           return { status: 200, body: { data: result } };
-        } catch {
+        } catch (err) {
+          logEmailIntakeFailure({ err });
           return { status: 503, body: { error: 'Falha na leitura das caixas. Tente de novo em instantes.', code: 'EMAIL_INTAKE_FAILED' } };
         }
       }
@@ -8759,9 +8630,16 @@ export class CrmApiRouter {
           const contact = ticket.contactId ? this.repo.getContactById(ticket.contactId) || null : null;
           const company = ticket.companyId ? this.repo.getCompanyById(ticket.companyId) || null : null;
           const deal = ticket.dealId ? this.repo.getDealById(ticket.dealId) || null : null;
+          let emailMessages: Awaited<ReturnType<typeof listSetaDeskEmailMessagesForTicket>> = [];
+          try {
+            emailMessages = await listSetaDeskEmailMessagesForTicket(ticket.id);
+          } catch {
+            emailMessages = [];
+          }
+          const maskedEmails = presentTicketEmailMessages(emailMessages, maskSensitiveFinanceText);
           return {
             status: 200,
-            body: { data: maskTicketForResponse({ ...ticket, ...sla, contact, company, deal }) },
+            body: { data: maskTicketForResponse({ ...ticket, ...sla, contact, company, deal, emailMessages: maskedEmails }) },
           };
         }
 

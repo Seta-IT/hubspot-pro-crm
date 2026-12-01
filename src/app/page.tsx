@@ -82,6 +82,7 @@ import AssistenteIaPanel from './components/AssistenteIaPanel';
 import { ALVO_SECAO_ERP } from './lib/assistente-chat-texto';
 import {
   CRM_LISTING_URL,
+  fetchAllTicketPages,
   fetchListingData,
   type CrmListingKey,
 } from './lib/list-refresh';
@@ -343,6 +344,15 @@ export default function HubSpotProCrmApp() {
   }, []);
 
   const refreshCrmListing = useCallback(async (key: CrmListingKey): Promise<boolean> => {
+    if (key === 'tickets') {
+      const full = await fetchAllTicketPages<EnrichedServiceTicket>();
+      if (!full.ok) return false;
+      setTickets(mergeTicketsWithJournal(full.data));
+      if (full.raw && full.raw.kpis) {
+        setTicketKpis(full.raw.kpis as ServiceDeskKpis);
+      }
+      return true;
+    }
     const result = await fetchListingData(CRM_LISTING_URL[key]);
     if (!result.ok) return false;
     if (key === 'companies') {
@@ -360,13 +370,6 @@ export default function HubSpotProCrmApp() {
       setDeals(mergeDealsWithJournal(result.data as EnrichedDeal[]));
       if (result.raw && result.raw.forecast) {
         setDealsForecast(result.raw.forecast as typeof dealsForecast);
-      }
-      return true;
-    }
-    if (key === 'tickets') {
-      setTickets(mergeTicketsWithJournal(result.data as EnrichedServiceTicket[]));
-      if (result.raw && result.raw.kpis) {
-        setTicketKpis(result.raw.kpis as ServiceDeskKpis);
       }
       return true;
     }
@@ -1136,7 +1139,7 @@ export default function HubSpotProCrmApp() {
         patch.status
           ? `Status do chamado atualizado para ${patch.status}!`
           : patch.assignee
-            ? `Fila NOC atualizada para ${patch.assignee}!`
+            ? `Fila atualizada para ${patch.assignee}!`
             : patch.priority
               ? `Prioridade e SLA recalculados (${patch.priority})!`
               : 'Chamado atualizado com sucesso!'
@@ -1146,14 +1149,23 @@ export default function HubSpotProCrmApp() {
   };
 
   const handleDeleteTicket = async (ticketIdOrKey: string) => {
-    const res = await fetch(`/api/tickets/${ticketIdOrKey}`, {
+    const res = await fetch(`/api/tickets/${encodeURIComponent(ticketIdOrKey)}`, {
       method: 'DELETE',
     });
-    if (res.ok) {
-      recordDeletedTicket(ticketIdOrKey);
-      showToast(`Chamado removido do STI HUB Desk Service.`);
-      await fetchAllCrmData();
+    if (!res.ok) {
+      let message = 'Não foi possível excluir o chamado.';
+      try {
+        const json = await res.json();
+        if (json && typeof json.error === 'string' && json.error.trim()) message = json.error.trim();
+      } catch {
+        // mantém a mensagem padrão
+      }
+      throw new Error(message);
     }
+    recordDeletedTicket(ticketIdOrKey);
+    setTickets((prev) => prev.filter((t) => t.id !== ticketIdOrKey && t.key !== ticketIdOrKey));
+    showToast('Chamado removido do STI HUB Desk Service.');
+    await refreshCrmListing('tickets');
   };
 
   const handleCreateOsFromTicket = async (
@@ -1746,7 +1758,7 @@ export default function HubSpotProCrmApp() {
           ? 'Dashboard de Chamados & SLA'
           : serviceDeskInitialTab === 'DATA_HEALTH_CHAMADOS'
             ? 'Data Health (Chamados)'
-            : 'Fila de Chamados NOC 24x7'
+            : 'Fila de Chamados'
         : activeModule === 'OVERVIEW_AI'
           ? 'Dashboard CRM'
           : activeModule === 'DEALS_KANBAN'
@@ -2373,7 +2385,7 @@ export default function HubSpotProCrmApp() {
                   SLA {ticketKpis.slaComplianceRate}% no Prazo
                 </span>
                 <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-[4px] bg-slate-100 text-slate-800 border border-slate-300 text-[11px] font-semibold">
-                  Fila NOC Telecom 24x7
+                  Fila de Chamados
                 </span>
               </>
             )}
@@ -2464,7 +2476,7 @@ export default function HubSpotProCrmApp() {
                 }}
                 className="px-3.5 py-1.5 rounded-[4px] bg-accent hover:bg-accent-hover text-white text-xs font-semibold shadow-2xs transition cursor-pointer"
               >
-                + Novo Chamado NOC
+                + Novo Chamado
               </button>
             )}
           </div>

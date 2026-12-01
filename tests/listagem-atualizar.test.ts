@@ -80,7 +80,12 @@ describe('Botão Atualizar nas listagens', () => {
     assert.equal(CRM_LISTING_URL.contacts, '/api/contacts');
     assert.equal(CRM_LISTING_URL.companies, '/api/companies');
     assert.equal(CRM_LISTING_URL.deals, '/api/deals');
-    assert.equal(CRM_LISTING_URL.tickets, '/api/tickets?limit=500');
+    assert.equal(CRM_LISTING_URL.tickets, '/api/tickets');
+    const refresh = src('src/app/lib/list-refresh.ts');
+    assert.match(refresh, /export async function fetchAllTicketPages/);
+    assert.match(refresh, /q\.set\('limit', String\(pageSize\)\)/);
+    const page = src('src/app/page.tsx');
+    assert.match(page, /fetchAllTicketPages/);
     assert.equal(ERP_COLLECTION_URL.invoices, '/api/erp/invoices');
     assert.equal(ERP_COLLECTION_URL.rentalContracts, '/api/erp/rental-contracts');
     assert.equal(ERP_COLLECTION_URL.catalog, '/api/erp/catalog');

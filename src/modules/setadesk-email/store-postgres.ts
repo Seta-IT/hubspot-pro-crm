@@ -5,6 +5,8 @@
 // ============================================================================
 
 import type { Pool, PoolClient } from 'pg';
+import { getPostgresPool } from '../../db/postgres';
+import type { TicketThreadEmail } from '../setadesk/ticket-thread';
 import { formatSetaDeskTicketKey } from '../../db/setadesk-schema';
 import type {
   EmailMessageRecord,
@@ -313,4 +315,36 @@ export function createPostgresSetaDeskEmailStore(
       return r.rows[0] ? rowToStoredTicket(r.rows[0]) : null;
     },
   };
+}
+
+const isoTs = (v: unknown): string | null =>
+  v == null ? null : v instanceof Date ? v.toISOString() : String(v);
+
+/** Leitura do historico de e-mails de um chamado (GET /api/tickets/:id). Nao grava. */
+export async function listSetaDeskEmailMessagesForTicket(idOrKey: string): Promise<TicketThreadEmail[]> {
+  const pool = getPostgresPool();
+  if (!pool) return [];
+  const id = String(idOrKey || '').trim();
+  if (!id) return [];
+  const r = await pool.query(
+    `SELECT id, direction, from_email, from_name, subject, body_text, received_at, sent_at, created_at, kind
+       FROM setadesk_email_messages
+      WHERE ticket_id = $1
+         OR ticket_id IN (SELECT id FROM setadesk_tickets WHERE id = $1 OR UPPER(key) = UPPER($1))
+      ORDER BY COALESCE(received_at, sent_at, created_at) ASC, id ASC
+      LIMIT 100`,
+    [id]
+  );
+  return r.rows.map((row: Record<string, unknown>) => ({
+    id: String(row.id),
+    direction: row.direction === 'OUTBOUND' ? 'OUTBOUND' : 'INBOUND',
+    fromEmail: (row.from_email as string | null) ?? null,
+    fromName: (row.from_name as string | null) ?? null,
+    subject: (row.subject as string | null) ?? null,
+    bodyText: (row.body_text as string | null) ?? null,
+    receivedAt: isoTs(row.received_at),
+    sentAt: isoTs(row.sent_at),
+    createdAt: isoTs(row.created_at),
+    kind: (row.kind as string | null) ?? null,
+  }));
 }
