@@ -1,4 +1,5 @@
 'use client';
+import { findSalesForProposal, parseProposalHasSaleResponse, proposalHasSaleMessage } from '../../modules/erp/proposal-sale-lock';
 import { CATALOG_QUICK_CREATE_TITLE, catalogQuickCreateInitialValues } from './GenericRecordEditModal';
 
 import React, { useMemo, useRef, useState } from 'react';
@@ -2440,21 +2441,26 @@ export default function ErpGestaoClickTab({
             <div className="my-1 border-t border-slate-100" />
 
             {/* Excluir */}
-            <button
-              type="button"
-              title={isRecordInUse('proposal', { id: prop.id, code: prop.code, convertedContractId: prop.convertedContractId, convertedInvoiceId: prop.convertedInvoiceId }) ? 'Em uso' : 'Excluir'}
-              aria-disabled={isRecordInUse('proposal', { id: prop.id, code: prop.code, convertedContractId: prop.convertedContractId, convertedInvoiceId: prop.convertedInvoiceId })}
-              onClick={() => {
-                setOpenProposalMenuId(null);
-                const ref = { id: prop.id, code: prop.code, convertedContractId: prop.convertedContractId, convertedInvoiceId: prop.convertedInvoiceId };
-                if (blockDeleteIfUsed('proposal', ref)) return;
-                void handleDeleteProposal(prop);
-              }}
-              className={`w-full px-3.5 py-2 flex items-center gap-2.5 font-semibold text-left ${isRecordInUse('proposal', { id: prop.id, code: prop.code, convertedContractId: prop.convertedContractId, convertedInvoiceId: prop.convertedInvoiceId }) ? 'text-slate-400 cursor-not-allowed' : 'hover:bg-rose-50 text-rose-600 cursor-pointer'}`}
-            >
-              <Trash2 className="w-3.5 h-3.5 shrink-0" />
-              <span>Excluir</span>
-            </button>
+            {(() => {
+              const propSales = findSalesForProposal(prop, salesOrders);
+              const hasSale = propSales.length > 0;
+              const inUse = hasSale || isRecordInUse('proposal', { id: prop.id, code: prop.code, convertedContractId: prop.convertedContractId, convertedInvoiceId: prop.convertedInvoiceId });
+              return (
+                <button
+                  type="button"
+                  title={hasSale ? proposalHasSaleMessage(prop, propSales) : inUse ? 'Em uso' : 'Excluir'}
+                  aria-disabled={inUse}
+                  onClick={() => {
+                    setOpenProposalMenuId(null);
+                    void handleDeleteProposal(prop);
+                  }}
+                  className={`w-full px-3.5 py-2 flex items-center gap-2.5 font-semibold text-left ${inUse ? 'text-slate-400 cursor-not-allowed' : 'hover:bg-rose-50 text-rose-600 cursor-pointer'}`}
+                >
+                  <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                  <span>Excluir</span>
+                </button>
+              );
+            })()}
         </RowKebabMenu>
       </div>
     );
@@ -2503,10 +2509,20 @@ export default function ErpGestaoClickTab({
 
   const handleDeleteProposal = async (prop: ErpCommercialProposal) => {
     const ref = { id: prop.id, code: prop.code, convertedContractId: prop.convertedContractId, convertedInvoiceId: prop.convertedInvoiceId };
+    const propSales = findSalesForProposal(prop, salesOrders);
+    if (propSales.length > 0) {
+      setCannotDeleteText(proposalHasSaleMessage(prop, propSales));
+      return;
+    }
     if (blockDeleteIfUsed('proposal', ref)) return;
     if (typeof window !== 'undefined' && !window.confirm(`Excluir a proposta ${showCode(prop)}?`)) return;
     const res = await fetch(`/api/erp/proposals/${encodeURIComponent(prop.id)}`, { method: 'DELETE' });
     const json = await res.json().catch(() => null);
+    const saleLock = parseProposalHasSaleResponse(json);
+    if (saleLock) {
+      setCannotDeleteText(saleLock.message);
+      return;
+    }
     const blocked = parseRecordInUseResponse(json);
     if (blocked) {
       setCannotDeleteText(blocked.usageText);

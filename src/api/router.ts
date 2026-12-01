@@ -1,3 +1,4 @@
+import { findSalesForProposal, proposalHasSale, proposalHasSaleBody } from '../modules/erp/proposal-sale-lock';
 import { createHash } from 'crypto';
 import {
   BOOTSTRAP_HEALTH_ISSUES_MAX,
@@ -3523,7 +3524,8 @@ export class CrmApiRouter {
         (this.repo.getState().serviceTickets || []).find((t) => t && (t.id === ref || t.key === ref))) },
       deletedProposalIds: { module: 'ERP', allow: (ref) => {
         const p = (erp.proposals || []).find((x) => x && (x.id === ref || eq(x.code, ref)));
-        return Boolean(p) && this.hasFullProposalAccess(query, ctx, p);
+        // Trava: proposta com venda emitida nunca entra em tombstone de exclusao.
+        return Boolean(p) && !proposalHasSale(p!, erp.salesOrders) && this.hasFullProposalAccess(query, ctx, p);
       } },
       deletedInvoiceIds: { module: 'ERP', allow: (ref) => {
         const i = (erp.invoices || []).find((x) => x && (x.id === ref || eq(x.documentNumber, ref)));
@@ -9676,6 +9678,10 @@ export class CrmApiRouter {
           }
           const existingProp = this.findProposalExact(propId) || this.repo.listProposals().find((p) => p.id === propId || p.code === propId);
           if (!existingProp) return { status: 404, body: { error: 'Proposta comercial não encontrada.' } };
+          const propSales = findSalesForProposal(existingProp, this.repo.getErpState().salesOrders);
+          if (propSales.length > 0) {
+            return { status: 409, body: proposalHasSaleBody(existingProp, propSales) };
+          }
           const blocked = this.rejectIfRecordInUse('proposal', {
             id: existingProp.id,
             code: existingProp.code,

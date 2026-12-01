@@ -1,3 +1,4 @@
+import { proposalHasSale } from '../modules/erp/proposal-sale-lock';
 import { mergeGcServiceOrders, type GcServiceOrderConflict } from './erp-service-orders-table';
 import {
   buildDefaultCrmItemPermissions,
@@ -1696,8 +1697,10 @@ export class CrmRepository {
     const deletedProposals = new Set(journal.deletedProposalIds || []);
     if (deletedProposals.size > 0) {
       const before = erp.proposals.length;
+      // Trava: proposta com venda emitida (salesOrder.proposalId) nunca e apagada pelo journal.
+      const sales = erp.salesOrders || [];
       erp.proposals = erp.proposals.filter(
-        (p) => !deletedProposals.has(p.id) && !deletedProposals.has(p.code)
+        (p) => !(deletedProposals.has(p.id) || deletedProposals.has(p.code)) || proposalHasSale(p, sales)
       );
       appliedCount += before - erp.proposals.length;
     }
