@@ -8,6 +8,8 @@ import type { StiHubMacroModule } from './db/types';
 import { evaluateServiceBearerAtEdge, parseServiceBearer } from './app/lib/service-account';
 import { claimsMayManageIam, isIamAdminRoute, isSelfProfileRoute } from './app/lib/iam-admin-routes';
 import { isSensitiveProposalPath, SENSITIVE_PROPOSAL_HEADERS } from './app/lib/sensitive-paths';
+import { isCronOidcConfigured, looksLikeBearerJwt } from './app/lib/cron-oidc-config';
+import { evaluateOriginLock } from './app/lib/origin-lock';
 
 const PUBLIC_PATH_PREFIXES = [
   '/login',
@@ -23,6 +25,33 @@ const PUBLIC_PATH_PREFIXES = [
   '/_next',
   '/favicon.ico',
 ];
+
+const PUBLIC_FORM_ID_RE = /^[A-Za-z0-9_-]{1,100}$/;
+const PUBLIC_FORM_RESERVED_IDS = new Set(['submit', 'embed']);
+
+/**
+ * Parecer CISO 30/11: rotas publicas dos Formularios Web. Caminho cru (sem barra final, sem
+ * toLowerCase, sem decodificar) e metodo explicito:
+ * - OPTIONS: embed.js, embed, submit, :id, :id/submit
+ * - GET: embed.js, embed, :id
+ * - POST: submit, :id/submit
+ */
+export function isPublicWebFormsPath(pathname: string, method = 'GET'): boolean {
+  const raw = String(pathname || '');
+  const upper = String(method || 'GET').toUpperCase();
+  if (upper !== 'GET' && upper !== 'POST' && upper !== 'OPTIONS') return false;
+  const prefix = '/api/public/forms/';
+  if (!raw.startsWith(prefix)) return false;
+  const rest = raw.slice(prefix.length);
+  if (rest === 'embed.js' || rest === 'embed') return upper === 'GET' || upper === 'OPTIONS';
+  if (rest === 'submit') return upper === 'POST' || upper === 'OPTIONS';
+  const parts = rest.split('/');
+  const id = parts[0];
+  if (!PUBLIC_FORM_ID_RE.test(id) || PUBLIC_FORM_RESERVED_IDS.has(id)) return false;
+  if (parts.length === 1) return upper === 'GET' || upper === 'OPTIONS';
+  if (parts.length === 2 && parts[1] === 'submit') return upper === 'POST' || upper === 'OPTIONS';
+  return false;
+}
 
 export function isPublicStiHubPath(pathname: string, method = 'GET'): boolean {
   const clean = (pathname || '/').replace(/\/+$/, '') || '/';
@@ -57,6 +86,10 @@ export function isPublicStiHubPath(pathname: string, method = 'GET'): boolean {
     }
     if (upper === 'POST' && clean === '/api/marketing/webhooks/resend') return true;
   }
+  // Parecer CISO 30/11: Formularios Web (widget JS do site). Lista exata por metodo, sem prefixo
+  // amplo /api/public. :id = 1..100 de [A-Za-z0-9_-] (sem barra, ponto, %XX ou ..), nunca
+  // "submit"/"embed". /api/forms (CRUD) continua exigindo sessao MFA + RBAC no router.
+  if (isPublicWebFormsPath(pathname, method)) return true;
   // Public proposal view & external ICP-Brasil client approval link (/proposta/[id]).
   // Restricts public access exclusively to individual proposal routes with a specific :id
   // (GET /api/erp/proposals/:id and POST /api/erp/proposals/:id/approve).
@@ -341,6 +374,7 @@ export function applyBaseSecurityHeaders(res: NextResponse, guardReason: string,
   res.headers.set('X-Frame-Options', 'SAMEORIGIN');
   res.headers.set('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
   res.headers.set('X-XSS-Protection', '1; mode=block');
+  res.headers.set('Strict-Transport-Security', 'max-age=63072000; includeSubDomains');
   if (isSensitiveProposalPath(pathname)) {
     // Pacote G: /proposta/* e /api/erp/proposals/* => no-referrer, no-store, noindex.
     for (const [k, v] of Object.entries(SENSITIVE_PROPOSAL_HEADERS)) res.headers.set(k, v);
@@ -354,6 +388,25 @@ export function middleware(req: NextRequest) {
   const { pathname } = req.nextUrl;
   const applySecurityHeaders = (res: NextResponse, guardReason: string) =>
     applyBaseSecurityHeaders(res, guardReason, pathname);
+
+  // Trava de origem (Cloud Run): recusa tudo sem X-STI-Origin-Auth valido.
+  // Excecao: GET das rotas de cron com Bearer OIDC (forma de JWT); a assinatura
+  // e conferida no bridge. Sem o secret no Cloud Run, falha fechado.
+  const originLock = evaluateOriginLock({
+    pathname,
+    method: req.method,
+    authorization: req.headers.get('authorization'),
+    headers: req.headers,
+  });
+  if (!originLock.allowed) {
+    return applySecurityHeaders(
+      NextResponse.json(
+        { error: 'Origem da requisicao nao autorizada.', code: originLock.code },
+        { status: 403 }
+      ),
+      originLock.code
+    );
+  }
 
   // Conta de servico (Assistente de Vendas): Bearer stihub_svc_... SEM cookie/header de sessao.
   // Avaliada antes das rotas publicas: com Bearer de servico nada e "publico" (nem /api/auth/*).
@@ -428,22 +481,25 @@ export function middleware(req: NextRequest) {
 
   const isLoggedOutCookie = req.cookies.get('stihub_logged_out')?.value === '1';
 
-  // Cron da Vercel (GET exactos /api/erp/daily-sync, /api/crm/proposal-followup e /api/tickets/email-intake/poll):
-  // autorizado somente com Authorization: Bearer <CRON_SECRET> quando configurado.
+  // Cron (Cloud Scheduler OIDC ou compatibilidade CRON_SECRET): GET exactos nas rotas
+  // de cron. O Edge so compara o Bearer CRON_SECRET em tempo constante, ou deixa passar
+  // um Bearer em forma de JWT quando o OIDC esta configurado; a assinatura e conferida
+  // no bridge (Node) antes de _cronAuthorized.
   const cronSecret = process.env.CRON_SECRET?.trim();
-  if (
-    cronSecret &&
-    cronSecret.length >= 16 &&
+  const isCronGetPath =
+    req.method === 'GET' &&
     (pathname === '/api/erp/daily-sync' ||
       pathname === '/api/crm/proposal-followup' ||
       pathname === '/api/tickets/email-intake/poll' ||
       pathname === '/api/cron/sequences' ||
       pathname === '/api/cron/marketing' ||
-      pathname === '/api/cron/workflows') &&
-    req.method === 'GET' &&
-    constantTimeEqual(req.headers.get('authorization') || '', `Bearer ${cronSecret}`)
-  ) {
-    return applySecurityHeaders(NextResponse.next(), 'cron-secret-allowed');
+      pathname === '/api/cron/workflows');
+  const authz = req.headers.get('authorization') || '';
+  const cronSecretOk =
+    Boolean(cronSecret && cronSecret.length >= 16 && constantTimeEqual(authz, `Bearer ${cronSecret}`));
+  const cronOidcLooksOk = isCronOidcConfigured() && looksLikeBearerJwt(authz);
+  if (isCronGetPath && (cronSecretOk || cronOidcLooksOk)) {
+    return applySecurityHeaders(NextResponse.next(), cronSecretOk ? 'cron-secret-allowed' : 'cron-oidc-allowed');
   }
 
   // Bloqueio estrito em todas as paginas e em todas as rotas /api nao publicas:

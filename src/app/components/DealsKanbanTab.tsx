@@ -159,6 +159,12 @@ interface DealsKanbanTabProps {
   /** RBAC do item (crm.contacts / crm.companies edit): "Criar novo" do painel de associação. */
   canCreateContact?: boolean;
   canCreateCompany?: boolean;
+  onOpenContact?: (id: string) => void;
+  onOpenCompany?: (id: string) => void;
+  onOpenDeal?: (id: string) => void;
+  canViewContacts?: boolean;
+  canViewCompanies?: boolean;
+  canViewDeals?: boolean;
 }
 
 function getInitials(name: string | undefined | null): string {
@@ -222,6 +228,12 @@ export default function DealsKanbanTab({
   currentOwnerName = null,
   canCreateContact = false,
   canCreateCompany = false,
+  onOpenContact,
+  onOpenCompany,
+  onOpenDeal,
+  canViewContacts = false,
+  canViewCompanies = false,
+  canViewDeals = false,
 }: DealsKanbanTabProps) {
   const [localPipelineId, setLocalPipelineId] = useState<string>(
     selectedPipelineId || pipelines[0]?.id || 'pipe-enterprise-b2b'
@@ -2057,6 +2069,12 @@ export default function DealsKanbanTab({
           currentUserName={currentOwnerName}
           canCreateContact={canCreateContact}
           canCreateCompany={canCreateCompany}
+          onOpenContact={onOpenContact}
+          onOpenCompany={onOpenCompany}
+          onOpenDeal={onOpenDeal}
+          canViewContacts={canViewContacts}
+          canViewCompanies={canViewCompanies}
+          canViewDeals={canViewDeals}
           onShowToast={onShowToast}
           onNavigateToErp={
             onNavigateToErp

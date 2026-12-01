@@ -20,6 +20,7 @@ import { CrmTask } from '../../db/types';
 import { HubSpotCardEmailComposer, HubSpotRecordTasksSection } from './HubSpotEmailAndTasksPanel';
 import CrmRecordAuditHistory from './CrmRecordAuditHistory';
 import CrmRecordEmailSection from './email/CrmRecordEmailSection';
+import AssocRecordCard from './AssocRecordCard';
 import { displayContactEmail, contactEmailForRead } from '../../modules/data-health/invented-contact-email';
 import {
   BUYING_ROLE_OPTIONS,
@@ -66,6 +67,11 @@ interface ContactDetailDrawerProps {
     body?: string;
   }) => Promise<void>;
   canSendEmail?: boolean;
+  onOpenCompany?: (id: string) => void;
+  onOpenDeal?: (id: string) => void;
+  canViewCompanies?: boolean;
+  canViewDeals?: boolean;
+  onShowToast?: (msg: string) => void;
 }
 
 export default function ContactDetailDrawer({
@@ -85,6 +91,11 @@ export default function ContactDetailDrawer({
   deleteUsageText,
   onAddContactActivity,
   canSendEmail = false,
+  onOpenCompany,
+  onOpenDeal,
+  canViewCompanies = false,
+  canViewDeals = false,
+  onShowToast,
 }: ContactDetailDrawerProps) {
   const [isEditing, setIsEditing] = useState(initialEditMode);
   const [savingEdit, setSavingEdit] = useState(false);
@@ -743,18 +754,26 @@ export default function ContactDetailDrawer({
 
                   <div>
                     <span className="text-slate-400 block">Empresa Vinculada</span>
-                    <span className="font-semibold text-slate-800 block">
-                      {contactDetail.company?.name || 'Não vinculada'}
-                    </span>
-                    {contactDetail.company && (
-                      <div className="flex flex-wrap items-center gap-1 mt-0.5">
-                        {contactDetail.company.isTargetAccount && (
-                          <span className="px-1.5 py-0.5 rounded bg-orange-50 text-accent border border-orange-200 text-[10px] font-semibold">
-                            Conta Alvo ABM
-                          </span>
-                        )}
-                        {contactDetail.company.icpTier && getIcpTierBadge(contactDetail.company.icpTier)}
+                    {contactDetail.company ? (
+                      <div className="mt-1 space-y-1">
+                        <AssocRecordCard
+                          kind="company"
+                          company={contactDetail.company}
+                          canOpen={canViewCompanies}
+                          onOpen={onOpenCompany}
+                          onCopied={(msg) => onShowToast?.(msg)}
+                        />
+                        <div className="flex flex-wrap items-center gap-1">
+                          {contactDetail.company.isTargetAccount && (
+                            <span className="px-1.5 py-0.5 rounded bg-orange-50 text-accent border border-orange-200 text-[10px] font-semibold">
+                              Conta Alvo ABM
+                            </span>
+                          )}
+                          {contactDetail.company.icpTier && getIcpTierBadge(contactDetail.company.icpTier)}
+                        </div>
                       </div>
+                    ) : (
+                      <span className="font-semibold text-slate-800 block">Não vinculada</span>
                     )}
                   </div>
 
@@ -801,20 +820,13 @@ export default function ContactDetailDrawer({
                 ) : (
                   <div className="space-y-2">
                     {contactDetail.deals.map((d) => (
-                      <div
+                      <AssocRecordCard
                         key={d.id}
-                        className="p-3 rounded-xl border border-slate-200 bg-slate-50 flex items-center justify-between text-xs"
-                      >
-                        <div>
-                          <div className="font-semibold text-slate-900">{d.title}</div>
-                          <div className="text-slate-500">
-                            Status: {d.status} • Probabilidade: {d.probability}%
-                          </div>
-                        </div>
-                        <div className="text-sm font-semibold text-slate-900">
-                          {formatBRL(d.value)}
-                        </div>
-                      </div>
+                        kind="deal"
+                        deal={d}
+                        canOpen={canViewDeals}
+                        onOpen={onOpenDeal}
+                      />
                     ))}
                   </div>
                 )}

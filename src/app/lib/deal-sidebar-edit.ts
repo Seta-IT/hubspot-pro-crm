@@ -237,7 +237,7 @@ export function buildDealFieldPatch(
   }
 }
 
-type ItemPerm = { edit?: boolean; delete?: boolean };
+type ItemPerm = { view?: boolean; edit?: boolean; delete?: boolean };
 
 function dealKanbanPerm(user?: {
   crmItemPermissions?: Record<string, ItemPerm>;
@@ -266,6 +266,16 @@ export function canEditCrmItemFromPermissions(
   const perm = user?.crmItemPermissions?.[itemId] || user?.itemPermissions?.[itemId];
   return perm?.edit === true;
 }
+
+/** Visualização de um item do CRM pela matriz IAM; sem matriz ou sem view = negado (fail-closed). */
+export function canViewCrmItemFromPermissions(
+  user: { crmItemPermissions?: Record<string, ItemPerm>; itemPermissions?: Record<string, ItemPerm> } | null | undefined,
+  itemId: 'crm.contacts' | 'crm.companies' | 'crm.deals_kanban'
+): boolean {
+  const perm = user?.crmItemPermissions?.[itemId] || user?.itemPermissions?.[itemId];
+  return perm?.view === true;
+}
+
 
 export function canDeleteDealsFromPermissions(
   user?: {
