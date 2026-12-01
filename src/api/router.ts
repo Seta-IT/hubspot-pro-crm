@@ -76,6 +76,7 @@ import {
 } from './setadesk-route-plan';
 import { isSetaDeskEmailDirectRoute, matchMarkViewedPath, SETADESK_EMAIL_POLL_PATH } from '../modules/setadesk-email/routes';
 import { isSetaDeskEmailIntakeEnabled, resolveSetaDeskGraphConfig } from '../modules/setadesk-email/config';
+import { logEmailIntakeFailure } from '../modules/setadesk-email/intake-failure-log';
 import { createSetaDeskGraphClient, type SetaDeskFetch } from '../modules/setadesk-email/graph-app-client';
 import { createPostgresSetaDeskEmailStore, listSetaDeskEmailMessagesForTicket } from '../modules/setadesk-email/store-postgres';
 import { runSetaDeskEmailIntake } from '../modules/setadesk-email/intake';
@@ -8466,6 +8467,7 @@ export class CrmApiRouter {
         }
         const cfg = resolveSetaDeskGraphConfig();
         if (!cfg.ok) {
+          logEmailIntakeFailure({ cfgCode: cfg.code });
           return { status: 503, body: { error: 'Integração com o Microsoft 365 não configurada.', code: cfg.code } };
         }
         try {
@@ -8480,7 +8482,8 @@ export class CrmApiRouter {
             resolveRequester: (email) => resolveRequesterLink(email, contacts, companies),
           });
           return { status: 200, body: { data: result } };
-        } catch {
+        } catch (err) {
+          logEmailIntakeFailure({ err });
           return { status: 503, body: { error: 'Falha na leitura das caixas. Tente de novo em instantes.', code: 'EMAIL_INTAKE_FAILED' } };
         }
       }
