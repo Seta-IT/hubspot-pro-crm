@@ -18,9 +18,12 @@ import { calculateBrazilianTaxBreakdown } from '../src/modules/erp/erp-tax-engin
 import { computeNfeAccessKeyDv } from '../src/modules/erp/sebrae-nfe-import-engine';
 import {
   HOMOLOGATION_RECIPIENT_NAME,
+  NFE_FINALIDADE_OPTIONS,
+  NFE_FORMA_EMISSAO_OPTIONS,
   computeProductNfeTotals,
   isValidCnpjDv,
   isValidCpfDv,
+  productNfeDraftSchema,
   suggestIcmsCode,
 } from '../src/modules/erp/product-nfe-engine';
 
@@ -311,5 +314,60 @@ describe('NF-e de produtos — tela', () => {
     assert.equal(/Em breve/.test(panel), false);
     const router = fs.readFileSync(path.join(ROOT, 'src/api/router.ts'), 'utf8');
     assert.equal(/typeof body\._sessionToken/.test(router), false);
+  });
+});
+
+describe('NF-e de produtos — Finalidade e Forma de emissão', () => {
+  it('lista as finalidades do print, na ordem, com o finNFe da SEFAZ (1 a 6)', () => {
+    assert.deepEqual(
+      NFE_FINALIDADE_OPTIONS.map((o) => [o.value, o.label]),
+      [
+        ['1', 'NF-e normal (padrão)'],
+        ['2', 'NF-e complementar'],
+        ['3', 'NF-e de ajuste'],
+        ['4', 'Devolução de mercadoria'],
+        ['5', 'Nota de crédito'],
+        ['6', 'Nota de débito'],
+      ]
+    );
+  });
+
+  it('lista Forma de emissão com Emissão normal (padrão) e Contingência', () => {
+    assert.deepEqual(
+      NFE_FORMA_EMISSAO_OPTIONS.map((o) => [o.value, o.label]),
+      [
+        ['1', 'Emissão normal (padrão)'],
+        ['6', 'Contingência'],
+      ]
+    );
+  });
+
+  it('o schema aceita finNFe 1–6 e tpEmis 1 ou 6, e recusa códigos fora dessa lista', () => {
+    const base = draft();
+    for (const fin of ['1', '2', '3', '4', '5', '6']) {
+      const parsed = productNfeDraftSchema.safeParse({ ...base, general: { ...base.general, finNFe: fin } });
+      assert.equal(parsed.success, true, `finNFe ${fin}`);
+      if (parsed.success) assert.equal(parsed.data.general.finNFe, fin);
+    }
+    for (const tp of ['1', '6']) {
+      const parsed = productNfeDraftSchema.safeParse({ ...base, general: { ...base.general, tpEmis: tp } });
+      assert.equal(parsed.success, true, `tpEmis ${tp}`);
+      if (parsed.success) assert.equal(parsed.data.general.tpEmis, tp);
+    }
+    assert.equal(productNfeDraftSchema.safeParse({ ...base, general: { ...base.general, finNFe: '7' } }).success, false);
+    assert.equal(productNfeDraftSchema.safeParse({ ...base, general: { ...base.general, tpEmis: '2' } }).success, false);
+  });
+
+  it('as janelas Finalidade e Forma de emissão usam o modal Cancelar/Pronto no padrão do print', () => {
+    const form = fs.readFileSync(path.join(ROOT, 'src/app/components/ProductNfeForm.tsx'), 'utf8');
+    assert.match(form, /function EmissionOptionModal/);
+    assert.match(form, /title: 'Finalidade de emissão'/);
+    assert.match(form, /Para que serve esta NF-e\./);
+    assert.match(form, /title: 'Forma de emissão'/);
+    assert.match(form, /Normal, pela Sefaz, ou em contingência\./);
+    assert.match(form, />\s*Pronto\s*</);
+    assert.match(form, /backgroundColor: NAVY/);
+    assert.match(form, /<Flag className="w-5 h-5"/);
+    assert.match(form, /<Zap className="w-5 h-5"/);
   });
 });

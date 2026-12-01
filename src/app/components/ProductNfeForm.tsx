@@ -28,7 +28,7 @@ import {
   UserCheck,
   LogOut,
   Flag,
-  Send,
+  Zap,
   MapPin,
   Store,
   AlertTriangle,
@@ -210,6 +210,7 @@ function Chip({
   options,
   onChange,
   children,
+  picker,
 }: {
   icon: React.ReactNode;
   label: string;
@@ -217,9 +218,42 @@ function Chip({
   options?: ReadonlyArray<{ value: string; label: string }>;
   onChange?: (v: string) => void;
   children?: React.ReactNode;
+  picker?: { title: string; subtitle: string; modalIcon: React.ReactNode };
 }) {
   const [editing, setEditing] = useState(false);
   const current = options?.find((o) => o.value === value)?.label ?? value;
+  if (picker && options && onChange) {
+    return (
+      <>
+        <button
+          type="button"
+          aria-label={`Editar ${picker.title}`}
+          onClick={() => setEditing(true)}
+          className="border border-slate-200 rounded px-3 py-2 flex items-center gap-2 bg-white min-h-[44px] w-full text-left"
+        >
+          <span className="text-slate-500">{icon}</span>
+          <div className="flex-1 min-w-0">
+            <p className="text-[9px] text-slate-500">{label}</p>
+            <p className="text-xs font-bold text-slate-800 truncate">{current || 'Não informado'}</p>
+          </div>
+          <Pencil className="w-3 h-3 text-slate-400 shrink-0" />
+        </button>
+        <EmissionOptionModal
+          open={editing}
+          icon={picker.modalIcon}
+          title={picker.title}
+          subtitle={picker.subtitle}
+          value={value}
+          options={options}
+          onCancel={() => setEditing(false)}
+          onConfirm={(v) => {
+            onChange(v);
+            setEditing(false);
+          }}
+        />
+      </>
+    );
+  }
   return (
     <div className="border border-slate-200 rounded px-3 py-2 flex items-center gap-2 bg-white min-h-[44px]">
       <span className="text-slate-500">{icon}</span>
@@ -254,6 +288,66 @@ function Chip({
           <Pencil className="w-3 h-3" />
         </button>
       )}
+    </div>
+  );
+}
+
+/** Janela Finalidade / Forma de emissão no padrão do GestãoClick (Cancelar / Pronto). */
+function EmissionOptionModal({
+  open,
+  icon,
+  title,
+  subtitle,
+  value,
+  options,
+  onCancel,
+  onConfirm,
+}: {
+  open: boolean;
+  icon: React.ReactNode;
+  title: string;
+  subtitle: string;
+  value: string;
+  options: ReadonlyArray<{ value: string; label: string }>;
+  onCancel: () => void;
+  onConfirm: (value: string) => void;
+}) {
+  const [draft, setDraft] = useState(value);
+  useEffect(() => {
+    if (open) setDraft(value);
+  }, [open, value]);
+  const titleId = `nfe-emissao-title-${title.replace(/\s+/g, '-').toLowerCase()}`;
+  if (!open) return null;
+  return (
+    <div className="fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-4" role="dialog" aria-modal="true" aria-labelledby={titleId}>
+      <div className="bg-white rounded-xl shadow-xl w-full max-w-md">
+        <header className="px-4 pt-4 pb-3 flex items-start gap-3">
+          <span className="w-10 h-10 rounded-full bg-slate-100 flex items-center justify-center text-slate-500 shrink-0">{icon}</span>
+          <div>
+            <h2 id={titleId} className="text-sm font-bold text-slate-800">{title}</h2>
+            <p className="text-xs text-slate-500">{subtitle}</p>
+          </div>
+        </header>
+        <div className="border-t border-slate-200 px-4 py-3">
+          <Field label={title} required>
+            <select aria-label={title} className={inputCls} value={draft} onChange={(e) => setDraft(e.target.value)}>
+              {options.map((o) => (
+                <option key={o.value} value={o.value}>
+                  {o.label}
+                </option>
+              ))}
+            </select>
+          </Field>
+        </div>
+        <footer className="px-4 py-3 flex items-center justify-between">
+          <button type="button" onClick={onCancel} className="px-4 py-2 rounded-lg bg-slate-100 text-xs font-bold text-slate-700">
+            Cancelar
+          </button>
+          <button type="button" onClick={() => onConfirm(draft)} className="px-4 py-2 rounded-lg text-white text-xs font-bold" style={{ backgroundColor: NAVY }}>
+            Pronto
+          </button>
+        </footer>
+      </div>
     </div>
   );
 }
@@ -948,8 +1042,22 @@ export default function ProductNfeForm({
           <Chip icon={<ArrowRightLeft className="w-3.5 h-3.5" />} label="Tipo" value={tpNF} options={NFE_TIPO_OPTIONS} onChange={setTpNF} />
           <Chip icon={<UserCheck className="w-3.5 h-3.5" />} label="Consumidor final" value={indFinal} options={NFE_CONSUMIDOR_FINAL_OPTIONS} onChange={setIndFinal} />
           <Chip icon={<LogOut className="w-3.5 h-3.5" />} label="Saída" value={saida} options={NFE_SAIDA_OPTIONS} onChange={setSaida} />
-          <Chip icon={<Flag className="w-3.5 h-3.5" />} label="Finalidade" value={finNFe} options={NFE_FINALIDADE_OPTIONS} onChange={setFinNFe} />
-          <Chip icon={<Send className="w-3.5 h-3.5" />} label="Forma de emissão" value={tpEmis} options={NFE_FORMA_EMISSAO_OPTIONS} onChange={setTpEmis} />
+          <Chip
+            icon={<Flag className="w-3.5 h-3.5" />}
+            label="Finalidade"
+            value={finNFe}
+            options={NFE_FINALIDADE_OPTIONS}
+            onChange={setFinNFe}
+            picker={{ title: 'Finalidade de emissão', subtitle: 'Para que serve esta NF-e.', modalIcon: <Flag className="w-5 h-5" /> }}
+          />
+          <Chip
+            icon={<Zap className="w-3.5 h-3.5" />}
+            label="Forma de emissão"
+            value={tpEmis}
+            options={NFE_FORMA_EMISSAO_OPTIONS}
+            onChange={setTpEmis}
+            picker={{ title: 'Forma de emissão', subtitle: 'Normal, pela Sefaz, ou em contingência.', modalIcon: <Zap className="w-5 h-5" /> }}
+          />
           <Chip icon={<MapPin className="w-3.5 h-3.5" />} label="Destino" value={idDest} options={NFE_DESTINO_OPTIONS} onChange={setIdDest} />
           <Chip icon={<Store className="w-3.5 h-3.5" />} label="Atendimento" value={indPres} options={NFE_ATENDIMENTO_OPTIONS} onChange={setIndPres} />
         </div>

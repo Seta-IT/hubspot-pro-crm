@@ -510,4 +510,13 @@ describe('Naturezas de operação da NF-e', () => {
     assert.ok(merged.some((n) => n.label === 'REMESSA PARA DEMONSTRACAO' && n.cfopInternal === '5912'));
     assert.equal(merged.filter((n) => n.label === 'VENDA DE MERCADORIA').length, 1);
   });
+
+  it('preserva finNFe 5 (nota de crédito) e 6 (nota de débito) nas naturezas cadastradas', () => {
+    const merged = mergeOperationNatures([
+      { id: 'cred', label: 'NOTA DE CREDITO', cfopInternal: '5102', cfopInterstate: '6102', finNFe: '5' },
+      { id: 'deb', label: 'NOTA DE DEBITO', cfopInternal: '5102', cfopInterstate: '6102', finNFe: '6' },
+    ]);
+    assert.equal(merged.find((n) => n.label === 'NOTA DE CREDITO')?.finNFe, '5');
+    assert.equal(merged.find((n) => n.label === 'NOTA DE DEBITO')?.finNFe, '6');
+  });
 });
