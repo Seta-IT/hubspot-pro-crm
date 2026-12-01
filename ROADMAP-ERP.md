@@ -5,7 +5,7 @@
 > - **Unidade Operacional:** Loja Matriz `#118887` (Conector Ao Vivo `ERP-GROK` • API REST + MCP)
 > - **Plataforma Unificada:** `STI-hub | Seta Telecom CRM & ERP` (`/workspace/hubspot-pro-crm`)
 > - **Agente Responsável:** `ERP - Supervisor & Roadmap`
-> - **Última Atualização:** Quarta-feira, 28 de Outubro de 2026 (America/New_York / UTC-4)
+> - **Última Atualização:** Terça-feira, 1 de Dezembro de 2026 (America/New_York / UTC-5)
 
 ---
 
@@ -121,6 +121,8 @@
   - Editor de 9 blocos fiel ao Orçamento `#4695` do GestãoClick (Mundivox `SL-44-SEC-K9`), com busca autocomplete de clientes (`+ Adicionar novo` inline com consulta Receita Federal) e **Versionamento Automático Completo (`version` + `versionHistory`)** auditando toda alteração de SLA, Tempo de Contrato, Forma de Pagamento, Valores e Produtos/Serviços, com inspeção e restauração em 1 clique.
   - Rota pública `/proposta/[id]` acessível sem login para visualização/impressão A4 (`?print=1`) e **Assinatura Eletrônica Qualificada ICP-Brasil / Gov.br** com selo de autenticidade SHA-256 no rodapé A4.
   - Gestão de Pedidos de Venda de Produtos, Serviços e Devoluções/Estornos (`VENDAS_DEVOLUCOES`).
+- **Em andamento:**
+  - [ ] **Ao clicar em `Gerar venda` na tela de orçamentos, levar para a tela `Editar venda` da venda criada, fiel ao GestãoClick.** A tela tem estes cards: dados da venda; produtos; serviços; transporte; endereço de entrega; total; pagamento; observação e anexos; rodapé com Cancelar, Valor total e Atualizar. **Status:** em andamento.
 
 ---
 
@@ -212,6 +214,9 @@
   - `POST /api/erp/invoices/:id/pay`
 - **Entregas Concluídas:**
   - Motor Fiscal Brasileiro completo para `FATURA_LOCACAO` (**0% ISS — LC 116/03 + Súmula Vinculante 31 STF**), `NFSE_SERVICO` (Item `01.07` LC 116 com ISS + IRRF 1,5% + CSRF 4,65%), `NFE_REMESSA_LOCACAO` (**CFOP `5.908 / 6.908`** e retorno `5.909`), `NFE_VENDA_PRODUTO` (`5.102`), `NFCE_CONSUMIDOR` (`Mod. 65`) e `NFCOM_TELECOM` (`Mod. 62` — SCM Anatel CFOP `5.303`), com espelho A4 imprimível.
+- **Pendências:**
+  - [ ] **Janela modal `Finalidade de emissão`**, com o subtítulo `Para que serve esta NF-e.`. Select obrigatório `Finalidade de emissão*`, com as opções: NF-e normal (padrão), NF-e complementar, NF-e de ajuste, Devolução de mercadoria, Nota de crédito e Nota de débito. Ícone de bandeira. **Status:** pendente.
+  - [ ] **Janela modal `Forma de emissão`**, com o subtítulo `Normal, pela Sefaz, ou em contingência.`. Select obrigatório `Forma de emissão*`, com as opções: Emissão normal (padrão) e Contingência. Ícone de raio. Botões Cancelar e Pronto (azul escuro `#1e3a6e`). **Status:** pendente.
 
 ---
 
