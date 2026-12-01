@@ -163,6 +163,7 @@ import {
   SETADESK_SEED_PIPELINES,
   SETADESK_TICKET_KEY_PREFIX,
 } from './setadesk-schema';
+import { cleanTrashReason, isTicketTrashed } from './setadesk-trash';
 import { assertUniquePipelineMailbox } from '../api/setadesk-pipeline-guards';
 import { omitMaskedTicketOverwrite } from '../app/lib/setadesk-ticket-search';
 import type { SetaDeskPipeline } from './types';
@@ -1614,13 +1615,20 @@ export class CrmRepository {
       appliedCount += before - this.state.deals.length;
     }
 
+    // Lixeira: exclusao vinda do journal do navegador tambem NAO apaga; vai para a lixeira.
     const deletedTickets = new Set(journal.deletedTicketIds || []);
     if (deletedTickets.size > 0 && Array.isArray(this.state.serviceTickets)) {
-      const before = this.state.serviceTickets.length;
-      this.state.serviceTickets = this.state.serviceTickets.filter(
-        (t) => !deletedTickets.has(t.id) && !deletedTickets.has(t.key)
-      );
-      appliedCount += before - this.state.serviceTickets.length;
+      const nowIso = new Date().toISOString();
+      for (const t of this.state.serviceTickets) {
+        if (isTicketTrashed(t)) continue;
+        if (deletedTickets.has(t.id) || deletedTickets.has(t.key)) {
+          t.deletedAt = nowIso;
+          t.deletedBy = 'journal-cliente';
+          t.deleteReason = null;
+          t.updatedAt = nowIso;
+          appliedCount += 1;
+        }
+      }
     }
 
     // Helper for upserting collections keeping new records at the top
@@ -4010,7 +4018,8 @@ export class CrmRepository {
     search?: string;
   }): ServiceTicket[] {
     if (!this.state.serviceTickets) this.state.serviceTickets = [];
-    let list = [...this.state.serviceTickets];
+    // Lixeira: chamado com deletedAt nunca entra em lista, KPI, SLA, relatorio ou integracao.
+    let list = this.state.serviceTickets.filter((t) => !isTicketTrashed(t));
     if (filters?.status) list = list.filter((t) => t.status === filters.status);
     if (filters?.priority) list = list.filter((t) => t.priority === filters.priority);
     if (filters?.slaStatus) list = list.filter((t) => t.slaStatus === filters.slaStatus);
@@ -4033,10 +4042,24 @@ export class CrmRepository {
     return list;
   }
 
+  /** Chamado ATIVO por id ou chave. Chamado na lixeira nao e encontrado (use getTrashedServiceTicket). */
   getServiceTicketById(idOrKey: string): ServiceTicket | undefined {
     if (!this.state.serviceTickets) this.state.serviceTickets = [];
     return this.state.serviceTickets.find(
-      (t) => t.id === idOrKey || t.key.toLowerCase() === idOrKey.toLowerCase()
+      (t) => !isTicketTrashed(t) && (t.id === idOrKey || t.key.toLowerCase() === idOrKey.toLowerCase())
+    );
+  }
+
+  /** Lixeira: so chamados com deletedAt (mais recentes primeiro). */
+  listTrashedServiceTickets(): ServiceTicket[] {
+    return (this.state.serviceTickets || [])
+      .filter((t) => isTicketTrashed(t))
+      .sort((a, b) => String(b.deletedAt).localeCompare(String(a.deletedAt)));
+  }
+
+  getTrashedServiceTicket(idOrKey: string): ServiceTicket | undefined {
+    return (this.state.serviceTickets || []).find(
+      (t) => isTicketTrashed(t) && (t.id === idOrKey || t.key.toLowerCase() === idOrKey.toLowerCase())
     );
   }
 
@@ -4385,7 +4408,7 @@ export class CrmRepository {
   private applyServiceTicketUpdate(idOrKey: string, patch: Partial<ServiceTicket>): ServiceTicket | null {
     if (!this.state.serviceTickets) this.state.serviceTickets = [];
     const idx = this.state.serviceTickets.findIndex(
-      (t) => t.id === idOrKey || t.key.toLowerCase() === idOrKey.toLowerCase()
+      (t) => !isTicketTrashed(t) && (t.id === idOrKey || t.key.toLowerCase() === idOrKey.toLowerCase())
     );
     if (idx === -1) return null;
 
@@ -4592,17 +4615,50 @@ export class CrmRepository {
     return { ticket, serviceOrder: newOs };
   }
 
-  deleteServiceTicket(idOrKey: string): boolean {
-    if (!this.state.serviceTickets) return false;
-    const before = this.state.serviceTickets.length;
-    this.state.serviceTickets = this.state.serviceTickets.filter(
-      (t) => t.id !== idOrKey && t.key.toLowerCase() !== idOrKey.toLowerCase()
+  /**
+   * "Excluir" chamado = mandar para a LIXEIRA (soft delete). Nunca remove o registro.
+   * Marca deletedAt/deletedBy/deleteReason; o chamado some de listas, KPIs, SLA, portal e e-mail.
+   * Devolve false se o chamado nao existe ou ja esta na lixeira.
+   * Exclusao definitiva: purgeServiceTicket (so admin, so de chamado ja na lixeira).
+   */
+  deleteServiceTicket(idOrKey: string, opts?: { by?: string | null; reason?: unknown }): boolean {
+    return this.trashServiceTicket(idOrKey, opts) !== null;
+  }
+
+  trashServiceTicket(idOrKey: string, opts?: { by?: string | null; reason?: unknown }): ServiceTicket | null {
+    if (!this.state.serviceTickets) return null;
+    const t = this.state.serviceTickets.find(
+      (x) => !isTicketTrashed(x) && (x.id === idOrKey || x.key.toLowerCase() === idOrKey.toLowerCase())
     );
-    if (this.state.serviceTickets.length < before) {
-      this.save();
-      return true;
-    }
-    return false;
+    if (!t) return null;
+    const nowIso = new Date().toISOString();
+    t.deletedAt = nowIso;
+    t.deletedBy = (opts?.by && String(opts.by).slice(0, 200)) || 'sistema';
+    t.deleteReason = cleanTrashReason(opts?.reason);
+    t.updatedAt = nowIso;
+    this.save();
+    return t;
+  }
+
+  /** Restaura da lixeira: limpa deletedAt/deletedBy/deleteReason. null se nao estiver na lixeira. */
+  restoreServiceTicket(idOrKey: string): ServiceTicket | null {
+    const t = this.getTrashedServiceTicket(idOrKey);
+    if (!t) return null;
+    t.deletedAt = null;
+    t.deletedBy = null;
+    t.deleteReason = null;
+    t.updatedAt = new Date().toISOString();
+    this.save();
+    return t;
+  }
+
+  /** Exclusao DEFINITIVA. So de chamado que ja esta na lixeira (nunca de chamado ativo). */
+  purgeServiceTicket(idOrKey: string): ServiceTicket | null {
+    const t = this.getTrashedServiceTicket(idOrKey);
+    if (!t || !this.state.serviceTickets) return null;
+    this.state.serviceTickets = this.state.serviceTickets.filter((x) => x !== t);
+    this.save();
+    return t;
   }
 
   // ==========================================================================

@@ -99,7 +99,6 @@ import {
   recordDeletedCompany,
   recordDeletedContact,
   recordDeletedDeal,
-  recordDeletedTicket,
   recordTimelineEvent,
   recordUpsertedCompany,
   recordUpsertedContact,
@@ -109,6 +108,7 @@ import {
   recordUpsertedTicket,
   recordUpsertedWorkflow,
 } from './lib/durable-storage';
+import { TICKET_TRASH_TOAST } from './lib/setadesk-trash-copy';
 
 import {
   AiInsightsReport,
@@ -1153,12 +1153,16 @@ export default function HubSpotProCrmApp() {
     }
   };
 
-  const handleDeleteTicket = async (ticketIdOrKey: string) => {
+  // "Excluir" chamado = enviar para a LIXEIRA (soft delete no servidor; nada e apagado). Nao grava no
+  // journal do navegador (deletedTicketIds): a lixeira e a fonte de verdade e o chamado pode ser restaurado.
+  const handleDeleteTicket = async (ticketIdOrKey: string, reason?: string) => {
     const res = await fetch(`/api/tickets/${encodeURIComponent(ticketIdOrKey)}`, {
       method: 'DELETE',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(reason ? { reason } : {}),
     });
     if (!res.ok) {
-      let message = 'Não foi possível excluir o chamado.';
+      let message = 'Não foi possível enviar o chamado para a lixeira.';
       try {
         const json = await res.json();
         if (json && typeof json.error === 'string' && json.error.trim()) message = json.error.trim();
@@ -1167,9 +1171,8 @@ export default function HubSpotProCrmApp() {
       }
       throw new Error(message);
     }
-    recordDeletedTicket(ticketIdOrKey);
     setTickets((prev) => prev.filter((t) => t.id !== ticketIdOrKey && t.key !== ticketIdOrKey));
-    showToast('Chamado removido do STI HUB Desk Service.');
+    showToast(TICKET_TRASH_TOAST);
     await refreshCrmListing('tickets');
   };
 

@@ -13,6 +13,11 @@
 //  6. Resposta do participante vira comentario publico (papel CUSTOMER, origem EMAIL).
 //  7. Chamado novo: confirmacao enfileirada (uma por chamado, dedupe_key).
 //  8. Anexos: apenas metadados (nome, tipo, tamanho), sem upload.
+//  9. Lixeira (CISO 01/12/2026): resposta a chamado que esta na lixeira NAO reanima o chamado, NAO
+//     vira comentario nele e NAO gera sugestao de relacao com ele. O e-mail (guardado em
+//     setadesk_email_messages) abre um chamado NOVO, visivel na fila, como qualquer e-mail sem
+//     chamado conhecido. Assim a mensagem do cliente nunca se perde e a lixeira nunca e reaberta
+//     em silencio. Para reabrir o chamado antigo, restaure-o pela Lixeira.
 // ============================================================================
 
 import { buildConfirmationEmail } from './templates';
@@ -20,7 +25,7 @@ import { classifyIgnorable, extractSubjectTicketKeys, subjectSimilarity, type In
 import { newId, type EmailMessageRecord, type IntakePipeline, type SetaDeskEmailStore, type SetaDeskEmailTx, type StoredTicket } from './store';
 
 export type ProcessResult =
-  | { action: 'CREATED'; ticketId: string; ticketKey: string; confirmationQueued: boolean }
+  | { action: 'CREATED'; ticketId: string; ticketKey: string; confirmationQueued: boolean; threadInTrash?: boolean }
   | { action: 'APPENDED'; ticketId: string; ticketKey: string; linkedBy: string; isInternal: boolean }
   | { action: 'DUPLICATE' }
   | { action: 'IGNORED'; reason: string };
@@ -109,8 +114,14 @@ export async function processInboundEmail(
     let target: StoredTicket | null = null;
     let linkedBy: string | null = null;
     const mismatches: Array<{ ticket: StoredTicket; reason: string }> = [];
+    let threadInTrash = false;
     const consider = async (t: StoredTicket | null, via: string, mismatchReason: string): Promise<boolean> => {
       if (!t) return false;
+      if (t.deletedAt) {
+        // Lixeira: nunca liga, nunca comenta, nunca muda status e nem sugere relacao.
+        threadInTrash = true;
+        return false;
+      }
       if (await isParticipant(tx, t, from)) {
         target = t;
         linkedBy = via;
@@ -211,7 +222,7 @@ export async function processInboundEmail(
     const recentFromSender = await tx.findRecentRequesterTickets(from, hourAgo, ticketId);
     if (recentFromSender.length >= CONFIRMATIONS_MAX_PER_SENDER_PER_HOUR) {
       await tx.insertNotification('TICKET_CREATED', ticketId, `Novo chamado ${key}`, email.subject, `TICKET_CREATED:${ticketId}`);
-      return { action: 'CREATED', ticketId, ticketKey: key, confirmationQueued: false } as const;
+      return { action: 'CREATED', ticketId, ticketKey: key, confirmationQueued: false, ...(threadInTrash ? { threadInTrash: true } : {}) } as const;
     }
     const tpl = buildConfirmationEmail(key);
     const confirmationQueued = await tx.enqueueOutbox({
@@ -235,6 +246,6 @@ export async function processInboundEmail(
       sentAt: null,
     });
     await tx.insertNotification('TICKET_CREATED', ticketId, `Novo chamado ${key}`, email.subject, `TICKET_CREATED:${ticketId}`);
-    return { action: 'CREATED', ticketId, ticketKey: key, confirmationQueued } as const;
+    return { action: 'CREATED', ticketId, ticketKey: key, confirmationQueued, ...(threadInTrash ? { threadInTrash: true } : {}) } as const;
   });
 }

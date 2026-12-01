@@ -904,6 +904,13 @@ export interface ServiceTicket {
   importedAt?: string | null;
   importHash?: string | null;
   closedAt?: string | null;
+  /**
+   * Lixeira (soft delete). `deletedAt` preenchido = chamado na lixeira: some das listas, do GET por
+   * id, dos KPIs, do SLA, do portal e do threading de e-mail. Nunca editavel por PATCH.
+   */
+  deletedAt?: string | null;
+  deletedBy?: string | null;
+  deleteReason?: string | null;
 }
 
 // ============================================================================
