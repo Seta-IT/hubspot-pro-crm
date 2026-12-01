@@ -158,7 +158,9 @@ describe('Cards de associação (contato, empresa, negócio)', () => {
 
   it('o mesmo componente é usado nas fichas de negócio, contato e empresa, sem duplicar o card', () => {
     const drawer = src('src/app/components/DealRecordDrawer.tsx');
-    const contact = src('src/app/components/ContactDetailDrawer.tsx');
+    // Blocos da ficha de contato vivem em contact-record/ContactRecordSections (drawer + página).
+    const contact =
+      src('src/app/components/ContactDetailDrawer.tsx') + src('src/app/components/contact-record/ContactRecordSections.tsx');
     const companies = src('src/app/components/ContactsCompaniesTab.tsx');
     const page = src('src/app/page.tsx');
     const kanban = src('src/app/components/DealsKanbanTab.tsx');

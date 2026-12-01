@@ -84,6 +84,8 @@ interface HubSpotCardEmailComposerProps {
   linkedContacts?: Contact[];
   allContacts?: Contact[];
   onSent?: () => void;
+  /** Com a caixa Outlook ativa este compositor some; mostra isto no lugar (ex.: compositor Outlook). */
+  whenOutlookReady?: React.ReactNode;
 }
 
 export function HubSpotCardEmailComposer({
@@ -93,6 +95,7 @@ export function HubSpotCardEmailComposer({
   linkedContacts = [],
   allContacts = [],
   onSent,
+  whenOutlookReady,
 }: HubSpotCardEmailComposerProps) {
   // t127u: se a caixa Outlook/Graph estiver disponível, esconde este compositor legado
   // (só registra em /api/emails/send) para não confundir com o envio real via CrmRecordEmailSection.
@@ -387,7 +390,7 @@ export function HubSpotCardEmailComposer({
       .slice(0, 6),
   ];
 
-  if (outlookReady) return null;
+  if (outlookReady) return whenOutlookReady ? <>{whenOutlookReady}</> : null;
 
   return (
     <div className="p-4 rounded-2xl border-2 border-[#0091ae]/40 bg-[#f5f8fa] space-y-3.5 shadow-xs">

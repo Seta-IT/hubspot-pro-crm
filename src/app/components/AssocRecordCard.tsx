@@ -26,7 +26,7 @@ async function copyToClipboard(text: string): Promise<boolean> {
   }
 }
 
-function CopyButton({
+export function CopyButton({
   value,
   title,
   testId,

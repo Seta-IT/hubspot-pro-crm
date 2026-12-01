@@ -479,6 +479,8 @@ import {
   isEmailTemplateRoute,
   sanitizeEmailTemplateJournal,
 } from './email-template-routes';
+import { contactCompanies, dealsForContact, sanitizeContactRecordId } from '../app/lib/contact-record';
+import { presentContactEmail } from '../modules/data-health/invented-contact-email';
 import { canSeeRecordInScope, getAccessToken, handleMailboxRoute, isMailboxRoute, newMailboxSendLimiter, userFacingClientSendFailure } from './mailbox-routes';
 import { deliverClientEmail, publicClientEmailRelay } from '../modules/email/deliver-client-email';
 import { buildServiceOrderFromProposal, normalizeServiceOrderItems, serviceOrderItemsTotal } from '../modules/erp/service-order-items';
@@ -4248,6 +4250,105 @@ export class CrmApiRouter {
   }
 
   /**
+   * Permissão de item do CRM (matriz IAM) da sessão: usuário e, na falta, o papel.
+   * Contexto interno / conta de serviço: liberado. Sem sessão ou sem matriz: negado.
+   */
+  private sessionCrmItemPermission(
+    query: Record<string, string | undefined>,
+    ctx: { trustedInternal: boolean; serviceAccount?: boolean },
+    itemId: 'crm.contacts' | 'crm.companies' | 'crm.deals_kanban'
+  ): { view: boolean; edit: boolean; delete: boolean } {
+    if (ctx.trustedInternal || ctx.serviceAccount) return { view: true, edit: true, delete: true };
+    const token = query._sessionToken;
+    if (!token) return { view: false, edit: false, delete: false };
+    const sess = this.repo.resolveSessionFromToken(token);
+    if (!sess.authenticated || !sess.mfaVerified || !sess.user || !sess.moduleAccess?.crm) {
+      return { view: false, edit: false, delete: false };
+    }
+    const perm =
+      sess.user.crmItemPermissions?.[itemId] ||
+      sess.user.itemPermissions?.[itemId] ||
+      sess.role?.crmItemPermissions?.[itemId] ||
+      sess.role?.itemPermissions?.[itemId];
+    const canDeleteGuard = Boolean(sess.crmPermissions?.canDeleteCrmRecords || sess.effectiveActionGuards?.canDeleteRecords);
+    return {
+      view: perm?.view === true,
+      edit: perm?.edit === true,
+      delete: perm?.delete === true && canDeleteGuard,
+    };
+  }
+
+  /** GET /api/contacts/:id/record — dados da página completa do contato. */
+  private contactRecordPage(
+    id: string,
+    query: Record<string, string | undefined>,
+    ctx: { trustedInternal: boolean; serviceAccount?: boolean }
+  ): ApiResponse {
+    const noStore = { 'Cache-Control': 'no-store, no-cache, must-revalidate, max-age=0', Pragma: 'no-cache' };
+    const denied = (status: number, body: Record<string, unknown>): ApiResponse => ({ status, body, headers: noStore });
+    // Id antes de qualquer leitura (malformado / traversal / grande demais).
+    const safeId = sanitizeContactRecordId(id);
+    if (!safeId) {
+      return denied(400, { error: 'Identificador de contato inválido.', code: 'CONTACT_ID_INVALID' });
+    }
+    const contactPerm = this.sessionCrmItemPermission(query, ctx, 'crm.contacts');
+    if (!contactPerm.view) {
+      return denied(403, { error: 'Seu perfil não tem permissão para abrir contatos.', code: 'CRM_CONTACTS_FORBIDDEN' });
+    }
+    const contact = this.repo.getContactById(safeId);
+    // Fora da carteira responde igual a inexistente (não revela que o registro existe).
+    if (!contact || !this.sessionCanSeeCrmRecord(query, ctx, { contactId: safeId })) {
+      return denied(404, { error: 'Contato não encontrado.' });
+    }
+    const companyPerm = this.sessionCrmItemPermission(query, ctx, 'crm.companies');
+    const dealPerm = this.sessionCrmItemPermission(query, ctx, 'crm.deals_kanban');
+    const presented = presentContactEmail(contact);
+    const canSeeCompany = (companyId: string) => this.sessionCanSeeCrmRecord(query, ctx, { companyId });
+    const allCompanies = this.repo.listCompanies();
+    const companies = companyPerm.view
+      ? contactCompanies(presented, allCompanies)
+          .filter((x) => canSeeCompany(x.company.id))
+          .map((x) => ({ ...x.company, primary: x.primary }))
+      : [];
+    const primaryCompany =
+      companyPerm.view && contact.companyId && canSeeCompany(contact.companyId)
+        ? this.repo.getCompanyById(contact.companyId) || null
+        : null;
+    const stageNames = new Map<string, string>();
+    for (const p of this.repo.listPipelines()) for (const st of p.stages || []) stageNames.set(st.id, st.name);
+    const deals = dealPerm.view
+      ? dealsForContact(safeId, this.repo.listDeals())
+          .filter((d) => this.sessionCanSeeCrmRecord(query, ctx, { dealId: d.id }))
+          .map((d) => ({ ...d, stageName: stageNames.get(d.stageId) || (d as { stageName?: string }).stageName || null }))
+      : [];
+    const timeline = this.repo.listTimelineEvents({ contactId: safeId });
+    const tasks = this.repo.listTasks({ contactId: safeId });
+    return {
+      status: 200,
+      headers: noStore,
+      body: {
+        data: {
+          ...presented,
+          company: primaryCompany,
+          companies,
+          deals,
+          timeline,
+          tasks,
+          completenessDetail: calculateContactCompleteness(contact),
+          permissions: {
+            canEdit: contactPerm.edit,
+            canDelete: contactPerm.delete,
+            canViewCompanies: companyPerm.view,
+            canViewDeals: dealPerm.view,
+            canEditCompanies: companyPerm.edit,
+            canEditDeals: dealPerm.edit,
+          },
+        },
+      },
+    };
+  }
+
+  /**
    * Mesmo escopo das rotas de empresa, contato e negócio (canSeeRecordInScope):
    * admin ou escopo TODOS veem tudo; PROPRIOS/EQUIPE só o que é do usuário (ownerId).
    * Contexto interno ou conta de serviço não restringe.
@@ -6480,6 +6581,24 @@ export class CrmApiRouter {
             },
           };
         }
+      }
+
+      // Página completa do contato (estilo HubSpot): contato + empresas + negócios + atividades.
+      // RBAC fail-closed: exige crm.contacts.view e o contato dentro da carteira (escopo
+      // PROPRIOS/EQUIPE); empresas e negócios só entram se o perfil os enxerga.
+      const contactRecordMatch = cleanPath.match(/^\/api\/contacts\/([^/]+)\/record$/);
+      if (contactRecordMatch && method === 'GET') {
+        let rawId = contactRecordMatch[1];
+        try {
+          rawId = decodeURIComponent(rawId);
+        } catch {
+          return {
+            status: 400,
+            headers: { 'Cache-Control': 'no-store, no-cache, must-revalidate, max-age=0', Pragma: 'no-cache' },
+            body: { error: 'Identificador de contato inválido.', code: 'CONTACT_ID_INVALID' },
+          };
+        }
+        return this.contactRecordPage(rawId, query, ctx);
       }
 
       const contactIdMatch = cleanPath.match(/^\/api\/contacts\/([^/]+)$/);

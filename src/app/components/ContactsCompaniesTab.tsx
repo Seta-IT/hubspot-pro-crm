@@ -31,6 +31,7 @@ import { HubSpotCardEmailComposer, HubSpotRecordTasksSection } from './HubSpotEm
 import CrmRecordAuditHistory from './CrmRecordAuditHistory';
 import CrmRecordEmailSection, { CrmEmailComposerModal } from './email/CrmRecordEmailSection';
 import AssocRecordCard from './AssocRecordCard';
+import { enrichmentFeedbackMessage } from '../lib/contact-record';
 import HubSpotTasksQueueView from './HubSpotTasksQueueView';
 import { displayContactEmail, contactEmailForRead } from '../../modules/data-health/invented-contact-email';
 import {
@@ -132,6 +133,8 @@ interface ContactsCompaniesTabProps {
   initialCompanyDetailId?: string | null;
   onClearInitialCompanyDetail?: () => void;
   onOpenDeal?: (id: string) => void;
+  /** Abre a página completa do contato (nome/linha/Ficha 360°). Sem ela, abre o drawer. */
+  onOpenContactRecord?: (id: string) => void;
   canViewContacts?: boolean;
   canViewCompanies?: boolean;
   canViewDeals?: boolean;
@@ -166,6 +169,7 @@ export default function ContactsCompaniesTab({
   initialCompanyDetailId,
   onClearInitialCompanyDetail,
   onOpenDeal,
+  onOpenContactRecord,
   canViewContacts = false,
   canViewCompanies = false,
   canViewDeals = false,
@@ -361,6 +365,14 @@ export default function ContactsCompaniesTab({
     fetchContactDetail(id);
   };
 
+  const openContactView = (id: string) => {
+    if (onOpenContactRecord && canViewContacts) {
+      onOpenContactRecord(id);
+      return;
+    }
+    handleSelectContact(id, false);
+  };
+
   const handleSelectCompany = (id: string) => {
     setSelectedCompanyId(id);
     setConfirmCompanyDelete(false);
@@ -415,10 +427,7 @@ export default function ContactsCompaniesTab({
     try {
       const result = await onEnrichContact(contactId);
       if (result) {
-        const msg =
-          result.fieldsUpdated.length > 0
-            ? `Enriquecimento concluído via ${result.source || 'Catálogo Corporativo'}! Campos atualizados: ${result.fieldsUpdated.join(', ')}.`
-            : `Registro validado no domínio ${result.domain || 'corporativo'} (todos os campos já estavam completos).`;
+        const msg = enrichmentFeedbackMessage(result);
         setEnrichmentFeedback(msg);
       }
       if (selectedContactId === contactId) {
@@ -849,7 +858,7 @@ export default function ContactsCompaniesTab({
               return (
                 <div
                   key={contact.id}
-                  onClick={() => handleSelectContact(contact.id, false)}
+                  onClick={() => openContactView(contact.id)}
                   className="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm space-y-3 cursor-pointer hover:border-accent transition"
                 >
                   <div className="flex items-start justify-between gap-2">
@@ -905,7 +914,7 @@ export default function ContactsCompaniesTab({
                       </button>
                       <button
                         type="button"
-                        onClick={() => handleSelectContact(contact.id, false)}
+                        onClick={() => openContactView(contact.id)}
                         className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-semibold text-xs transition"
                       >
                         Ficha 360°
@@ -938,7 +947,7 @@ export default function ContactsCompaniesTab({
                   return (
                     <tr
                       key={contact.id}
-                      onClick={() => handleSelectContact(contact.id)}
+                      onClick={() => openContactView(contact.id)}
                       className="hover:bg-[#eaf0f6]/60 transition cursor-pointer group"
                     >
                       <td className="py-3.5 px-4">
@@ -1070,7 +1079,7 @@ export default function ContactsCompaniesTab({
                             type="button"
                             title="Consultar / Visualizar Cadastro"
                             aria-label="Consultar Cadastro"
-                            onClick={() => handleSelectContact(contact.id, false)}
+                            onClick={() => openContactView(contact.id)}
                             className="inline-flex items-center justify-center p-2 rounded-lg bg-slate-100 hover:bg-slate-200 text-accent border border-slate-300 transition cursor-pointer"
                           >
                             <Search className="w-3.5 h-3.5" />
@@ -1677,7 +1686,7 @@ export default function ContactsCompaniesTab({
                             onOpen={(id) => {
                               setSelectedCompanyId(null);
                               setCompanyDetail(null);
-                              handleSelectContact(id, false);
+                              openContactView(id);
                             }}
                             canSendEmail={canSendCompanyEmail}
                             onEmail={(email, ct) =>

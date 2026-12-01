@@ -181,7 +181,7 @@ describe('Posição e Área: listas configuráveis', () => {
     assert.match(settings, /reorder/);
     const nav = readFileSync(path.join(root, 'src/app/lib/hubspot-nav.ts'), 'utf8');
     assert.match(nav, /data-contact-lists/);
-    const drawer = readFileSync(path.join(root, 'src/app/components/ContactDetailDrawer.tsx'), 'utf8');
+    const drawer = readFileSync(path.join(root, 'src/app/components/contact-record/ContactRecordSections.tsx'), 'utf8');
     assert.match(drawer, /CONTACT_POSITION_KIND/);
     assert.match(drawer, /CONTACT_DEPARTMENT_KIND/);
   });
