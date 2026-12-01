@@ -126,6 +126,8 @@ type SaleEditFormProps = {
   suppliers: ErpSupplierRecord[];
   catalog: ErpCatalogItem[];
   channelOptions?: string[];
+  /** Visualização do pedido: mesmos blocos da edição, só leitura, sem salvar. */
+  readOnly?: boolean;
   onCancel: () => void;
   onSaved: (saved: ErpSaleOrder) => void;
   onShowToast: (msg: string) => void;
@@ -138,6 +140,7 @@ export default function SaleEditForm({
   suppliers,
   catalog,
   channelOptions = [],
+  readOnly = false,
   onCancel,
   onSaved,
   onShowToast,
@@ -153,7 +156,8 @@ export default function SaleEditForm({
     setCodeEditable(false);
   }, [sale.id]);
 
-  const locked = isSaleConcretizada(draft.status);
+  const concretizada = isSaleConcretizada(draft.status);
+  const locked = concretizada || readOnly;
   const totals = saleTotals(draft);
   const statusOptions = SALE_STATUS_OPTIONS.includes(draft.status)
     ? SALE_STATUS_OPTIONS
@@ -256,13 +260,13 @@ export default function SaleEditForm({
   };
 
   return (
-    <div className="space-y-4" data-testid="sale-edit-form">
+    <div className="space-y-4" data-testid={readOnly ? 'sale-view-form' : 'sale-edit-form'}>
       <div>
-        <div className="text-[11px] text-slate-500">Início &gt; {saleEditBreadcrumb(draft.saleType)} &gt; Editar</div>
-        <h2 className="text-base font-semibold text-slate-900 mt-1">Editar venda</h2>
+        <div className="text-[11px] text-slate-500">Início &gt; {saleEditBreadcrumb(draft.saleType)} &gt; {readOnly ? 'Visualizar' : 'Editar'}</div>
+        <h2 className="text-base font-semibold text-slate-900 mt-1">{readOnly ? 'Visualizar venda' : 'Editar venda'}</h2>
       </div>
 
-      {locked && (
+      {concretizada && !readOnly && (
         <div
           className="rounded-md border border-amber-200 bg-amber-50 text-amber-900 text-xs px-3 py-2"
           data-testid="sale-edit-concretizada-banner"
@@ -271,6 +275,7 @@ export default function SaleEditForm({
         </div>
       )}
 
+      <fieldset disabled={readOnly} className="m-0 min-w-0 space-y-4 border-0 p-0" data-testid="sale-form-fields">
       <SectionCard title="Informe os dados da venda" subtitle="Número, cliente, vendedor, situação e datas.">
         <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-3">
           <div>
@@ -655,28 +660,30 @@ export default function SaleEditForm({
               e.target.value = '';
             }}
           />
-          <button
+          {readOnly ? null : <button
             type="button"
             onClick={() => attachRef.current?.click()}
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded border border-slate-300 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 cursor-pointer"
           >
             <Paperclip className="w-3.5 h-3.5" />
             Adicionar anexo
-          </button>
+          </button>}
           {(draft.attachments || []).map((a) => (
             <div key={a.id} className="flex items-center justify-between text-[11px] border border-slate-200 rounded px-2 py-1">
               <span>{a.fileName}</span>
-              <button
+              {readOnly ? null : <button
                 type="button"
                 onClick={() => patch({ attachments: (draft.attachments || []).filter((x) => x.id !== a.id) })}
                 className="text-rose-600 font-semibold cursor-pointer"
               >
                 Remover
-              </button>
+              </button>}
             </div>
           ))}
         </div>
       </SectionCard>
+
+      </fieldset>
 
       <div className="bg-white rounded-md border border-slate-200 p-4 flex flex-wrap items-center justify-between gap-3">
         <button
@@ -684,10 +691,11 @@ export default function SaleEditForm({
           onClick={onCancel}
           className="px-4 py-2 rounded border border-slate-300 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
         >
-          Cancelar
+          {readOnly ? 'Voltar' : 'Cancelar'}
         </button>
         <div className="flex flex-wrap items-center gap-3">
           <span className="text-xs font-semibold text-slate-800">Valor total {formatBRL(totals.total)}</span>
+          {readOnly ? null : (
           <button
             type="button"
             data-testid="sale-edit-atualizar"
@@ -697,6 +705,7 @@ export default function SaleEditForm({
           >
             {saving ? 'Atualizando...' : 'Atualizar'}
           </button>
+          )}
         </div>
       </div>
     </div>

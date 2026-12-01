@@ -713,6 +713,7 @@ export default function ErpGestaoClickTab({
     force: boolean;
   } | null>(null);
   const [editingSaleOrder, setEditingSaleOrder] = useState<ErpSaleOrder | null>(null);
+  const [viewingSaleOrder, setViewingSaleOrder] = useState(false);
   const [pdvCustomerName, setPdvCustomerName] = useState<string>(
     companies[0]?.name || "CONSUMIDOR FINAL / BALCÃO SETA TELECOM"
   );
@@ -1930,6 +1931,7 @@ export default function ErpGestaoClickTab({
       setActiveSubId(salePayload.saleType === "SERVICO" ? "VENDAS_SERVICOS" : "VENDAS_PRODUTOS");
       setVendasSearch(salePayload.code);
       setSaleNfePrefill(null);
+      setViewingSaleOrder(false);
       setEditingSaleOrder(salePayload);
       await onRefresh();
       return;
@@ -6738,7 +6740,9 @@ export default function ErpGestaoClickTab({
 
           {activeSection === 'VENDAS' && !saleNfePrefill && editingSaleOrder && (
             <SaleEditForm
+              key={`${editingSaleOrder.id}-${viewingSaleOrder ? 'ver' : 'editar'}`}
               sale={editingSaleOrder}
+              readOnly={viewingSaleOrder}
               companies={companies}
               employees={employees}
               suppliers={suppliers}
@@ -6747,10 +6751,11 @@ export default function ErpGestaoClickTab({
                 ...(proposals || []).map((p) => p.salesChannel || ''),
                 ...salesOrders.map((s) => s.salesChannel || ''),
               ].filter(Boolean)))}
-              onCancel={() => setEditingSaleOrder(null)}
+              onCancel={() => { setEditingSaleOrder(null); setViewingSaleOrder(false); }}
               onSaved={(saved) => {
                 recordUpsertedSaleOrder(saved);
                 setEditingSaleOrder(null);
+                setViewingSaleOrder(false);
                 void onRefresh();
               }}
               onShowToast={onShowToast}
@@ -6949,8 +6954,23 @@ export default function ErpGestaoClickTab({
                               />
                               <button
                                 type="button"
+                                data-testid={`sale-view-${v.id}`}
+                                title="Visualizar pedido"
+                                aria-label={`Visualizar pedido #${v.code}`}
                                 onClick={() => {
                                   setSaleNfePrefill(null);
+                                  setViewingSaleOrder(true);
+                                  setEditingSaleOrder(v);
+                                }}
+                                className="w-7 h-7 rounded border border-slate-200 bg-white hover:bg-slate-100 text-slate-700 inline-flex items-center justify-center align-middle cursor-pointer"
+                              >
+                                <Search className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setSaleNfePrefill(null);
+                                  setViewingSaleOrder(false);
                                   setEditingSaleOrder(v);
                                 }}
                                 className="px-2.5 py-1 rounded border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-[11px] font-semibold cursor-pointer"
