@@ -37,6 +37,7 @@ import {
   recordUsageTotal,
 } from '../../modules/erp/record-in-use';
 import { CannotDeleteModal } from './CannotDeleteModal';
+import { requestDelete } from '../lib/list-delete-sync';
 
 export interface ErpFinanceiroAndBanksViewProps {
   activeSubId: string;
@@ -48,6 +49,8 @@ export interface ErpFinanceiroAndBanksViewProps {
   companies: Array<{ id: string; name: string; cnpj?: string }>;
   hideBalances?: boolean;
   onRefresh: () => Promise<void>;
+  /** Chamado só depois que o servidor confirmou a exclusão: tira a linha da lista e recarrega. */
+  onRowsDeleted?: (key: 'financialEntries', ids: string[]) => Promise<void>;
   onRefreshFinancial?: () => Promise<void> | void;
   refreshingFinancial?: boolean;
   onRefreshBanks?: () => Promise<void> | void;
@@ -160,6 +163,7 @@ export default function ErpFinanceiroAndBanksView(props: ErpFinanceiroAndBanksVi
     companies,
     hideBalances,
     onRefresh,
+    onRowsDeleted,
     onRefreshFinancial,
     refreshingFinancial,
     onRefreshBanks,
@@ -208,19 +212,15 @@ export default function ErpFinanceiroAndBanksView(props: ErpFinanceiroAndBanksVi
       return;
     }
     if (typeof window !== 'undefined' && !window.confirm(`Excluir o lançamento ${fin.description}?`)) return;
-    const res = await fetch(`/api/erp/financial/${encodeURIComponent(fin.id)}`, { method: 'DELETE' });
-    const json = await res.json().catch(() => null);
-    const blocked = parseRecordInUseResponse(json);
-    if (blocked) {
-      setCannotDeleteText(blocked.usageText);
-      return;
-    }
-    if (!res.ok) {
-      onShowToast((json && json.error) || 'Não foi possível excluir o lançamento.');
+    const outcome = await requestDelete(`/api/erp/financial/${encodeURIComponent(fin.id)}`, 'Não foi possível excluir o lançamento.');
+    if (!outcome.ok) {
+      if (outcome.kind === 'in_use') setCannotDeleteText(outcome.message);
+      else onShowToast(outcome.message);
       return;
     }
     onShowToast('Lançamento excluído.');
-    await onRefresh();
+    if (onRowsDeleted) await onRowsDeleted('financialEntries', [fin.id]);
+    else await onRefresh();
   };
   const newEntry = (type: 'PAGAR' | 'RECEBER') =>
     setGenericModal({

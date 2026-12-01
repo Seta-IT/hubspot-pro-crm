@@ -75,7 +75,10 @@ describe('trava: proposta com venda emitida não pode ser excluída', () => {
   it('interface mostra a mensagem e desabilita a exclusão', () => {
     const src = readFileSync(path.join(process.cwd(), 'src/app/components/ErpGestaoClickTab.tsx'), 'utf8');
     assert.match(src, /findSalesForProposal\(prop, salesOrders\)/);
-    assert.match(src, /parseProposalHasSaleResponse\(json\)/);
+    // O DELETE passou a ser central (requestDelete), que trata o 409 PROPOSAL_HAS_SALE.
+    const central = readFileSync(path.join(process.cwd(), 'src/app/lib/list-delete-sync.ts'), 'utf8');
+    assert.match(central, /parseProposalHasSaleResponse\(json\)/);
+    assert.match(src, /requestDelete\(`\/api\/erp\/proposals\//);
     assert.match(src, /setCannotDeleteText\(proposalHasSaleMessage/);
   });
 });
