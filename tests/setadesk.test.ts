@@ -187,6 +187,8 @@ describe('SetaDesk - geracao de chave TEC-/FIN- (fallback sem Postgres)', () => 
     const data = (res.body as { data: Array<{ subject: string; pipelineId?: string }> }).data;
     assert.ok(data.length >= 1);
     assert.ok(data.every((t) => t.pipelineId === 'pl-fin'));
+    const body = res.body as { kpis: { totalTickets: number }; total: number };
+    assert.equal(body.kpis.totalTickets, body.total);
   });
 });
 

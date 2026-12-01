@@ -7,6 +7,7 @@
 // ============================================================================
 
 import crypto from 'crypto';
+import { computePrioritySlaDueAt } from '../modules/setadesk/sla';
 import {
   formatSetaDeskTicketKey,
   jiraImportSpec,
@@ -327,7 +328,10 @@ export function mapJiraComments(issue: Record<string, unknown>): TicketComment[]
       authorEmail: pickEmail(author),
       authorRole: isCustomer ? 'CUSTOMER' : 'AGENT',
       isInternal,
-      body: adfOrHtmlToText(c.body),
+      body:
+        adfOrHtmlToText(c.body) ||
+        adfOrHtmlToText(c.renderedBody) ||
+        adfOrHtmlToText((c.body as { rendered?: unknown } | undefined)?.rendered),
       createdAt: created,
       source: JIRA_IMPORT_SOURCE,
       externalId: c.id != null ? String(c.id) : null,
@@ -417,12 +421,12 @@ function historicalSla(opts: {
   createdAt: string;
   firstRespondedAt: string | null;
   resolvedAt: string | null;
+  priority?: string | null;
+  totalPausedMinutes?: number;
 }): { slaFirstResponseDueAt: string; slaResolutionDueAt: string; slaStatus: TicketSlaStatus } {
-  const createdMs = Date.parse(opts.createdAt);
-  const far = new Date((Number.isFinite(createdMs) ? createdMs : Date.now()) + 100 * 365.25 * 24 * 3600 * 1000).toISOString();
-  const firstDue = opts.firstRespondedAt || opts.resolvedAt || far;
-  const resolveDue = opts.resolvedAt || far;
-  return { slaFirstResponseDueAt: firstDue, slaResolutionDueAt: resolveDue, slaStatus: 'ON_TRACK' };
+  const pauseMs = Math.max(0, (opts.totalPausedMinutes || 0) * 60 * 1000);
+  const due = computePrioritySlaDueAt(opts.createdAt, opts.priority, pauseMs);
+  return { slaFirstResponseDueAt: due.slaFirstResponseDueAt, slaResolutionDueAt: due.slaResolutionDueAt, slaStatus: 'ON_TRACK' };
 }
 
 function collectMissing(parts: Record<string, boolean>): string[] {
@@ -477,7 +481,7 @@ export function mapJiraIssue(
     ...labels,
   ];
   const uniqueTags = [...new Set(tags)];
-  const sla = historicalSla({ createdAt, firstRespondedAt, resolvedAt });
+  const sla = historicalSla({ createdAt, firstRespondedAt, resolvedAt, priority, totalPausedMinutes: pause.totalPausedMinutes });
   const requesterEmail = pickEmail(reporter);
   const requesterName = pickName(reporter);
   const assigneeAgent = pickName(assignee);
