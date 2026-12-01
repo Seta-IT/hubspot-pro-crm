@@ -1,5 +1,5 @@
 'use client';
-import { findSalesForProposal, parseProposalHasSaleResponse, proposalHasSaleMessage } from '../../modules/erp/proposal-sale-lock';
+import { findSalesForProposal, proposalHasSaleMessage } from '../../modules/erp/proposal-sale-lock';
 import { CATALOG_QUICK_CREATE_TITLE, catalogQuickCreateInitialValues } from './GenericRecordEditModal';
 
 import React, { useMemo, useRef, useState } from 'react';
@@ -91,6 +91,7 @@ import {
   GestaoClickConfig,
 } from '../../db/types';
 import { formatBRL } from './ui-helpers';
+import { dropPendingProposal, removeProposalFromListPage, removeRowsById, requestDelete } from '../lib/list-delete-sync';
 import ErpFinanceiroAndBanksView from './ErpFinanceiroAndBanksView';
 import {
   recordDeletedCatalogItem,
@@ -436,7 +437,7 @@ export default function ErpGestaoClickTab({
   companies,
   contacts,
   deals,
-  onRefresh,
+  onRefresh: onRefreshApp,
   onRefreshCompanies,
   onShowToast,
   initialSection,
@@ -553,6 +554,47 @@ export default function ErpGestaoClickTab({
   const [erpListOverrides, setErpListOverrides] = useState<Partial<Record<ErpCollectionKey, unknown[]>>>({});
   const [refreshingListing, setRefreshingListing] = useState<string | null>(null);
   const proposalListEpochRef = useRef(0);
+  // Exclusão/recarga central das listagens. Toda tela (e os filhos) chama este onRefresh:
+  // além de recarregar o app, recarrega as listagens que o usuário atualizou à mão
+  // (erpListOverrides tem prioridade sobre erpData e ficava com a linha excluída).
+  const erpListOverridesRef = useRef(erpListOverrides);
+  erpListOverridesRef.current = erpListOverrides;
+  const onRefresh = async () => {
+    await onRefreshApp();
+    const keys = Object.keys(erpListOverridesRef.current) as ErpCollectionKey[];
+    if (!keys.length) return;
+    await Promise.all(
+      keys.map(async (key) => {
+        const result = await fetchListingData(ERP_COLLECTION_URL[key]).catch(() => null);
+        if (result?.ok) setErpListOverrides((prev) => (key in prev ? { ...prev, [key]: result.data } : prev));
+      })
+    );
+  };
+  /**
+   * Chamar SÓ depois que o servidor confirmou a exclusão. Tira a linha de todas as cópias da lista
+   * (página do servidor, pendências de gravação, listagem atualizada à mão) e recarrega.
+   */
+  const afterRecordsDeleted = async (key: ErpCollectionKey | 'proposals', ids: string[]) => {
+    if (!ids.length) return;
+    if (key === 'proposals') {
+      proposalListEpochRef.current += 1; // descarta GET que saiu antes da exclusão
+      let pending = proposalListOverridesRef.current;
+      for (const id of ids) pending = dropPendingProposal(pending, id);
+      proposalListOverridesRef.current = pending;
+      setProposalListOverrides(pending);
+      setProposalsPage((prev) => ids.reduce((page, id) => removeProposalFromListPage(page, id), prev));
+      setSelectedProposalId((cur) => (cur && ids.includes(cur) ? null : cur));
+      setProposalsRefreshNonce((n) => n + 1);
+    } else {
+      setErpListOverrides((prev) => {
+        const cur = prev[key] as Array<{ id: string }> | undefined;
+        if (!cur) return prev;
+        const next = removeRowsById(cur, ids);
+        return next === cur ? prev : { ...prev, [key]: next };
+      });
+    }
+    await onRefresh();
+  };
   const rememberProposalOnList = (saved: ErpCommercialProposal, isNew: boolean) => {
     proposalListEpochRef.current += 1;
     const next = [saved, ...proposalListOverridesRef.current.filter((row) => row.id !== saved.id)];
@@ -2516,25 +2558,15 @@ export default function ErpGestaoClickTab({
     }
     if (blockDeleteIfUsed('proposal', ref)) return;
     if (typeof window !== 'undefined' && !window.confirm(`Excluir a proposta ${showCode(prop)}?`)) return;
-    const res = await fetch(`/api/erp/proposals/${encodeURIComponent(prop.id)}`, { method: 'DELETE' });
-    const json = await res.json().catch(() => null);
-    const saleLock = parseProposalHasSaleResponse(json);
-    if (saleLock) {
-      setCannotDeleteText(saleLock.message);
-      return;
-    }
-    const blocked = parseRecordInUseResponse(json);
-    if (blocked) {
-      setCannotDeleteText(blocked.usageText);
-      return;
-    }
-    if (!res.ok) {
-      onShowToast((json && json.error) || 'Não foi possível excluir a proposta.');
+    const outcome = await requestDelete(`/api/erp/proposals/${encodeURIComponent(prop.id)}`, 'Não foi possível excluir a proposta.');
+    if (!outcome.ok) {
+      if (outcome.kind === 'in_use') setCannotDeleteText(outcome.message);
+      else onShowToast(outcome.message);
       return;
     }
     recordDeletedProposal(prop.id);
     onShowToast(`Proposta ${showCode(prop)} excluída.`);
-    await onRefresh();
+    await afterRecordsDeleted('proposals', [prop.id]);
   };
 
   const handleSaveEditedContract = async (updated: ErpRentalContract): Promise<boolean> => {
@@ -2571,20 +2603,15 @@ export default function ErpGestaoClickTab({
     const ref = { id: ctr.id, contractNumber: ctr.contractNumber };
     if (blockDeleteIfUsed('rentalContract', ref)) return;
     if (!opts?.alreadyConfirmed && typeof window !== 'undefined' && !window.confirm(`Excluir o contrato ${ctr.contractNumber}?`)) return;
-    const res = await fetch(`/api/erp/rental-contracts/${encodeURIComponent(ctr.id)}`, { method: 'DELETE' });
-    const json = await res.json().catch(() => null);
-    const blocked = parseRecordInUseResponse(json);
-    if (blocked) {
-      setCannotDeleteText(blocked.usageText);
-      return;
-    }
-    if (!res.ok) {
-      onShowToast((json && json.error) || 'Não foi possível excluir o contrato.');
+    const outcome = await requestDelete(`/api/erp/rental-contracts/${encodeURIComponent(ctr.id)}`, 'Não foi possível excluir o contrato.');
+    if (!outcome.ok) {
+      if (outcome.kind === 'in_use') setCannotDeleteText(outcome.message);
+      else onShowToast(outcome.message);
       return;
     }
     recordDeletedContract(ctr.id);
     onShowToast(`Contrato ${ctr.contractNumber} excluído.`);
-    await onRefresh();
+    await afterRecordsDeleted('rentalContracts', [ctr.id]);
   };
 
   const handleSaveEditedInvoice = async (updated: ErpFiscalInvoice) => {
@@ -2601,10 +2628,15 @@ export default function ErpGestaoClickTab({
   };
 
   const handleDeleteInvoice = async (inv: ErpFiscalInvoice) => {
-    await fetch(`/api/erp/invoices/${encodeURIComponent(inv.id)}`, { method: 'DELETE' });
+    const outcome = await requestDelete(`/api/erp/invoices/${encodeURIComponent(inv.id)}`, 'Não foi possível excluir o documento fiscal.');
+    if (!outcome.ok) {
+      if (outcome.kind === 'in_use') setCannotDeleteText(outcome.message);
+      else onShowToast(outcome.message);
+      return;
+    }
     recordDeletedInvoice(inv.id);
     onShowToast(`Documento fiscal ${inv.documentNumber} excluído.`);
-    await onRefresh();
+    await afterRecordsDeleted('invoices', [inv.id]);
   };
 
   const openCollectionEditor = (
@@ -2629,13 +2661,14 @@ export default function ErpGestaoClickTab({
           : undefined,
       onDelete: options?.deleteId
         ? async () => {
-            await handleDeleteCollectionRecord(
+            const deleted = await handleDeleteCollectionRecord(
               collection,
               options.deleteId!,
               options.deleteLabel || title,
               { name: options.deleteLabel || String(initialValues.name || '') }
             );
-            setGenericModal(null);
+            // Falhou (409/erro): o modal fica aberto e o aviso já foi mostrado.
+            if (deleted) setGenericModal(null);
           }
         : undefined,
       onSave: async (values) => {
@@ -2665,20 +2698,13 @@ export default function ErpGestaoClickTab({
     id: string,
     label: string,
     extra?: { name?: string }
-  ) => {
-    if (collection === 'bankAccounts' && blockDeleteIfUsed('bankAccount', { id, name: extra?.name })) return;
-    const res = await fetch(`/api/erp/records/${collection}/${encodeURIComponent(id)}`, {
-      method: 'DELETE',
-    });
-    const json = await res.json().catch(() => null);
-    const blocked = parseRecordInUseResponse(json);
-    if (blocked) {
-      setCannotDeleteText(blocked.usageText);
-      return;
-    }
-    if (!res.ok) {
-      onShowToast((json && json.error) || 'Não foi possível excluir o registro.');
-      return;
+  ): Promise<boolean> => {
+    if (collection === 'bankAccounts' && blockDeleteIfUsed('bankAccount', { id, name: extra?.name })) return false;
+    const outcome = await requestDelete(`/api/erp/records/${collection}/${encodeURIComponent(id)}`, 'Não foi possível excluir o registro.');
+    if (!outcome.ok) {
+      if (outcome.kind === 'in_use') setCannotDeleteText(outcome.message);
+      else onShowToast(outcome.message);
+      return false;
     }
     if (collection === 'purchaseOrders') recordDeletedPurchaseOrder(id);
     if (collection === 'suppliers') recordDeletedSupplier(id);
@@ -2686,7 +2712,8 @@ export default function ErpGestaoClickTab({
     if (collection === 'salesOrders') recordDeletedSaleOrder(id);
     if (collection === 'serviceOrders') recordDeletedServiceOrder(id);
     onShowToast(`${label} removido.`);
-    await onRefresh();
+    await afterRecordsDeleted(collection === 'bankAccounts' ? 'bankAccounts' : collection, [id]);
+    return true;
   };
 
   const menuItems: Array<{ id: GestaoClickMenuSection; label: string; icon: React.ComponentType<{ className?: string }>; count?: number; hot?: boolean }> = [
@@ -4883,6 +4910,7 @@ export default function ErpGestaoClickTab({
           suppliers={suppliers}
           catalog={catalog}
           onRefresh={onRefresh}
+          onRowsDeleted={(ids) => afterRecordsDeleted('invoices', ids)}
           onShowToast={onShowToast}
           onOpenCertificate={openErpCertificateScreen}
           onPrintInvoice={(inv) => setSelectedInvoiceForPrint(inv)}
@@ -6722,20 +6750,15 @@ export default function ErpGestaoClickTab({
                                 const ref = { id: it.id, name: it.name, sku: it.gestaoClickCode, gestaoClickCode: it.gestaoClickCode };
                                 if (blockDeleteIfUsed('catalogItem', ref)) return;
                                 if (typeof window !== 'undefined' && !window.confirm(`Excluir o item ${it.gestaoClickCode}?`)) return;
-                                const res = await fetch(`/api/erp/catalog/${encodeURIComponent(it.id)}`, { method: 'DELETE' });
-                                const json = await res.json().catch(() => null);
-                                const blocked = parseRecordInUseResponse(json);
-                                if (blocked) {
-                                  setCannotDeleteText(blocked.usageText);
-                                  return;
-                                }
-                                if (!res.ok) {
-                                  onShowToast((json && json.error) || 'Não foi possível excluir o item.');
+                                const outcome = await requestDelete(`/api/erp/catalog/${encodeURIComponent(it.id)}`, 'Não foi possível excluir o item.');
+                                if (!outcome.ok) {
+                                  if (outcome.kind === 'in_use') setCannotDeleteText(outcome.message);
+                                  else onShowToast(outcome.message);
                                   return;
                                 }
                                 recordDeletedCatalogItem(it.id);
                                 onShowToast(`Item ${it.gestaoClickCode} excluído.`);
-                                await onRefresh();
+                                await afterRecordsDeleted('catalog', [it.id]);
                               }}
                               className={`px-2 py-1 rounded border text-[11px] font-semibold ${isRecordInUse('catalogItem', { id: it.id, name: it.name, sku: it.gestaoClickCode, gestaoClickCode: it.gestaoClickCode }) ? 'bg-slate-50 text-slate-400 border-slate-200 cursor-not-allowed' : 'bg-rose-50 text-rose-700 border-rose-200 cursor-pointer'}`}
                             >
@@ -7708,6 +7731,7 @@ export default function ErpGestaoClickTab({
               companies={companies.map((c) => ({ id: c.id, name: c.name, cnpj: (c as unknown as { cnpj?: string | null }).cnpj ?? undefined }))}
               hideBalances={hideBalances}
               onRefresh={onRefresh}
+              onRowsDeleted={afterRecordsDeleted}
               onRefreshFinancial={() => refreshErpListing('financialEntries')}
               refreshingFinancial={refreshingListing === 'financialEntries'}
               onRefreshBanks={() => refreshErpListing('bankAccounts')}
@@ -7938,23 +7962,17 @@ export default function ErpGestaoClickTab({
                   const company = editingCustomerModal.company;
                   const ref = { id: companyId, name: company?.name, cnpj: company?.cnpj };
                   if (blockDeleteIfUsed('company', ref)) return;
-                  const res = await fetch(`/api/companies/${encodeURIComponent(companyId)}`, {
-                    method: 'DELETE',
-                  });
-                  const json = await res.json().catch(() => null);
-                  const blocked = parseRecordInUseResponse(json);
-                  if (blocked) {
-                    setCannotDeleteText(blocked.usageText);
-                    throw new Error(blocked.usageText);
-                  }
-                  if (!res.ok) {
-                    onShowToast((json && json.error) || 'Não foi possível excluir o cliente.');
-                    throw new Error('delete failed');
+                  const outcome = await requestDelete(`/api/companies/${encodeURIComponent(companyId)}`, 'Não foi possível excluir o cliente.');
+                  if (!outcome.ok) {
+                    if (outcome.kind === 'in_use') setCannotDeleteText(outcome.message);
+                    else onShowToast(outcome.message);
+                    throw new Error(outcome.message);
                   }
                   recordDeletedCompany(companyId);
                   setEditingCustomerModal(null);
                   onShowToast(`Cliente ${editingCustomerModal.company?.name || ''} excluído após confirmação.`);
                   await onRefresh();
+                  await onRefreshCompanies?.();
                 }
               : undefined
           }

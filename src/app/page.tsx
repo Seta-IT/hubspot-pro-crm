@@ -1,5 +1,6 @@
 'use client';
 
+import { requestDelete } from './lib/list-delete-sync';
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import {
   Sparkles,
@@ -551,13 +552,16 @@ export default function HubSpotProCrmApp() {
   };
 
   const handleDeleteDeal = async (dealId: string) => {
-    const res = await fetch(`/api/deals/${dealId}`, { method: 'DELETE', cache: 'no-store' });
+    const outcome = await requestDelete(`/api/deals/${dealId}`, 'Não foi possível excluir o negócio.');
+    if (!outcome.ok) {
+      // Falhou: o negócio continua na lista e o motivo aparece.
+      showToast(outcome.message);
+      return;
+    }
     recordDeletedDeal(dealId);
     setDeals((prev) => prev.filter((d) => d.id !== dealId));
-    if (res.ok) {
-      showToast('Negócio excluído do funil!');
-      await fetchAllCrmData();
-    }
+    showToast('Negócio excluído do funil!');
+    await fetchAllCrmData();
   };
 
   const handleAddDealNote = async (
@@ -1061,11 +1065,13 @@ export default function HubSpotProCrmApp() {
   };
 
   const handleDeleteForm = async (id: string) => {
-    const res = await fetch(`/api/forms/${encodeURIComponent(id)}`, { method: 'DELETE' });
-    if (res.ok) {
-      showToast('Formulário excluído.');
-      await fetchAllCrmData();
+    const outcome = await requestDelete(`/api/forms/${encodeURIComponent(id)}`, 'Não foi possível excluir o formulário.');
+    if (!outcome.ok) {
+      showToast(outcome.message);
+      return;
     }
+    showToast('Formulário excluído.');
+    await fetchAllCrmData();
   };
 
   const handleRunHubSpotMigration = async (payload: {

@@ -8,6 +8,7 @@
 //    alçada fiscal + 2FA é conferida no servidor. Excluir só vale para rascunho não transmitido.
 //  - Situação derivada do estado SEFAZ (Aprovada, Corrigida, Cancelada, Rejeitada...).
 // ============================================================================
+import { requestDelete } from '../lib/list-delete-sync';
 import React, { useMemo, useState } from 'react';
 import {
   ShoppingCart,
@@ -114,6 +115,8 @@ export interface ProductNfeWorkspaceProps {
   suppliers: ErpSupplierRecord[];
   catalog: ErpCatalogItem[];
   onRefresh: () => Promise<void>;
+  /** Só depois do servidor confirmar: tira as NF-e excluídas da lista na hora e recarrega. */
+  onRowsDeleted?: (ids: string[]) => Promise<void>;
   onShowToast: (msg: string) => void;
   /** Abre Configurações > Certificado digital (CFG_CERTIFICADO). */
   onOpenCertificate: () => void;
@@ -133,6 +136,7 @@ export default function ProductNfeWorkspace({
   suppliers,
   catalog,
   onRefresh,
+  onRowsDeleted,
   onShowToast,
   onOpenCertificate,
   onPrintInvoice,
@@ -227,18 +231,24 @@ export default function ProductNfeWorkspace({
     if (!drafts.length) return onShowToast('Só é possível excluir NF-e em rascunho.');
     if (!window.confirm(`Excluir ${drafts.length} rascunho(s) de NF-e? O número reservado não é reaproveitado.`)) return;
     setBusy(true);
-    let ok = 0;
+    const deletedIds: string[] = [];
+    const failedIds: string[] = [];
     let lastError = '';
     for (const r of drafts) {
-      const res = await fetch(`/api/erp/nfe-produtos/${encodeURIComponent(r.id)}`, { method: 'DELETE' });
-      if (res.ok) ok++;
-      else lastError = ((await res.json().catch(() => null)) as { error?: string } | null)?.error || `Falha (${res.status})`;
+      const outcome = await requestDelete(`/api/erp/nfe-produtos/${encodeURIComponent(r.id)}`, 'Não foi possível excluir a NF-e.');
+      if (outcome.ok) deletedIds.push(r.id);
+      else {
+        failedIds.push(r.id);
+        lastError = outcome.message;
+      }
     }
     setBusy(false);
-    setSelected(new Set());
-    await onRefresh();
+    // As que falharam continuam na lista e selecionadas; só as excluídas saem.
+    setSelected(new Set(failedIds));
+    if (onRowsDeleted) await onRowsDeleted(deletedIds);
+    else await onRefresh();
     onShowToast(
-      `${ok} rascunho(s) excluído(s).${skipped ? ` ${skipped} nota(s) não-rascunho mantida(s).` : ''}${lastError ? ` Erro: ${lastError}` : ''}`
+      `${deletedIds.length} rascunho(s) excluído(s).${skipped ? ` ${skipped} nota(s) não-rascunho mantida(s).` : ''}${lastError ? ` Erro: ${lastError}` : ''}`
     );
   };
 
@@ -283,13 +293,17 @@ export default function ProductNfeWorkspace({
   const deleteOne = async (inv: ErpFiscalInvoice) => {
     if (!window.confirm(`Excluir o rascunho ${nfeNumberLabel(inv)}? O número reservado não é reaproveitado.`)) return;
     setBusy(true);
-    const res = await fetch(`/api/erp/nfe-produtos/${encodeURIComponent(inv.id)}`, { method: 'DELETE' });
+    const outcome = await requestDelete(`/api/erp/nfe-produtos/${encodeURIComponent(inv.id)}`, 'Não foi possível excluir o rascunho.');
     setBusy(false);
-    if (!res.ok) {
-      const j = (await res.json().catch(() => null)) as { error?: string } | null;
-      return onShowToast(j?.error || `Falha ao excluir (${res.status}).`);
-    }
-    await onRefresh();
+    if (!outcome.ok) return onShowToast(outcome.message);
+    setSelected((cur) => {
+      if (!cur.has(inv.id)) return cur;
+      const next = new Set(cur);
+      next.delete(inv.id);
+      return next;
+    });
+    if (onRowsDeleted) await onRowsDeleted([inv.id]);
+    else await onRefresh();
     onShowToast(`Rascunho ${nfeNumberLabel(inv)} excluído.`);
   };
 

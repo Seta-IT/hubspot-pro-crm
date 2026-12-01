@@ -1,5 +1,6 @@
 'use client';
 
+import { requestDelete } from '../lib/list-delete-sync';
 import React, { useState, useEffect } from 'react';
 import {
   Mail,
@@ -955,9 +956,13 @@ export function HubSpotRecordTasksSection({
   };
 
   const handleDeleteTask = async (taskId: string) => {
+    const outcome = await requestDelete(`/api/tasks/${taskId}`, 'Não foi possível excluir a tarefa.');
+    if (!outcome.ok) {
+      window.alert(outcome.message);
+      return;
+    }
     recordDeletedTask(taskId);
     setTasks((prev) => prev.filter((t) => t.id !== taskId));
-    await fetch(`/api/tasks/${taskId}`, { method: 'DELETE' });
     onTasksChanged?.();
   };
 
