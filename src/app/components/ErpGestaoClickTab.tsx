@@ -1924,6 +1924,9 @@ export default function ErpGestaoClickTab({
         body: JSON.stringify(salePayload),
       }).catch(() => null);
       onShowToast(`Pedido de Venda PV-${showCode(prop)} gerado a partir do orçamento!`);
+      setActiveSection("VENDAS");
+      setActiveSubId("VENDAS_TODAS");
+      setVendasSearch(salePayload.code);
       await onRefresh();
       return;
     }
