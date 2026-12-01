@@ -348,6 +348,7 @@ export interface SefazRouterOptions {
 }
 import { toPublicProposalDto } from '../app/lib/proposal-public-dto';
 import { toInternalProposalSummary } from '../app/lib/internal-proposal-summary';
+import { buildSaleOrderDocumentModel } from '../app/lib/sale-order-document';
 import { toPublicInvoiceDto } from '../app/lib/invoice-public-dto';
 import {
   isInvoiceLinkConfigured,
@@ -5052,6 +5053,37 @@ export class CrmApiRouter {
       status: 200,
       body: { fileName, contentBase64, accessUrl: model.accessUrl, entry, history: updated?.documentHistory || [] },
     };
+  }
+
+  /**
+   * GET /api/erp/sales-orders/:ref/document — documento do pedido de venda (aba /interno/venda/:id).
+   * Exige sessao MFA com acesso ao ERP (401 sem sessao, 403 sem ERP); conta de servico nunca le.
+   * Sem link publico nem token: o pedido nao e exposto fora do login. Nao devolve a observacao interna.
+   */
+  private saleOrderDocumentRoute(
+    ref: string,
+    query: Record<string, string | undefined>,
+    ctx: { trustedInternal: boolean; serviceAccount?: boolean }
+  ): ApiResponse {
+    if (!this.hasErpSessionAccess(query, ctx)) {
+      if (!query._sessionToken) {
+        return {
+          status: 401,
+          body: { error: 'Acesso não autorizado. Autenticação corporativa STI-hub + MFA 2FA obrigatória.', code: 'MFA_AUTH_REQUIRED' },
+        };
+      }
+      return { status: 403, body: { error: 'Sem acesso ao ERP.', code: 'ERP_ACCESS_FORBIDDEN' } };
+    }
+    const wanted = String(ref || '').trim().replace(/^#/, '').toLowerCase();
+    const sale = wanted
+      ? (this.repo.getErpState().salesOrders || []).find(
+          (o) => o && (String(o.id || '').toLowerCase() === wanted || String(o.code || '').replace(/^#/, '').toLowerCase() === wanted)
+        )
+      : undefined;
+    if (!sale) return { status: 404, body: { error: 'Pedido de venda não encontrado.' } };
+    const company = sale.companyId ? this.repo.getCompanyById(sale.companyId) : undefined;
+    const model = buildSaleOrderDocumentModel({ sale, company, issuer: this.companyEmitter });
+    return { status: 200, body: { data: model, fileName: model.fileName } };
   }
 
   /**
@@ -11180,6 +11212,13 @@ export class CrmApiRouter {
           query,
           ctx
         );
+      }
+
+      // Pedido de venda: documento (aba nova, imprimir e PDF). So com sessao ERP.
+      const saleOrderDocMatch = cleanPath.match(/^\/api\/erp\/sales-orders\/([^/]+)\/document$/);
+      if (saleOrderDocMatch && method === 'GET') {
+        await this.ensureCompanyEmitterHydrated();
+        return this.saleOrderDocumentRoute(decodeURIComponent(saleOrderDocMatch[1]).trim(), query, ctx);
       }
 
       const erpRecordsMatch = cleanPath.match(

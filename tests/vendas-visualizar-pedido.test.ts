@@ -6,9 +6,9 @@ import { join } from 'node:path';
 const src = (p: string) => readFileSync(join(process.cwd(), p), 'utf8');
 
 describe('Vendas: visualizar pedido sem editar', () => {
-  it('a listagem tem a lupa "Visualizar pedido" ao lado de Editar, que continua abrindo a edição', () => {
+  it('a listagem tem o botão de ver o pedido (somente leitura) ao lado de Editar, que continua abrindo a edição', () => {
     const tab = src('src/app/components/ErpGestaoClickTab.tsx');
-    assert.match(tab, /title="Visualizar pedido"/);
+    assert.match(tab, /title="Ver o pedido nesta tela \(somente leitura\)"/);
     assert.match(tab, /setViewingSaleOrder\(true\);\s*setEditingSaleOrder\(v\);/);
     assert.match(tab, /setViewingSaleOrder\(false\);\s*setEditingSaleOrder\(v\);/);
     assert.match(tab, /readOnly=\{viewingSaleOrder\}/);

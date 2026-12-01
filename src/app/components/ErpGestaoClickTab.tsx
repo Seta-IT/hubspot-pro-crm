@@ -6952,11 +6952,22 @@ export default function ErpGestaoClickTab({
                                 onEmitNfe={(s) => void handleEmitNfeFromSale(s)}
                                 onSoon={(kind) => onShowToast(kind === 'NFCE' ? 'Emissão de NFC-e: em breve.' : 'Emissão de NFS-e: em breve.')}
                               />
+                              <a
+                                href={`/interno/venda/${encodeURIComponent(v.id)}`}
+                                target="_blank"
+                                rel="noreferrer"
+                                data-testid={`sale-doc-${v.id}`}
+                                title="Visualizar pedido (documento em nova aba, com PDF)"
+                                aria-label={`Abrir o pedido #${v.code} como documento`}
+                                className="w-7 h-7 rounded border border-slate-200 bg-white hover:bg-slate-100 text-slate-700 inline-flex items-center justify-center align-middle cursor-pointer"
+                              >
+                                <Search className="w-3.5 h-3.5" />
+                              </a>
                               <button
                                 type="button"
                                 data-testid={`sale-view-${v.id}`}
-                                title="Visualizar pedido"
-                                aria-label={`Visualizar pedido #${v.code}`}
+                                title="Ver o pedido nesta tela (somente leitura)"
+                                aria-label={`Ver o pedido #${v.code} nesta tela`}
                                 onClick={() => {
                                   setSaleNfePrefill(null);
                                   setViewingSaleOrder(true);
@@ -6964,7 +6975,7 @@ export default function ErpGestaoClickTab({
                                 }}
                                 className="w-7 h-7 rounded border border-slate-200 bg-white hover:bg-slate-100 text-slate-700 inline-flex items-center justify-center align-middle cursor-pointer"
                               >
-                                <Search className="w-3.5 h-3.5" />
+                                <Eye className="w-3.5 h-3.5" />
                               </button>
                               <button
                                 type="button"

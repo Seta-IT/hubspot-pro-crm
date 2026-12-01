@@ -21,6 +21,10 @@ export function isSensitiveProposalPath(pathname: string): boolean {
     p === '/interno/proposta' ||
     p.startsWith('/interno/proposta/') ||
     p === '/api/interno/proposta' ||
-    p.startsWith('/api/interno/proposta/')
+    p.startsWith('/api/interno/proposta/') ||
+    // Documento do pedido de venda: so com login, sem cache, sem Referer e sem indexacao.
+    p === '/interno/venda' ||
+    p.startsWith('/interno/venda/') ||
+    (p.startsWith('/api/erp/sales-orders/') && p.endsWith('/document'))
   );
 }
