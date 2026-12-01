@@ -352,7 +352,7 @@ describe('Pacote I: ownerName so de usuario ativo do RBAC (ou opcao oficial), ca
     assert.equal(resolveOwnerNameToStore('legado x', 'Legado X', map), 'Legado X', 'valor atual sem mudanca passa');
   });
   it('ContactDetailDrawer: nao manda ownerName vazio nem reatribui sem mudanca', () => {
-    const d = src('src/app/components/ContactDetailDrawer.tsx');
+    const d = src('src/app/components/contact-record/ContactRecordSections.tsx');
     assert.ok(!/ownerName\.trim\(\) \|\| 'Marcelo Lopes Mira'/.test(d));
     assert.match(d, /ownerChanged = cleanOwner !== '' && cleanOwner !== initialOwnerName\.trim\(\)/);
     assert.match(d, /\.\.\.\(ownerChanged/);

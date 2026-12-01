@@ -23,6 +23,8 @@ import {
 import OverviewAiCopilotTab from './components/OverviewAiCopilotTab';
 import DealsKanbanTab, { EnrichedDeal, EnrichedPipeline } from './components/DealsKanbanTab';
 import { formatPipelineDisplayName } from './lib/pipeline-display';
+import ContactRecordPage from './components/contact-record/ContactRecordPage';
+import { buildContactRecordHref, parseContactRecordDeepLink } from './lib/contact-record';
 import ContactsCompaniesTab, {
   EnrichedCompanyItem,
   EnrichedContactItem,
@@ -154,6 +156,8 @@ export default function HubSpotProCrmApp() {
   const [globalSearch, setGlobalSearch] = useState('');
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [initialContactIdForDrawer, setInitialContactIdForDrawer] = useState<string | null>(null);
+  /** Página completa do contato (URL própria: ?tela=CRM_CONTACT_RECORD&contato=<id>). */
+  const [contactRecordId, setContactRecordId] = useState<string | null>(null);
   const [initialCompanyIdForModal, setInitialCompanyIdForModal] = useState<string | null>(null);
   const [initialCompanyDetailId, setInitialCompanyDetailId] = useState<string | null>(null);
   const [initialDealIdForDrawer, setInitialDealIdForDrawer] = useState<string | null>(null);
@@ -660,7 +664,8 @@ export default function HubSpotProCrmApp() {
       );
     }
     showToast('Contato atualizado e persistido com sucesso!');
-    await fetchAllCrmData();
+    // Recarga completa em segundo plano: o "Salvando..." não espera o /api/bootstrap inteiro.
+    void fetchAllCrmData();
   };
 
   const handleDeleteContact = async (contactId: string) => {
@@ -1267,11 +1272,16 @@ export default function HubSpotProCrmApp() {
       showToast('Seu perfil não tem permissão para abrir este contato.');
       return;
     }
-    setInitialContactIdForDrawer(id);
+    // Abre a página completa do contato (estilo HubSpot), com URL própria e "Voltar" do navegador.
+    setContactRecordId(id);
     setContactsInitialSubView('CONTACTS');
-    setContactsNavTrigger((n) => n + 1);
     setLastCrmSubModule('CONTACTS_COMPANIES');
     setActiveModule('CONTACTS_COMPANIES');
+    if (typeof window !== 'undefined') {
+      const href = buildContactRecordHref(id);
+      const current = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+      if (href !== current) window.history.pushState(null, '', href);
+    }
   };
   const openCompanyRecord = (id: string) => {
     if (!canViewCompanyRecord) {
@@ -1406,6 +1416,7 @@ export default function HubSpotProCrmApp() {
       setContactsInitialSubView(applied.contactsSub);
       setContactsNavTrigger((n) => n + 1);
     }
+    setContactRecordId(applied.contactRecordId || null);
     if (applied.marketingSub) {
       setMarketingSubView(applied.marketingSub as MarketingHubSubView);
     }
@@ -1569,6 +1580,7 @@ export default function HubSpotProCrmApp() {
 
   const handleNavTarget = useCallback(
     (target: NavTarget) => {
+      setContactRecordId(null);
       if (target.type === 'external') {
         if (typeof window !== 'undefined') window.open(target.href, '_blank', 'noopener,noreferrer');
         return;
@@ -1633,6 +1645,7 @@ export default function HubSpotProCrmApp() {
       settingsItemId,
       q: erpListSearch,
       status: erpListStatus,
+      contactRecordId,
     });
     if (!route) return;
     const current = `${window.location.pathname}${window.location.search}${window.location.hash}`;
@@ -1650,7 +1663,31 @@ export default function HubSpotProCrmApp() {
     settingsItemId,
     erpListSearch,
     erpListStatus,
+    contactRecordId,
   ]);
+
+  // Página do contato só vive dentro de Contatos; sair do módulo fecha a página.
+  useEffect(() => {
+    if (activeModule !== 'CONTACTS_COMPANIES' && contactRecordId) setContactRecordId(null);
+  }, [activeModule, contactRecordId]);
+
+  // Voltar/avançar do navegador entre a lista e a página do contato.
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onPop = () => {
+      const id = parseContactRecordDeepLink(window.location.search);
+      if (id) {
+        if (!canViewContactRecord) return;
+        setContactRecordId(id);
+        setContactsInitialSubView('CONTACTS');
+        setActiveModule('CONTACTS_COMPANIES');
+      } else {
+        setContactRecordId(null);
+      }
+    };
+    window.addEventListener('popstate', onPop);
+    return () => window.removeEventListener('popstate', onPop);
+  }, [canViewContactRecord]);
 
 
   const handleSaveHomeScreen = async (screenId: HomeScreenId | null) => {
@@ -2927,8 +2964,34 @@ export default function HubSpotProCrmApp() {
                   />
                 )}
 
-                {activeModule === 'CONTACTS_COMPANIES' && (
+                {activeModule === 'CONTACTS_COMPANIES' && contactRecordId && (
+                  <ContactRecordPage
+                    key={contactRecordId}
+                    contactId={contactRecordId}
+                    contacts={contacts}
+                    companies={companies}
+                    currentUserName={activeRbacUser?.name || null}
+                    ownerOptions={dealOwnerOptions.map((o) => o.name).filter(Boolean)}
+                    canSendEmail={canSendContactEmail}
+                    canCreateCompany={canCreateCompanyInPanel}
+                    onBack={() => setContactRecordId(null)}
+                    onOpenCompany={openCompanyRecord}
+                    onOpenDeal={openDealRecord}
+                    onUpdateContact={handleUpdateContact}
+                    onDeleteContact={async (id) => {
+                      await handleDeleteContact(id);
+                      setContactRecordId(null);
+                    }}
+                    onUpdateDeal={handleUpdateDeal}
+                    onEnrichContact={handleEnrichContact}
+                    contactUsage={contactUsage}
+                    onShowToast={showToast}
+                  />
+                )}
+
+                {activeModule === 'CONTACTS_COMPANIES' && !contactRecordId && (
                   <ContactsCompaniesTab
+                    onOpenContactRecord={openContactRecord}
                     contacts={contacts}
                     companies={companies}
                     initialSelectedContactId={initialContactIdForDrawer}

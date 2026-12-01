@@ -617,7 +617,8 @@ describe('t127u: envio Outlook nas fichas + feedback do Enviar', () => {
   it('HubSpotCardEmailComposer some quando Outlook/Graph está ativo', () => {
     const s = readSrc('src/app/components/HubSpotEmailAndTasksPanel.tsx');
     assert.match(s, /mailboxApi<MailboxStatusView>\('\/status'\)/);
-    assert.match(s, /if \(outlookReady\) return null;/);
+    // Com Outlook ativo o compositor legado some (ou mostra o compositor Outlook passado pela página do contato).
+    assert.match(s, /if \(outlookReady\) return whenOutlookReady \? <>\{whenOutlookReady\}<\/> : null;/);
   });
 
   it('fichas associam envio ao registro e pré-preenchem Para', () => {

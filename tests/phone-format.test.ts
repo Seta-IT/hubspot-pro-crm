@@ -134,7 +134,7 @@ describe('PhoneInput: componente unico em todos os formularios', () => {
   it('todos os campos de telefone/celular usam o PhoneInput', () => {
     const files = [
       'src/app/components/AssociationSidePanel.tsx',
-      'src/app/components/ContactDetailDrawer.tsx',
+      'src/app/components/contact-record/ContactRecordSections.tsx',
       'src/app/components/ContactsCompaniesTab.tsx',
       'src/app/components/UserAccountModal.tsx',
       'src/app/components/StiHubAdminRbacPanel.tsx',

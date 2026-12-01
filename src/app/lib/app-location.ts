@@ -8,16 +8,20 @@
 // ============================================================================
 
 import { HOME_SCREEN_QUERY_PARAM, isHomeScreenId, type HomeScreenId } from './home-screen';
+import { CONTACT_RECORD_QUERY_PARAM, CONTACT_RECORD_TELA, sanitizeContactRecordId } from './contact-record';
 
 export const APP_SUB_QUERY_PARAM = 'sub';
 export const APP_SEARCH_QUERY_PARAM = 'q';
 export const APP_STATUS_QUERY_PARAM = 'status';
+/** Página completa do contato: ?tela=CRM_CONTACT_RECORD&contato=<id>. */
+export const APP_CONTACT_QUERY_PARAM = CONTACT_RECORD_QUERY_PARAM;
 
 export const APP_LOCATION_MANAGED_PARAMS = [
   HOME_SCREEN_QUERY_PARAM,
   APP_SUB_QUERY_PARAM,
   APP_SEARCH_QUERY_PARAM,
   APP_STATUS_QUERY_PARAM,
+  APP_CONTACT_QUERY_PARAM,
 ] as const;
 
 /** Parâmetros de fluxos já existentes: nunca apagar nem misturar com filtros. */
@@ -77,6 +81,7 @@ const DEFAULT_ERP_SUB: Record<string, string> = {
 const EXTRA_APP_TELAS = new Set<string>([
   ...Object.values(ERP_SECTION_TO_TELA),
   'CRM_COMPANIES',
+  CONTACT_RECORD_TELA,
   'CRM_TASKS',
   'CRM_MARKETING',
   'CRM_AUTOMATIONS',
@@ -90,6 +95,8 @@ export type AppLocationRoute = {
   sub?: string;
   q?: string;
   status?: string;
+  /** Id do contato aberto na página completa (só com tela CRM_CONTACT_RECORD). */
+  contato?: string;
 };
 
 export type AppNavSnapshot = {
@@ -103,6 +110,7 @@ export type AppNavSnapshot = {
   settingsItemId?: string;
   q?: string;
   status?: string;
+  contactRecordId?: string | null;
 };
 
 export type AppliedAppNav =
@@ -110,6 +118,7 @@ export type AppliedAppNav =
       kind: 'crm';
       module: string;
       contactsSub?: 'CONTACTS' | 'COMPANIES' | 'TASKS';
+      contactRecordId?: string;
       marketingSub?: string;
       dataHealthScope?: 'CRM' | 'ERP';
     }
@@ -162,6 +171,12 @@ export function parseAppLocation(search: string): AppLocationRoute | null {
   if (sub) route.sub = sub;
   if (q) route.q = q;
   if (status) route.status = status;
+  if (tela === CONTACT_RECORD_TELA) {
+    const contato = sanitizeContactRecordId(params.get(APP_CONTACT_QUERY_PARAM));
+    // Página do contato sem id válido volta para a lista de contatos.
+    if (!contato) return { tela: 'CRM_CONTACTS' };
+    route.contato = contato;
+  }
   return route;
 }
 
@@ -211,6 +226,8 @@ export function locationFromNav(nav: AppNavSnapshot): AppLocationRoute | null {
   if (nav.module === 'OVERVIEW_AI') return { tela: 'CRM_OVERVIEW' };
   if (nav.module === 'DEALS_KANBAN') return { tela: 'CRM_DEALS' };
   if (nav.module === 'CONTACTS_COMPANIES') {
+    const contato = sanitizeContactRecordId(nav.contactRecordId || undefined);
+    if (contato) return { tela: CONTACT_RECORD_TELA, contato };
     if (nav.contactsSub === 'COMPANIES') return { tela: 'CRM_COMPANIES' };
     if (nav.contactsSub === 'TASKS') return { tela: 'CRM_TASKS' };
     return { tela: 'CRM_CONTACTS' };
@@ -238,6 +255,10 @@ export function appliedNavFromLocation(route: AppLocationRoute): AppliedAppNav |
   if (tela === 'CRM_OVERVIEW') return { kind: 'crm', module: 'OVERVIEW_AI' };
   if (tela === 'CRM_DEALS') return { kind: 'crm', module: 'DEALS_KANBAN' };
   if (tela === 'CRM_CONTACTS') return { kind: 'crm', module: 'CONTACTS_COMPANIES', contactsSub: 'CONTACTS' };
+  if (tela === CONTACT_RECORD_TELA) {
+    if (!route.contato) return { kind: 'crm', module: 'CONTACTS_COMPANIES', contactsSub: 'CONTACTS' };
+    return { kind: 'crm', module: 'CONTACTS_COMPANIES', contactsSub: 'CONTACTS', contactRecordId: route.contato };
+  }
   if (tela === 'CRM_COMPANIES') return { kind: 'crm', module: 'CONTACTS_COMPANIES', contactsSub: 'COMPANIES' };
   if (tela === 'CRM_TASKS') return { kind: 'crm', module: 'CONTACTS_COMPANIES', contactsSub: 'TASKS' };
   if (tela === 'CRM_MARKETING') {
@@ -289,6 +310,7 @@ export function mergeAppLocationSearch(currentSearch: string, route: AppLocation
       if (route.q) params.set(APP_SEARCH_QUERY_PARAM, route.q);
       if (route.status) params.set(APP_STATUS_QUERY_PARAM, route.status);
     }
+    if (route.contato && route.tela === CONTACT_RECORD_TELA) params.set(APP_CONTACT_QUERY_PARAM, route.contato);
   }
   const search = params.toString();
   return search ? `?${search}` : '';
