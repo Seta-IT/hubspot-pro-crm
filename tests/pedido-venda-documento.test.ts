@@ -174,4 +174,18 @@ describe('Vendas: lupa abre o documento em aba nova', () => {
     assert.match(view, /#1e3a6e/);
     assert.equal(/internalNotes/.test(view), false);
   });
+
+  it('o menu ⋮ tem "Visualizar pedido" abrindo o documento em aba nova, e a tabela não é cortada no celular', () => {
+    const tab = src('src/app/components/ErpGestaoClickTab.tsx');
+    const menu = src('src/app/components/SaleEmitFiscalMenu.tsx');
+    assert.match(menu, /Visualizar pedido/);
+    assert.match(menu, /documentHref/);
+    assert.match(menu, /target="_blank"/);
+    assert.match(tab, /documentHref=\{\`\/interno\/venda\/\$\{encodeURIComponent\(v\.id\)\}\`\}/);
+    // a área principal tem overflow-x-hidden; a listagem de vendas precisa de scroll horizontal
+    assert.match(tab, /overflow-x-auto -mx-3 px-3 sm:mx-0 sm:px-0/);
+    const salesBlock = tab.slice(tab.indexOf("{activeSection === 'VENDAS' && !saleNfePrefill && !editingSaleOrder"));
+    assert.match(salesBlock, /overflow-x-auto -mx-3 px-3 sm:mx-0 sm:px-0/);
+    assert.match(salesBlock, /whitespace-nowrap space-x-1/);
+  });
 });

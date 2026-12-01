@@ -6969,9 +6969,10 @@ export default function ErpGestaoClickTab({
                         </button>
                       </div>
                     </div>
-                    <table className="w-full text-left text-xs">
+                    <div className="overflow-x-auto -mx-3 px-3 sm:mx-0 sm:px-0">
+                    <table className="w-full min-w-[860px] text-left text-xs">
                       <thead className="bg-slate-50 text-slate-500 uppercase text-[10px] border-b">
-                        <tr><th className="py-2 px-3">Código</th><th className="py-2 px-3">Cliente</th><th className="py-2 px-3">Vendedor</th><th className="py-2 px-3">Data</th><th className="py-2 px-3">Situação</th><th className="py-2 px-3">NF-e</th><th className="py-2 px-3 text-right">Valor Total</th><th className="py-2 px-3 text-right">Ações</th></tr>
+                        <tr><th className="py-2 px-3">Código</th><th className="py-2 px-3">Cliente</th><th className="py-2 px-3">Vendedor</th><th className="py-2 px-3">Data</th><th className="py-2 px-3">Situação</th><th className="py-2 px-3">NF-e</th><th className="py-2 px-3 text-right">Valor Total</th><th className="py-2 px-3 text-right whitespace-nowrap">Ações</th></tr>
                       </thead>
                       <tbody className="divide-y">
                         {filteredSales.map((v) => (
@@ -7000,10 +7001,11 @@ export default function ErpGestaoClickTab({
                               })()}
                             </td>
                             <td className="py-2 px-3 text-right font-semibold">{formatBRL(v.totalAmount)}</td>
-                            <td className="py-2 px-3 text-right space-x-1">
+                            <td className="py-2 px-3 text-right whitespace-nowrap space-x-1">
                               <SaleEmitFiscalMenu
                                 sale={v}
                                 invoices={invoices}
+                                documentHref={`/interno/venda/${encodeURIComponent(v.id)}`}
                                 onEmitNfe={(s) => void handleEmitNfeFromSale(s)}
                                 onSoon={(kind) => onShowToast(kind === 'NFCE' ? 'Emissão de NFC-e: em breve.' : 'Emissão de NFS-e: em breve.')}
                               />
@@ -7055,6 +7057,7 @@ export default function ErpGestaoClickTab({
                         ))}
                       </tbody>
                     </table>
+                    </div>
                   </div>
                 )}
               </div>
