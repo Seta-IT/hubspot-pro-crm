@@ -164,6 +164,7 @@ import ProposalNoteDefaultsPage from './ProposalNoteDefaultsPage';
 import ProductNfeWorkspace from './ProductNfeWorkspace';
 import ProductNfeForm from './ProductNfeForm';
 import SaleEmitFiscalMenu, { nfeLabelForSale } from './SaleEmitFiscalMenu';
+import SaleEditForm from './SaleEditForm';
 import type { ProductNfeDraftInput } from '../../modules/erp/product-nfe-engine';
 import { saleOrderFromProposal } from '../../modules/erp/sale-to-product-nfe';
 import { decodeImportFileBytes, MAX_IMPORT_FILE_BYTES } from '../../modules/erp/sebrae-nfe-import-engine';
@@ -711,6 +712,7 @@ export default function ErpGestaoClickTab({
     warnings: string[];
     force: boolean;
   } | null>(null);
+  const [editingSaleOrder, setEditingSaleOrder] = useState<ErpSaleOrder | null>(null);
   const [pdvCustomerName, setPdvCustomerName] = useState<string>(
     companies[0]?.name || "CONSUMIDOR FINAL / BALCÃO SETA TELECOM"
   );
@@ -1925,8 +1927,10 @@ export default function ErpGestaoClickTab({
       }).catch(() => null);
       onShowToast(`Pedido de Venda PV-${showCode(prop)} gerado a partir do orçamento!`);
       setActiveSection("VENDAS");
-      setActiveSubId("VENDAS_TODAS");
+      setActiveSubId(salePayload.saleType === "SERVICO" ? "VENDAS_SERVICOS" : "VENDAS_PRODUTOS");
       setVendasSearch(salePayload.code);
+      setSaleNfePrefill(null);
+      setEditingSaleOrder(salePayload);
       await onRefresh();
       return;
     }
@@ -6732,7 +6736,28 @@ export default function ErpGestaoClickTab({
             />
           )}
 
-          {activeSection === 'VENDAS' && !saleNfePrefill && (() => {
+          {activeSection === 'VENDAS' && !saleNfePrefill && editingSaleOrder && (
+            <SaleEditForm
+              sale={editingSaleOrder}
+              companies={companies}
+              employees={employees}
+              suppliers={suppliers}
+              catalog={catalog}
+              channelOptions={Array.from(new Set([
+                ...(proposals || []).map((p) => p.salesChannel || ''),
+                ...salesOrders.map((s) => s.salesChannel || ''),
+              ].filter(Boolean)))}
+              onCancel={() => setEditingSaleOrder(null)}
+              onSaved={(saved) => {
+                recordUpsertedSaleOrder(saved);
+                setEditingSaleOrder(null);
+                void onRefresh();
+              }}
+              onShowToast={onShowToast}
+            />
+          )}
+
+          {activeSection === 'VENDAS' && !saleNfePrefill && !editingSaleOrder && (() => {
             const isReturnOrder = (v: ErpSaleOrder) =>
               v.saleType === 'DEVOLUCAO' || /cancelad|devol|estorn/i.test(v.status || '');
             const isServiceSale = (v: ErpSaleOrder) =>
@@ -6924,18 +6949,10 @@ export default function ErpGestaoClickTab({
                               />
                               <button
                                 type="button"
-                                onClick={() =>
-                                  openCollectionEditor('salesOrders', `Editar Venda #${v.code}`, v as unknown as Record<string, unknown>, [
-                                    { key: 'code', label: 'Código' },
-                                    { key: 'companyName', label: 'Cliente' },
-                                    { key: 'sellerName', label: 'Vendedor' },
-                                    { key: 'date', label: 'Data' },
-                                    { key: 'saleType', label: 'Modalidade', type: 'select', options: ['PRODUTO', 'SERVICO', 'BALCAO', 'DEVOLUCAO'] },
-                                    { key: 'status', label: 'Situação', type: 'select', options: ['Concretizada', 'Em aberto', 'Devolvida / Estornada', 'Cancelada'] },
-                                    { key: 'itemsSummary', label: 'Itens / Escopo' },
-                                    { key: 'totalAmount', label: 'Valor Total (R$)', type: 'number' },
-                                  ])
-                                }
+                                onClick={() => {
+                                  setSaleNfePrefill(null);
+                                  setEditingSaleOrder(v);
+                                }}
                                 className="px-2.5 py-1 rounded border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-[11px] font-semibold cursor-pointer"
                               >
                                 Editar
