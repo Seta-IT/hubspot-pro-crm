@@ -83,13 +83,24 @@ export const NFE_SAIDA_OPTIONS = [
   { value: 'NA_EMISSAO', label: 'Na emissão' },
   { value: 'DATA_INFORMADA', label: 'Em data informada' },
 ] as const;
+/** finNFe da SEFAZ (TFinNFe): 1=normal, 2=complementar, 3=ajuste, 4=devolução, 5=nota de crédito, 6=nota de débito. */
 export const NFE_FINALIDADE_OPTIONS = [
-  { value: '1', label: 'NF-e normal' },
+  { value: '1', label: 'NF-e normal (padrão)' },
   { value: '2', label: 'NF-e complementar' },
   { value: '3', label: 'NF-e de ajuste' },
   { value: '4', label: 'Devolução de mercadoria' },
+  { value: '5', label: 'Nota de crédito' },
+  { value: '6', label: 'Nota de débito' },
 ] as const;
-export const NFE_FORMA_EMISSAO_OPTIONS = [{ value: '1', label: 'Emissão normal' }] as const;
+/**
+ * Forma de emissão no padrão do GestãoClick (duas opções).
+ * Emissão normal = tpEmis 1; Contingência = tpEmis 6 (SVC-AN), o ambiente de
+ * contingência da SEFAZ usado por este emissor (cUF 35 / SP).
+ */
+export const NFE_FORMA_EMISSAO_OPTIONS = [
+  { value: '1', label: 'Emissão normal (padrão)' },
+  { value: '6', label: 'Contingência' },
+] as const;
 export const NFE_DESTINO_OPTIONS = [
   { value: '1', label: 'Operação interna' },
   { value: '2', label: 'Operação interestadual' },
@@ -220,8 +231,8 @@ export const productNfeDraftSchema = z
         indFinal: z.enum(['0', '1']).default('1'),
         saida: z.enum(['NA_EMISSAO', 'DATA_INFORMADA']).default('NA_EMISSAO'),
         exitDateTime: z.union([z.string().regex(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2})?$/), z.literal('')]).optional().default(''),
-        finNFe: z.enum(['1', '2', '3', '4']).default('1'),
-        tpEmis: z.enum(['1']).default('1'),
+        finNFe: z.enum(['1', '2', '3', '4', '5', '6']).default('1'),
+        tpEmis: z.enum(['1', '6']).default('1'),
         idDest: z.enum(['1', '2', '3']).default('1'),
         indPres: z.enum(['0', '1', '2', '3', '4', '5', '9']).default('1'),
         /** 0 = operação sem intermediador (padrão); 1 = com intermediador/marketplace. */

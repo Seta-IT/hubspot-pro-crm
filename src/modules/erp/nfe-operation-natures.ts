@@ -8,8 +8,8 @@ export type NfeOperationNature = {
   label: string;
   cfopInternal: string;
   cfopInterstate: string;
-  /** 1=Normal, 2=Complementar, 3=Ajuste, 4=Devolução. */
-  finNFe: '1' | '2' | '3' | '4';
+  /** 1=Normal, 2=Complementar, 3=Ajuste, 4=Devolução, 5=Nota de crédito, 6=Nota de débito (TFinNFe). */
+  finNFe: '1' | '2' | '3' | '4' | '5' | '6';
   /** 0=normal, 1=consumidor final. Ausente = não altera o campo. */
   indFinal?: '0' | '1';
 };
@@ -98,7 +98,15 @@ export function natureListLabel(n: NfeOperationNature): string {
 
 export function natureListSubtitle(n: NfeOperationNature): string {
   const fin =
-    n.finNFe === '4' ? 'Finalidade: devolução' : n.finNFe === '1' ? 'Finalidade: normal' : `Finalidade ${n.finNFe}`;
+    n.finNFe === '4'
+      ? 'Finalidade: devolução'
+      : n.finNFe === '1'
+        ? 'Finalidade: normal'
+        : n.finNFe === '5'
+          ? 'Finalidade: nota de crédito'
+          : n.finNFe === '6'
+            ? 'Finalidade: nota de débito'
+            : `Finalidade ${n.finNFe}`;
   const cons = n.indFinal === '1' ? ' · Consumidor final' : '';
   return `CFOP ${dottedCfop(n.cfopInternal)} (interna) / ${dottedCfop(n.cfopInterstate)} (interestadual) · ${fin}${cons}`;
 }
@@ -120,7 +128,7 @@ export function mergeOperationNatures(
       label: String(n.label).trim().toUpperCase().slice(0, 60),
       cfopInternal: String(n.cfopInternal || '').replace(/\D/g, '').slice(0, 4) || '5102',
       cfopInterstate: String(n.cfopInterstate || '').replace(/\D/g, '').slice(0, 4) || '6102',
-      finNFe: n.finNFe === '2' || n.finNFe === '3' || n.finNFe === '4' ? n.finNFe : '1',
+      finNFe: n.finNFe === '2' || n.finNFe === '3' || n.finNFe === '4' || n.finNFe === '5' || n.finNFe === '6' ? n.finNFe : '1',
       ...(n.indFinal === '0' || n.indFinal === '1' ? { indFinal: n.indFinal } : {}),
     });
   };
