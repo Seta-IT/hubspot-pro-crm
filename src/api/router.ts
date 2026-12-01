@@ -479,7 +479,7 @@ import {
   isEmailTemplateRoute,
   sanitizeEmailTemplateJournal,
 } from './email-template-routes';
-import { contactCompanies, dealsForContact } from '../app/lib/contact-record';
+import { contactCompanies, dealsForContact, sanitizeContactRecordId } from '../app/lib/contact-record';
 import { presentContactEmail } from '../modules/data-health/invented-contact-email';
 import { canSeeRecordInScope, getAccessToken, handleMailboxRoute, isMailboxRoute, newMailboxSendLimiter, userFacingClientSendFailure } from './mailbox-routes';
 import { deliverClientEmail, publicClientEmailRelay } from '../modules/email/deliver-client-email';
@@ -4284,39 +4284,48 @@ export class CrmApiRouter {
     query: Record<string, string | undefined>,
     ctx: { trustedInternal: boolean; serviceAccount?: boolean }
   ): ApiResponse {
+    const noStore = { 'Cache-Control': 'no-store, no-cache, must-revalidate, max-age=0', Pragma: 'no-cache' };
+    const denied = (status: number, body: Record<string, unknown>): ApiResponse => ({ status, body, headers: noStore });
+    // Id antes de qualquer leitura (malformado / traversal / grande demais).
+    const safeId = sanitizeContactRecordId(id);
+    if (!safeId) {
+      return denied(400, { error: 'Identificador de contato inválido.', code: 'CONTACT_ID_INVALID' });
+    }
     const contactPerm = this.sessionCrmItemPermission(query, ctx, 'crm.contacts');
     if (!contactPerm.view) {
-      return {
-        status: 403,
-        body: { error: 'Seu perfil não tem permissão para abrir contatos.', code: 'CRM_CONTACTS_FORBIDDEN' },
-      };
+      return denied(403, { error: 'Seu perfil não tem permissão para abrir contatos.', code: 'CRM_CONTACTS_FORBIDDEN' });
     }
-    const contact = this.repo.getContactById(id);
+    const contact = this.repo.getContactById(safeId);
     // Fora da carteira responde igual a inexistente (não revela que o registro existe).
-    if (!contact || !this.sessionCanSeeCrmRecord(query, ctx, { contactId: id })) {
-      return { status: 404, body: { error: 'Contato não encontrado.' } };
+    if (!contact || !this.sessionCanSeeCrmRecord(query, ctx, { contactId: safeId })) {
+      return denied(404, { error: 'Contato não encontrado.' });
     }
     const companyPerm = this.sessionCrmItemPermission(query, ctx, 'crm.companies');
     const dealPerm = this.sessionCrmItemPermission(query, ctx, 'crm.deals_kanban');
     const presented = presentContactEmail(contact);
+    const canSeeCompany = (companyId: string) => this.sessionCanSeeCrmRecord(query, ctx, { companyId });
     const allCompanies = this.repo.listCompanies();
     const companies = companyPerm.view
       ? contactCompanies(presented, allCompanies)
-          .filter((x) => x.primary || this.sessionCanSeeCrmRecord(query, ctx, { companyId: x.company.id }))
+          .filter((x) => canSeeCompany(x.company.id))
           .map((x) => ({ ...x.company, primary: x.primary }))
       : [];
-    const primaryCompany = companyPerm.view && contact.companyId ? this.repo.getCompanyById(contact.companyId) || null : null;
+    const primaryCompany =
+      companyPerm.view && contact.companyId && canSeeCompany(contact.companyId)
+        ? this.repo.getCompanyById(contact.companyId) || null
+        : null;
     const stageNames = new Map<string, string>();
     for (const p of this.repo.listPipelines()) for (const st of p.stages || []) stageNames.set(st.id, st.name);
     const deals = dealPerm.view
-      ? dealsForContact(id, this.repo.listDeals())
+      ? dealsForContact(safeId, this.repo.listDeals())
           .filter((d) => this.sessionCanSeeCrmRecord(query, ctx, { dealId: d.id }))
           .map((d) => ({ ...d, stageName: stageNames.get(d.stageId) || (d as { stageName?: string }).stageName || null }))
       : [];
-    const timeline = this.repo.listTimelineEvents({ contactId: id });
-    const tasks = this.repo.listTasks({ contactId: id });
+    const timeline = this.repo.listTimelineEvents({ contactId: safeId });
+    const tasks = this.repo.listTasks({ contactId: safeId });
     return {
       status: 200,
+      headers: noStore,
       body: {
         data: {
           ...presented,
@@ -6579,7 +6588,17 @@ export class CrmApiRouter {
       // PROPRIOS/EQUIPE); empresas e negócios só entram se o perfil os enxerga.
       const contactRecordMatch = cleanPath.match(/^\/api\/contacts\/([^/]+)\/record$/);
       if (contactRecordMatch && method === 'GET') {
-        return this.contactRecordPage(decodeURIComponent(contactRecordMatch[1]), query, ctx);
+        let rawId = contactRecordMatch[1];
+        try {
+          rawId = decodeURIComponent(rawId);
+        } catch {
+          return {
+            status: 400,
+            headers: { 'Cache-Control': 'no-store, no-cache, must-revalidate, max-age=0', Pragma: 'no-cache' },
+            body: { error: 'Identificador de contato inválido.', code: 'CONTACT_ID_INVALID' },
+          };
+        }
+        return this.contactRecordPage(rawId, query, ctx);
       }
 
       const contactIdMatch = cleanPath.match(/^\/api\/contacts\/([^/]+)$/);

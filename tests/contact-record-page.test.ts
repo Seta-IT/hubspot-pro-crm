@@ -32,6 +32,7 @@ import {
 } from '../src/app/lib/contact-record';
 import { locationFromNav, mergeAppLocationHref, parseAppLocation, appliedNavFromLocation } from '../src/app/lib/app-location';
 import ContactRecordPage, { parseContactRecordResponse, type ContactRecordData } from '../src/app/components/contact-record/ContactRecordPage';
+import { evaluateStiHubRouteProtection, isPublicStiHubPath, isPublicWebFormsPath } from '../src/middleware';
 
 const src = (...parts: string[]) => readFileSync(join(process.cwd(), ...parts), 'utf8');
 const HTTP = { _fromHttpBridge: '1' };
@@ -245,10 +246,12 @@ describe('Página do contato — RBAC no servidor (GET /api/contacts/:id/record)
     return { repo, router, seller, mine, other, deal, company, tok, get };
   }
 
-  it('sem sessão: recusado', async () => {
+  it('sem sessão: 401', async () => {
     const { mine, get } = setup();
     const r = await get(mine.id);
-    assert.ok(r.status === 401 || r.status === 403, String(r.status));
+    assert.equal(r.status, 401);
+    assert.equal((r.body as { code?: string }).code, 'MFA_AUTH_REQUIRED');
+    assert.ok(!JSON.stringify(r.body).includes('paulo.cunha@foxconn.com'));
   });
 
   it('dentro da carteira: 200 com empresa principal, negócio com etapa, timeline e permissões', async () => {
@@ -295,6 +298,76 @@ describe('Página do contato — RBAC no servidor (GET /api/contacts/:id/record)
     const data = (r.body as { data: ContactRecordData }).data;
     assert.deepEqual(data.deals, []);
     assert.equal(data.permissions.canViewDeals, false);
+  });
+
+  it('id malformado ou encoding inválido: 400, sem leitura do registro', async () => {
+    const { get, tok } = setup();
+    const token = tok();
+    const bad = ['a'.repeat(200), 'id com espaço', '<script>', '..'];
+    for (const id of bad) {
+      const r = await get(id, token);
+      assert.equal(r.status, 400, `${id} => ${r.status} ${JSON.stringify(r.body)}`);
+      assert.equal((r.body as { code?: string }).code, 'CONTACT_ID_INVALID');
+    }
+    // Barra no id não casa a rota (não atravessa para outro recurso).
+    const traversal = await get('../etc', token);
+    assert.ok(traversal.status === 400 || traversal.status === 404, String(traversal.status));
+    assert.ok(!JSON.stringify(traversal.body).includes('paulo.cunha'));
+    const malformed = await get('%E0%A4%A', token);
+    assert.equal(malformed.status, 400);
+    assert.equal((malformed.body as { code?: string }).code, 'CONTACT_ID_INVALID');
+    assert.ok(!JSON.stringify(malformed.body).includes('paulo.cunha'));
+  });
+
+  it('empresa associada e negócio fora da carteira não vazam CNPJ nem valor', async () => {
+    const { repo, mine, get, tok, company } = setup();
+    const hiddenCo = repo.createCompany({ name: 'OUTRA SA', domain: 'outra.com.br', cnpj: '12.345.678/0001-99' });
+    repo.updateContact(mine.id, { customProperties: { associatedCompanyIds: [hiddenCo.id] } });
+    const pipe = repo.listPipelines()[0];
+    repo.createDeal({
+      title: 'Segredo do outro dono',
+      value: 888888,
+      contactId: mine.id,
+      companyId: hiddenCo.id,
+      ownerId: 'usr-alguem',
+      pipelineId: pipe.id,
+      stageId: pipe.stages[0].id,
+    } as never);
+    const r = await get(mine.id, tok());
+    assert.equal(r.status, 200, JSON.stringify(r.body).slice(0, 300));
+    const raw = JSON.stringify(r.body);
+    assert.ok(!raw.includes('12.345.678/0001-99'), raw.slice(0, 500));
+    assert.ok(!raw.includes('OUTRA SA'));
+    assert.ok(!raw.includes('Segredo do outro dono'));
+    assert.ok(!raw.includes('888888'));
+    const data = (r.body as { data: ContactRecordData }).data;
+    assert.deepEqual(data.companies.map((c) => c.id), [company.id]);
+    assert.ok(!data.deals.some((d) => d.title === 'Segredo do outro dono'));
+  });
+
+  it('resposta com PII traz Cache-Control no-store e não inclui segredos de credencial', async () => {
+    const { mine, get, tok } = setup();
+    const r = await get(mine.id, tok());
+    assert.equal(r.status, 200);
+    const cc = String((r.headers || {})['Cache-Control'] || '');
+    assert.match(cc, /no-store/);
+    const raw = JSON.stringify(r.body);
+    assert.doesNotMatch(raw, /passwordHash|totpSecret|accessToken|refreshToken/i);
+  });
+
+  it('GET /api/contacts/:id/record não é rota pública do middleware', () => {
+    const paths = [
+      '/api/contacts/c-1/record',
+      '/api/contacts/form-site-contato/record',
+      '/api/public/forms/c-1/record',
+    ];
+    for (const p of paths) {
+      assert.equal(isPublicStiHubPath(p, 'GET'), false, p);
+      assert.equal(isPublicWebFormsPath(p, 'GET'), false, p);
+      const ev = evaluateStiHubRouteProtection({ pathname: p, method: 'GET', sessionToken: null });
+      assert.equal(ev.allowed, false, p);
+      assert.ok(ev.statusCode === 401 || ev.redirectTo, p);
+    }
   });
 
   it('resposta 403/404 vira estado de bloqueio na tela', () => {
