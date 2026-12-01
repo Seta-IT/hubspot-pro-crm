@@ -19,6 +19,7 @@ import type {
   NfseTaxApportionment,
 } from '../../db/types';
 import { validateCnpj, validateCpf } from '../data-health/validators';
+import { DEFAULT_NFE_ADDITIONAL_INFO, ensureNfeInfContribuinteCpl } from './nfe-inf-cpl';
 
 export const FISCAL_ENVIRONMENTS: readonly FiscalEnvironment[] = ['HOMOLOGACAO', 'PRODUCAO'];
 
@@ -79,8 +80,8 @@ export const NFSE_TAX_APPORTIONMENT_LABELS: Record<NfseTaxApportionment, string>
   FORA_DO_SN: 'Tributos federais e municipal fora do Simples Nacional',
 };
 
-export const DEFAULT_NFE_ADDITIONAL_INFO =
-  'Empresa ME ou EPP optante pelo simples nacional, não gera direito a crédito fiscal de ISS e IPI';
+export { DEFAULT_NFE_ADDITIONAL_INFO, ensureNfeInfContribuinteCpl, NFE_INF_CONTRIBUINTE_CPL } from './nfe-inf-cpl';
+
 
 /** Padrão do ERP: tudo em HOMOLOGAÇÃO; séries e opções iguais às do GestaoClick. */
 export function createDefaultFiscalDocumentSettings(): FiscalDocumentSettings {
@@ -343,7 +344,7 @@ function numbering(modelo: string, serie: string, peek: FiscalPeekFn): FiscalNum
 export function toFiscalSettingsView(settings: FiscalDocumentSettings, cfg: GestaoClickConfig | null | undefined, peek: FiscalPeekFn) {
   const { csc, ...nfceRest } = settings.nfce;
   return {
-    nfe: { ...settings.nfe, numbering: numbering(FISCAL_MODEL_NFE, settings.nfe.serie, peek) },
+    nfe: { ...settings.nfe, additionalInfo: ensureNfeInfContribuinteCpl(settings.nfe.additionalInfo), numbering: numbering(FISCAL_MODEL_NFE, settings.nfe.serie, peek) },
     nfce: {
       ...nfceRest,
       cscConfigured: Boolean(csc),

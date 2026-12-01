@@ -14,6 +14,7 @@ import { CrmApiRouter } from '../src/api/router';
 import { signStiHubSessionToken } from '../src/app/lib/auth';
 import { ErpFiscalInvoice } from '../src/db/types';
 import { FISCAL_PRODUCTION_CONFIRMATION } from '../src/modules/erp/fiscal-settings';
+import { NFE_INF_CONTRIBUINTE_CPL } from '../src/modules/erp/nfe-inf-cpl';
 import { calculateBrazilianTaxBreakdown } from '../src/modules/erp/erp-tax-engine';
 import { computeNfeAccessKeyDv } from '../src/modules/erp/sebrae-nfe-import-engine';
 import {
@@ -369,5 +370,58 @@ describe('NF-e de produtos — Finalidade e Forma de emissão', () => {
     assert.match(form, /backgroundColor: NAVY/);
     assert.match(form, /<Flag className="w-5 h-5"/);
     assert.match(form, /<Zap className="w-5 h-5"/);
+  });
+});
+
+describe('NF-e de produtos — informações complementares (infCpl)', () => {
+  function infCplFromXml(xml: string): string {
+    const m = xml.match(/<infCpl>([\s\S]*?)<\/infCpl>/);
+    assert.ok(m, 'XML deve ter <infCpl>');
+    return m![1];
+  }
+
+  it('GET /context pré-preenche o texto literal, inclusive se a configuração ainda tiver o aviso legado', async () => {
+    const { repo, router } = setup();
+    const current = repo.getFiscalDocumentSettings();
+    repo.saveFiscalDocumentSettings(
+      { ...current, nfe: { ...current.nfe, additionalInfo: 'Empresa ME ou EPP optante pelo simples nacional, não gera direito a crédito fiscal de ISS e IPI' } },
+      'teste'
+    );
+    const r = await router.dispatch({ method: 'GET', path: `${PATH}/context`, query: admin() });
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+    const info = (r.body as { data: { additionalInfo: string } }).data.additionalInfo;
+    assert.equal(info, NFE_INF_CONTRIBUINTE_CPL);
+  });
+
+  it('rascunho com campo vazio grava o literal no formulário e no XML (infCpl / infAdic)', async () => {
+    const { repo, router } = setup();
+    const cnpjBefore = repo.getErpOverview().gestaoClickConfig.companyCnpj;
+    const r = await create(router, draft({ additionalInfo: { complementary: '' } }));
+    assert.equal(r.status, 201, JSON.stringify(r.body));
+    const inv = (r.body as { data: ErpFiscalInvoice }).data;
+    const form = inv.productNfe!.form as { additionalInfo?: { complementary?: string } };
+    assert.equal(form.additionalInfo?.complementary, NFE_INF_CONTRIBUINTE_CPL);
+    assert.equal(infCplFromXml(inv.productNfe!.xmlContent), NFE_INF_CONTRIBUINTE_CPL);
+    assert.match(inv.productNfe!.xmlContent, /<infAdic>[\s\S]*<infCpl>/);
+    assert.equal(repo.getErpOverview().gestaoClickConfig.companyCnpj, cnpjBefore, 'Trava Fiscal: CNPJ do emitente não muda');
+  });
+
+  it('observações já informadas ficam depois do literal, separadas por " - ", sem apagar nem duplicar o aviso legado', async () => {
+    const { router } = setup();
+    const withObs = await create(router, draft({ additionalInfo: { complementary: 'Pedido PV-4735 da Foxconn' } }));
+    assert.equal(withObs.status, 201, JSON.stringify(withObs.body));
+    const xmlObs = (withObs.body as { data: ErpFiscalInvoice }).data.productNfe!.xmlContent;
+    assert.equal(infCplFromXml(xmlObs), `${NFE_INF_CONTRIBUINTE_CPL} - Pedido PV-4735 da Foxconn`);
+
+    const legacy = await create(
+      router,
+      draft({ additionalInfo: { complementary: 'Empresa ME ou EPP optante pelo simples nacional, não gera direito a crédito fiscal de ISS e IPI' } })
+    );
+    assert.equal(legacy.status, 201, JSON.stringify(legacy.body));
+    assert.equal(infCplFromXml((legacy.body as { data: ErpFiscalInvoice }).data.productNfe!.xmlContent), NFE_INF_CONTRIBUINTE_CPL);
+
+    const already = await create(router, draft({ additionalInfo: { complementary: NFE_INF_CONTRIBUINTE_CPL } }));
+    assert.equal(already.status, 201, JSON.stringify(already.body));
+    assert.equal(infCplFromXml((already.body as { data: ErpFiscalInvoice }).data.productNfe!.xmlContent), NFE_INF_CONTRIBUINTE_CPL);
   });
 });

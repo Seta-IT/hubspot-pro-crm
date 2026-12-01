@@ -178,6 +178,7 @@ import {
   productNfeWarnings,
   type ProductNfeDraft,
 } from '../modules/erp/product-nfe-engine';
+import { ensureNfeInfContribuinteCpl } from '../modules/erp/nfe-inf-cpl';
 import type { DraftEmitterAddress } from '../modules/erp/sebrae-nfe-import-engine';
 
 /** Identidade reservada a contas de servico (id svc-* ou e-mail @servico.sti-hub). */
@@ -7416,6 +7417,13 @@ export class CrmRepository {
 
     const cfg = erp.gestaoClickConfig;
     const taxRegime = cfg.taxRegime;
+    draft = {
+      ...draft,
+      additionalInfo: {
+        ...draft.additionalInfo,
+        complementary: ensureNfeInfContribuinteCpl(draft.additionalInfo?.complementary),
+      },
+    };
     const totals = computeProductNfeTotals(draft, taxRegime);
     const emitter = {
       emitterName: cfg.companyLegalName,

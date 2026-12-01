@@ -36,6 +36,7 @@ import {
   respTecFromEmitter,
   type NfeEmitterData,
 } from '../src/modules/erp/sefaz/nfe-xml-builder';
+import { NFE_INF_CONTRIBUINTE_CPL } from '../src/modules/erp/nfe-inf-cpl';
 import { signXml, verifyXmlSignature } from '../src/modules/erp/sefaz/xml-signer';
 import {
   buildMtlsAgentOptions,
@@ -673,5 +674,15 @@ describe('SEFAZ — rotas (homologação, alçada fiscal + 2FA)', () => {
     assert.equal(repo.getProductNfeInvoice(inv.id)!.status, 'EMITIDA');
     repo.reconcileClientState({ deletedInvoiceIds: [inv.id] } as never, { canIssueFiscalDocuments: true });
     assert.ok(repo.getProductNfeInvoice(inv.id), 'nota transmitida não é excluída pelo journal');
+  });
+});
+
+describe('SEFAZ — infCpl do contribuinte no XML de transmissão', () => {
+  it('o XML compacto leva o literal no início de infCpl, antes da observação do pedido', () => {
+    const { xml } = buildSigned();
+    const m = xml.match(/<infCpl>([\s\S]*?)<\/infCpl>/);
+    assert.ok(m, 'XML de transmissão deve ter <infCpl>');
+    assert.equal(m![1], `${NFE_INF_CONTRIBUINTE_CPL} - Pedido 123 - teste de homologacao.`);
+    assert.match(xml, /<infAdic><infCpl>/);
   });
 });

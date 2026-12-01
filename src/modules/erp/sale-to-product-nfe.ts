@@ -56,6 +56,7 @@ import type {
   FiscalEnvironment,
 } from '../../db/types';
 import { z } from 'zod';
+import { ensureNfeInfContribuinteCpl } from './nfe-inf-cpl';
 import {
   crtFromRegime,
   productNfeDraftSchema,
@@ -513,7 +514,7 @@ export function mapSaleToProductNfeDraft(sale: ErpSaleOrder, ctx: MapSaleToNfeCo
     },
     totals: { discountValue: 0, adjustedTotal: null },
     additionalInfo: {
-      complementary: ctx.additionalInfo || '',
+      complementary: ensureNfeInfContribuinteCpl(ctx.additionalInfo || ''),
       fisco: '',
     },
   };

@@ -79,6 +79,7 @@ import {
   type NfeOperationNature,
 } from '../../modules/erp/nfe-operation-natures';
 import { applyCepLookup, digitsCep, fetchCepFromViaCep, type CepAddressFields } from '../../modules/erp/cep-lookup';
+import { ensureNfeInfContribuinteCpl, NFE_INF_CONTRIBUINTE_CPL } from '../../modules/erp/nfe-inf-cpl';
 
 const NAVY = '#1e3a6e';
 const inputCls = 'w-full px-3 py-2 rounded border border-slate-300 text-xs bg-white focus:outline-none focus:ring-2 focus:ring-[#1e3a6e]/30';
@@ -643,7 +644,7 @@ export default function ProductNfeForm({
   const [adjusting, setAdjusting] = useState(false);
   const [adjustedTotal, setAdjustedTotal] = useState<string>('');
   const [showOtherValues, setShowOtherValues] = useState(false);
-  const [infCpl, setInfCpl] = useState('');
+  const [infCpl, setInfCpl] = useState(NFE_INF_CONTRIBUINTE_CPL);
   const [infFisco, setInfFisco] = useState('');
 
   useEffect(() => {
@@ -658,7 +659,7 @@ export default function ProductNfeForm({
         }
         const c = j.data as NfeContext;
         setCtx(c);
-        setInfCpl((prev) => prev || c.additionalInfo || '');
+        setInfCpl((prev) => ensureNfeInfContribuinteCpl(prev || c.additionalInfo || ''));
         setItems((prev) => prev.map((it) => (it.description ? it : { ...it, icmsCode: suggestIcmsCode(c.taxRegime) })));
       })
       .catch(() => alive && setCtxError('Falha ao carregar as Configurações Fiscais.'));
@@ -762,7 +763,7 @@ export default function ProductNfeForm({
     if (typeof tr.freightValue === 'number') setFreight(fmtNum(tr.freightValue));
     setHasPayment(Boolean(tr.hasPayment));
     if (tr.payment) setPayment({ tPag: tr.payment.tPag, amount: tr.payment.amount != null ? fmtNum(tr.payment.amount) : '' });
-    if (initialDraft.additionalInfo?.complementary) setInfCpl(initialDraft.additionalInfo.complementary);
+    setInfCpl((prev) => ensureNfeInfContribuinteCpl(initialDraft.additionalInfo?.complementary || prev));
     if (initialDraft.additionalInfo?.fisco) setInfFisco(initialDraft.additionalInfo.fisco);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- hidrata uma vez a partir do pré-preenchimento da venda
   }, [initialDraft]);

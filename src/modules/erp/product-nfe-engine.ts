@@ -15,6 +15,7 @@
 import { z } from 'zod';
 import type { ErpTaxBreakdown, ErpTaxRegime, FiscalEnvironment } from '../../db/types';
 import { calculateBrazilianTaxBreakdown } from './erp-tax-engine';
+import { ensureNfeInfContribuinteCpl } from './nfe-inf-cpl';
 import {
   MOC,
   SEFAZ_XML_DRAFT_NOTICE,
@@ -887,9 +888,9 @@ ${det}
         </detPag>
       </pag>
 ${
-    draft.additionalInfo.fisco.trim() || draft.additionalInfo.complementary.trim()
+    draft.additionalInfo.fisco.trim() || ensureNfeInfContribuinteCpl(draft.additionalInfo.complementary)
       ? `      <infAdic>${draft.additionalInfo.fisco.trim() ? `\n        <infAdFisco>${x(draft.additionalInfo.fisco, 2000)}</infAdFisco>` : ''}${
-          draft.additionalInfo.complementary.trim() ? `\n        <infCpl>${x(draft.additionalInfo.complementary, MOC.infCpl)}</infCpl>` : ''
+          ensureNfeInfContribuinteCpl(draft.additionalInfo.complementary) ? `\n        <infCpl>${x(ensureNfeInfContribuinteCpl(draft.additionalInfo.complementary), MOC.infCpl)}</infCpl>` : ''
         }
       </infAdic>\n`
       : ''

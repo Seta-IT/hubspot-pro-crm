@@ -14,6 +14,7 @@ import { signStiHubSessionToken } from '../src/app/lib/auth';
 import { ErpImportDeclarationInfo } from '../src/db/types';
 import { RawImportItemDraft } from '../src/modules/erp/sebrae-nfe-import-engine';
 import { maskCsc, normalizeCpfOrCnpj, FISCAL_PRODUCTION_CONFIRMATION } from '../src/modules/erp/fiscal-settings';
+import { NFE_INF_CONTRIBUINTE_CPL } from '../src/modules/erp/nfe-inf-cpl';
 
 const ROOT = path.resolve(__dirname, '..', '..');
 const PATH = '/api/erp/fiscal-settings';
@@ -94,7 +95,7 @@ describe('Configurações Fiscais — ambiente padrão HOMOLOGAÇÃO', () => {
     assert.equal(v.nfse.standard, 'INTEGRADORA');
     assert.equal(v.nfse.operationNature, 'TRIBUTAVEL_NAO_RETER_PIS_COFINS');
     assert.equal(v.nfse.specialRegime, 'MEEPP');
-    assert.match(v.nfe.additionalInfo, /optante pelo simples nacional/i);
+    assert.equal(v.nfe.additionalInfo, NFE_INF_CONTRIBUINTE_CPL);
     assert.equal(v.certificate.status, 'NAO_CONFIGURADO');
     assert.equal(v.certificate.uploadEnabled, true, 'upload na tela Configurações > Certificado digital');
     assert.match(String((v.certificate as { note?: string }).note), /Certificado digital/);

@@ -219,6 +219,7 @@ import { buildIssuedInvoiceEmailPayload, findLinkedRentalContract } from '../lib
 import { buildContractEmailPayload } from '../lib/contract-email-payload';
 import { assignInternalFlowHref, hrefAfterProposalSave, stripConsumedSendParams } from '../lib/proposal-validity-return';
 import { isIssuedInvoiceStatus } from '../../modules/erp/invoice-send-attachments';
+import { productNfeComplementaryFromStored } from '../../modules/erp/nfe-inf-cpl';
 import {
   countRecordUsage,
   formatRecordUsageText,
@@ -8484,6 +8485,17 @@ export default function ErpGestaoClickTab({
                   <span>CST PIS/COFINS: <strong>{selectedInvoiceForPrint.cstPisCofins || "01"}</strong></span>
                 </div>
               </div>
+
+              {selectedInvoiceForPrint.productNfe && (
+                  <div className="p-3 rounded-[4px] bg-white border border-slate-200 space-y-1.5" data-testid="nfe-dados-adicionais">
+                    <div className="font-semibold text-[#1e3a6e] uppercase text-[10px] tracking-wide">
+                      Dados adicionais — Informações complementares
+                    </div>
+                    <p className="text-[11px] text-slate-700 leading-snug whitespace-pre-wrap">
+                      {productNfeComplementaryFromStored(selectedInvoiceForPrint.productNfe)}
+                    </p>
+                  </div>
+              )}
 
               <div className="p-3 rounded-[4px] bg-white border border-slate-200 space-y-2">
                 <div className="flex items-center justify-between">
