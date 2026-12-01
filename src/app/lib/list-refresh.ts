@@ -17,7 +17,7 @@ export const CRM_LISTING_URL: Record<CrmListingKey, string> = {
   contacts: '/api/contacts',
   companies: '/api/companies',
   deals: '/api/deals',
-  tickets: '/api/tickets?limit=500',
+  tickets: '/api/tickets',
 };
 
 export const ERP_COLLECTION_URL: Record<ErpCollectionKey, string> = {
@@ -70,3 +70,32 @@ export async function fetchListingData<T = unknown>(
   const parsed = parseListingData<T>(json);
   return { ...parsed, ok: true, status: res.status };
 }
+
+/** Recarrega a lista de chamados em páginas de 500 (teto da API), para não cortar o Kanban. */
+export async function fetchAllTicketPages<T = unknown>(
+  params?: { pipelineId?: string }
+): Promise<{ data: T[]; total: number; ok: boolean; status: number; raw: Record<string, unknown> | null }> {
+  const pageSize = 500;
+  const collected: T[] = [];
+  let total = 0;
+  let raw: Record<string, unknown> | null = null;
+  let status = 200;
+  for (let offset = 0, pages = 0; pages < 40; pages += 1, offset += pageSize) {
+    const q = new URLSearchParams();
+    q.set('limit', String(pageSize));
+    q.set('offset', String(offset));
+    if (params?.pipelineId && params.pipelineId !== 'ALL') q.set('pipelineId', params.pipelineId);
+    const result = await fetchListingData<T>(`/api/tickets?${q.toString()}`);
+    if (!result.ok) {
+      return { data: collected, total: collected.length, ok: false, status: result.status, raw: result.raw };
+    }
+    collected.push(...result.data);
+    total = result.total;
+    raw = result.raw;
+    status = result.status;
+    const hasMore = Boolean(result.raw && (result.raw as { hasMore?: boolean }).hasMore);
+    if (!hasMore || result.data.length === 0 || collected.length >= total) break;
+  }
+  return { data: collected, total, ok: true, status, raw };
+}
+

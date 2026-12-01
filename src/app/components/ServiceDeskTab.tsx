@@ -1,8 +1,11 @@
 'use client';
 
 import ListRefreshButton from './ListRefreshButton';
+import { isSetaDeskFinancePipeline } from '../../db/setadesk-attachment-storage';
+import { computeRealtimeTicketSla, computeRealtimeTicketsAndKpis } from '../../modules/setadesk/sla';
+import { buildTicketThread, type TicketThreadEmail } from '../../modules/setadesk/ticket-thread';
 import { contactEmailForRead, displayContactEmail } from '../../modules/data-health/invented-contact-email';
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Ticket,
   AlertTriangle,
@@ -81,6 +84,7 @@ export interface EnrichedServiceTicket extends ServiceTicket {
   remainingFirstResponseMinutes?: number;
   firstResponseMinutesTaken?: number | null;
   resolutionMinutesTaken?: number | null;
+  emailMessages?: TicketThreadEmail[] | null;
 }
 
 export interface ServiceDeskKpis {
@@ -154,8 +158,8 @@ interface ServiceDeskTabProps {
 }
 
 const STATUS_COLUMNS: Array<{ id: TicketStatus; label: string; color: string }> = [
-  { id: 'OPEN', label: 'Aberto (Fila NOC N1/N2)', color: 'border-blue-400 bg-blue-50/40' },
-  { id: 'IN_PROGRESS', label: 'Em Atendimento NOC / Campo', color: 'border-amber-400 bg-amber-50/40' },
+  { id: 'OPEN', label: 'Aberto', color: 'border-blue-400 bg-blue-50/40' },
+  { id: 'IN_PROGRESS', label: 'Em Atendimento / Campo', color: 'border-amber-400 bg-amber-50/40' },
   {
     id: 'WAITING_CUSTOMER',
     label: 'Aguardando Cliente (SLA Pausado)',
@@ -172,11 +176,10 @@ function computeLiveSlaCountdown(
   label: string;
   shortLabel: string;
   badgeCls: string;
+  slaResolutionDueAt: string;
+  slaFirstResponseDueAt: string;
 } {
-  const createdMs = new Date(ticket.createdAt).getTime() || nowMs;
-  const resolveDueMs = new Date(ticket.slaResolutionDueAt).getTime() || nowMs;
-  const firstRespDueMs = new Date(ticket.slaFirstResponseDueAt).getTime() || nowMs;
-
+  const sla = computeRealtimeTicketSla(ticket, new Date(nowMs));
   const formatDuration = (mins: number) => {
     const abs = Math.abs(Math.round(mins));
     const h = Math.floor(abs / 60);
@@ -190,11 +193,10 @@ function computeLiveSlaCountdown(
   };
 
   if (ticket.status === 'RESOLVED' || ticket.status === 'CLOSED') {
-    const resolvedMs = ticket.resolvedAt ? new Date(ticket.resolvedAt).getTime() : nowMs;
-    const takenMins = Math.max(1, Math.round((resolvedMs - createdMs) / 60000));
-    const breached = resolvedMs > resolveDueMs;
+    const takenMins = sla.resolutionMinutesTaken || 1;
+    const breached = sla.slaStatus === 'BREACHED';
     return {
-      slaStatus: breached ? 'BREACHED' : 'ON_TRACK',
+      slaStatus: sla.slaStatus,
       label: breached
         ? `Resolvido fora do SLA (${formatDuration(takenMins)})`
         : `Cumprido em ${formatDuration(takenMins)}`,
@@ -202,32 +204,31 @@ function computeLiveSlaCountdown(
       badgeCls: breached
         ? 'bg-rose-100 text-rose-700 border-rose-300'
         : 'bg-emerald-50 text-emerald-700 border-emerald-200',
+      slaResolutionDueAt: sla.slaResolutionDueAt,
+      slaFirstResponseDueAt: sla.slaFirstResponseDueAt,
     };
   }
 
-  const remainingMs = resolveDueMs - nowMs;
-  const remainingMins = Math.round(remainingMs / 60000);
-  const totalWindowMs = Math.max(1, resolveDueMs - createdMs);
-
-  if (remainingMs < 0 || (!ticket.firstRespondedAt && nowMs > firstRespDueMs)) {
+  const remainingMins = sla.remainingResolutionMinutes;
+  if (sla.slaStatus === 'BREACHED') {
     return {
       slaStatus: 'BREACHED',
       label: `SLA Violado há ${formatDuration(remainingMins)}`,
       shortLabel: `Violado há ${formatDuration(remainingMins)}`,
       badgeCls: 'bg-rose-100 text-rose-700 border-rose-300',
+      slaResolutionDueAt: sla.slaResolutionDueAt,
+      slaFirstResponseDueAt: sla.slaFirstResponseDueAt,
     };
   }
 
-  if (
-    remainingMs <= totalWindowMs * 0.25 ||
-    remainingMs <= 60 * 60 * 1000 ||
-    (!ticket.firstRespondedAt && firstRespDueMs - nowMs <= 30 * 60 * 1000)
-  ) {
+  if (sla.slaStatus === 'AT_RISK') {
     return {
       slaStatus: 'AT_RISK',
       label: `SLA em Risco • ${formatDuration(remainingMins)} restantes`,
       shortLabel: `${formatDuration(remainingMins)} restantes`,
       badgeCls: 'bg-amber-100 text-amber-800 border-amber-300',
+      slaResolutionDueAt: sla.slaResolutionDueAt,
+      slaFirstResponseDueAt: sla.slaFirstResponseDueAt,
     };
   }
 
@@ -236,12 +237,14 @@ function computeLiveSlaCountdown(
     label: `No Prazo • ${formatDuration(remainingMins)} restantes`,
     shortLabel: `${formatDuration(remainingMins)} restantes`,
     badgeCls: 'bg-emerald-50 text-emerald-700 border-emerald-200',
+    slaResolutionDueAt: sla.slaResolutionDueAt,
+    slaFirstResponseDueAt: sla.slaFirstResponseDueAt,
   };
 }
 
 export default function ServiceDeskTab({
   tickets,
-  kpis,
+  kpis: _kpis,
   contacts,
   companies,
   rentalContracts = [],
@@ -314,7 +317,7 @@ export default function ServiceDeskTab({
   const [slaFilter, setSlaFilter] = useState<string>('ALL');
   const [queueFilter, setQueueFilter] = useState<string>('ALL');
   const [categoryFilter, setCategoryFilter] = useState<string>('ALL');
-  const [pipelineFilter, setPipelineFilter] = useState<string>('ALL');
+  const [pipelineFilter, setPipelineFilter] = useState<string>('pl-tec');
   const [pipelines, setPipelines] = useState<SetaDeskPipeline[]>([]);
   const [canManagePipelines, setCanManagePipelines] = useState(false);
   const [showPipelinesModal, setShowPipelinesModal] = useState(false);
@@ -332,8 +335,15 @@ export default function ServiceDeskTab({
   );
   const ticketDialogRef = useRef<HTMLDivElement>(null);
   const emailModalOpenRef = useRef(false);
-  const closeTicketDialog = () => setSelectedTicketId(null);
+  const closeTicketDialog = () => {
+    setSelectedTicketId(null);
+    setTicketDetail(null);
+    setTicketActionError(null);
+    setDeletingTicket(false);
+  };
   const [ticketDetail, setTicketDetail] = useState<EnrichedServiceTicket | null>(null);
+  const [ticketActionError, setTicketActionError] = useState<string | null>(null);
+  const [deletingTicket, setDeletingTicket] = useState(false);
 
   useEffect(() => {
     if (initialSelectedTicketId) {
@@ -444,6 +454,12 @@ export default function ServiceDeskTab({
         setPipelines(all);
         setCanManagePipelines(Boolean(json.canManage));
         if (list[0] && !newPipelineId) setNewPipelineId(list[0].id);
+        setPipelineFilter((current) => {
+          if (current === 'ALL') return current;
+          if (all.some((p) => p.id === current)) return current;
+          const preferred = all.find((p) => p.id === 'pl-tec') || list[0];
+          return preferred ? preferred.id : current;
+        });
       } catch {
         // lista local vazia: o filtro simplesmente nao aparece
       }
@@ -454,8 +470,24 @@ export default function ServiceDeskTab({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  useEffect(() => {
+    if (pipelineFilter !== 'ALL') setNewPipelineId(pipelineFilter);
+  }, [pipelineFilter]);
+
+
+  const pipelineTickets = useMemo(
+    () => (pipelineFilter === 'ALL' ? tickets : tickets.filter((t) => t.pipelineId === pipelineFilter)),
+    [tickets, pipelineFilter]
+  );
+  const scopedKpis = useMemo(
+    () => computeRealtimeTicketsAndKpis(pipelineTickets, new Date(nowMs)).kpis,
+    [pipelineTickets, nowMs]
+  );
   const allQueues = Array.from(
-    new Set([...SETA_NOC_QUEUES, ...tickets.map((t) => t.assignee).filter(Boolean)])
+    new Set([
+      ...(pipelineFilter === 'pl-fin' ? [] : SETA_NOC_QUEUES),
+      ...pipelineTickets.map((t) => t.assignee).filter(Boolean),
+    ])
   );
 
   const normTicketStr = (v: unknown) => normalizeTicketSearchText(v);
@@ -521,8 +553,17 @@ export default function ServiceDeskTab({
           ...(listedTicket || ticketDetail),
           ...ticketDetail,
           comments: ticketDetail.comments || listedTicket?.comments || [],
+          emailMessages: ticketDetail.emailMessages || listedTicket?.emailMessages || [],
         }
       : listedTicket;
+
+  const ticketThread = useMemo(
+    () =>
+      activeTicket
+        ? buildTicketThread(activeTicket, activeTicket.emailMessages || [])
+        : [],
+    [activeTicket]
+  );
 
   // SetaDesk: registra a primeira abertura do chamado (aviso "estamos analisando" nos chamados
   // abertos por e-mail). POST explicito ao abrir o modal, uma vez por chamado nesta sessao da tela;
@@ -618,7 +659,7 @@ export default function ServiceDeskTab({
 
   const getCategoryLabel = (cat: TicketCategory) => {
     const map: Record<TicketCategory, string> = {
-      INCIDENT: 'Incidente NOC / Link / Voz',
+      INCIDENT: 'Incidente / Link / Voz',
       SUPPORT: 'Suporte Técnico / RMA Locação',
       BUG: 'Falha Core / Entroncamento E1',
       BILLING: 'Faturamento & Contratos SV 31',
@@ -681,7 +722,7 @@ export default function ServiceDeskTab({
     const contractObj = rentalContracts.find((c) => c.id === newContractId);
     await onCreateTicket({
       subject: newSubject.trim(),
-      description: newDesc.trim() || 'Chamado técnico registrado via Console NOC Seta Telecom.',
+      description: newDesc.trim() || 'Chamado registrado via STI HUB Desk Service.',
       category: newCategory,
       priority: newPriority,
       channel: newChannel,
@@ -713,6 +754,27 @@ export default function ServiceDeskTab({
       null
     : null;
 
+  const isFinanceTicket = Boolean(
+    activeTicket && isSetaDeskFinancePipeline({ pipelineId: activeTicket.pipelineId })
+  );
+  const activeTicketSla = activeTicket ? computeLiveSlaCountdown(activeTicket, nowMs) : null;
+
+  const handleDeleteActiveTicket = async () => {
+    if (!onDeleteTicket || !activeTicket || deletingTicket) return;
+    setTicketActionError(null);
+    setDeletingTicket(true);
+    try {
+      await onDeleteTicket(activeTicket.id);
+      closeTicketDialog();
+    } catch (err) {
+      setTicketActionError(
+        err instanceof Error && err.message ? err.message : 'Não foi possível excluir o chamado.'
+      );
+    } finally {
+      setDeletingTicket(false);
+    }
+  };
+
   const renderChamadosSidebarInner = (isMobileDrawer = false) => {
     const closeMobile = () => setChamadosMobileDrawerOpen(false);
     return (
@@ -732,7 +794,7 @@ export default function ServiceDeskTab({
                 MÓDULO • STI HUB DESK SERVICE
               </span>
               <span className="text-[10px] text-slate-500 font-semibold block truncate">
-                NOC 24x7, Filas &amp; RMA Locação
+                Filas e RMA Locação
               </span>
             </button>
             {isMobileDrawer ? (
@@ -787,10 +849,10 @@ export default function ServiceDeskTab({
               </button>
             </div>
 
-            {/* BLOCO 2: ATENDIMENTO & FILAS NOC */}
+            {/* BLOCO 2: ATENDIMENTO E FILAS */}
             <div className="space-y-0.5">
               <div className="px-2.5 pb-1 text-[9px] font-semibold uppercase tracking-wider text-slate-400">
-                ATENDIMENTO &amp; FILAS NOC
+                ATENDIMENTO E FILAS
               </div>
               <div className="rounded-md">
                 <button
@@ -828,7 +890,7 @@ export default function ServiceDeskTab({
                           : 'bg-slate-200/80 text-slate-600'
                       }`}
                     >
-                      {tickets.length}
+                      {pipelineTickets.length}
                     </span>
                     {queuesAccordionOpen ? (
                       <ChevronDown className="w-3.5 h-3.5 shrink-0" />
@@ -859,7 +921,7 @@ export default function ServiceDeskTab({
                       },
                       {
                         id: 'NOC_24X7',
-                        label: 'Fila NOC 24x7 (N1)',
+                        label: 'Fila N1',
                         active:
                           chamadosMacroTab === 'OPERATIONS' &&
                           queueFilter === SETA_NOC_QUEUES[0],
@@ -1000,8 +1062,8 @@ export default function ServiceDeskTab({
         </div>
 
         <div className="p-2.5 border-t border-slate-200 bg-white text-[10px] text-slate-500 space-y-0.5">
-          <div className="font-semibold text-accent">STI HUB DESK SERVICE • NOC 24x7</div>
-          <div>SLA no Prazo: {kpis.slaComplianceRate}%</div>
+          <div className="font-semibold text-accent">STI HUB DESK SERVICE</div>
+          <div>SLA no Prazo: {scopedKpis.slaComplianceRate}%</div>
           <div>5 Filas Operacionais Telecom</div>
         </div>
       </>
@@ -1038,7 +1100,7 @@ export default function ServiceDeskTab({
               }}
               className="font-semibold text-accent hover:underline cursor-pointer"
             >
-              STI HUB Desk Service (NOC 24x7)
+              STI HUB Desk Service
             </button>
             <ChevronRight className="w-3.5 h-3.5 text-slate-400" />
             <span className="font-semibold text-slate-700">
@@ -1048,7 +1110,7 @@ export default function ServiceDeskTab({
                   ? 'Data Health (Chamados)'
                   : linkedOsOnlyFilter
                     ? 'Ordens de Serviço Vinculadas'
-                    : 'Operação de Chamados & Filas NOC'}
+                    : 'Operação de Chamados e Filas'}
             </span>
           </div>
         </div>
@@ -1057,7 +1119,7 @@ export default function ServiceDeskTab({
           {[
             {
               id: 'OPERATIONS' as const,
-              label: `Operação de Chamados & Filas NOC (${tickets.length})`,
+              label: `Operação de Chamados e Filas (${pipelineTickets.length})`,
             },
             {
               id: 'DASHBOARD_CHAMADOS' as const,
@@ -1104,7 +1166,7 @@ export default function ServiceDeskTab({
             className="inline-flex items-center gap-1 px-3 py-1.5 rounded-md bg-accent hover:bg-accent-hover text-white text-xs font-semibold shadow-2xs transition cursor-pointer"
           >
             <Plus className="w-3.5 h-3.5" />
-            <span>Abrir Novo Chamado NOC</span>
+            <span>Abrir Novo Chamado</span>
           </button>
         </div>
       </div>
@@ -1153,10 +1215,10 @@ export default function ServiceDeskTab({
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
               <div>
                 <span className="text-[10px] font-semibold uppercase tracking-wider text-indigo-700 block">
-                  DASHBOARD EXCLUSIVO • SISTEMA 3: STI HUB DESK SERVICE (NOC)
+                  DASHBOARD EXCLUSIVO • SISTEMA 3: STI HUB DESK SERVICE
                 </span>
                 <h3 className="text-base font-semibold text-slate-900">
-                  Indicadores de Atendimento, Cumprimento de SLA (FRT/MTTR) e Carga por Fila NOC
+                  Indicadores de Atendimento, Cumprimento de SLA (FRT/MTTR) e Carga por Fila
                 </h3>
               </div>
               <button
@@ -1171,12 +1233,12 @@ export default function ServiceDeskTab({
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-5 text-xs">
               <div className="p-4 rounded-xl border border-slate-200 bg-slate-50/60 space-y-3">
                 <h4 className="text-sm font-semibold text-slate-900">
-                  Volume de Chamados por Fila de Atendimento NOC
+                  Volume de Chamados por Fila de Atendimento
                 </h4>
                 <div className="space-y-2.5">
                   {allQueues.map((q) => {
-                    const cnt = tickets.filter((t) => t.assignee === q).length;
-                    const pct = Math.max(12, Math.round((cnt / Math.max(1, tickets.length)) * 100));
+                    const cnt = pipelineTickets.filter((t) => t.assignee === q).length;
+                    const pct = Math.max(12, Math.round((cnt / Math.max(1, pipelineTickets.length)) * 100));
                     return (
                       <div key={q} className="space-y-1">
                         <div className="flex items-center justify-between">
@@ -1206,8 +1268,8 @@ export default function ServiceDeskTab({
                     { key: 'MEDIUM', label: 'P3 • Média (SLA 4h / 24h)', color: 'bg-amber-500' },
                     { key: 'LOW', label: 'P4 • Baixa (SLA 8h / 48h)', color: 'bg-emerald-600' },
                   ].map((pr) => {
-                    const cnt = tickets.filter((t) => t.priority === pr.key).length;
-                    const pct = Math.max(8, Math.round((cnt / Math.max(1, tickets.length)) * 100));
+                    const cnt = pipelineTickets.filter((t) => t.priority === pr.key).length;
+                    const pct = Math.max(8, Math.round((cnt / Math.max(1, pipelineTickets.length)) * 100));
                     return (
                       <div key={pr.key} className="space-y-1">
                         <div className="flex items-center justify-between">
@@ -1235,10 +1297,10 @@ export default function ServiceDeskTab({
       {/* STI-HUB SERVICE MANAGEMENT KPI FLASHCARDS (CLICÁVEIS) */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
         <div className="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm">
-          <span className="text-xs font-semibold text-slate-500">Chamados em Aberto (NOC)</span>
-          <div className="text-2xl font-extrabold text-slate-900 mt-1">{kpis.openCount}</div>
+          <span className="text-xs font-semibold text-slate-500">Chamados em Aberto</span>
+          <div className="text-2xl font-extrabold text-slate-900 mt-1">{scopedKpis.openCount}</div>
           <span className="text-[11px] text-slate-500">
-            Total histórico: {kpis.totalTickets} protocolos
+            Total histórico: {scopedKpis.totalTickets} protocolos
           </span>
         </div>
 
@@ -1246,16 +1308,16 @@ export default function ServiceDeskTab({
           <span className="text-xs font-semibold text-rose-700 flex items-center gap-1">
             Incidentes Críticos (P1)
           </span>
-          <div className="text-2xl font-extrabold text-rose-600 mt-1">{kpis.criticalCount}</div>
+          <div className="text-2xl font-extrabold text-rose-600 mt-1">{scopedKpis.criticalCount}</div>
           <span className="text-[11px] text-rose-700 font-semibold">
-            {kpis.atRiskCount} em risco • {kpis.breachedCount} violado(s)
+            {scopedKpis.atRiskCount} em risco • {scopedKpis.breachedCount} violado(s)
           </span>
         </div>
 
         <div className="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm">
           <span className="text-xs font-semibold text-slate-500">Cumprimento de SLA</span>
           <div className="text-2xl font-extrabold text-emerald-600 mt-1">
-            {kpis.slaComplianceRate}%
+            {scopedKpis.slaComplianceRate}%
           </div>
           <span className="text-[11px] text-emerald-700 font-semibold">
             Meta Telecom Enterprise: &gt;= 95%
@@ -1265,10 +1327,10 @@ export default function ServiceDeskTab({
         <div className="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm">
           <span className="text-xs font-semibold text-slate-500">TMA 1ª Resposta (Real)</span>
           <div className="text-2xl font-extrabold text-slate-900 mt-1">
-            {kpis.avgFirstResponseMinutes} min
+            {scopedKpis.avgFirstResponseMinutes} min
           </div>
           <span className="text-[11px] text-slate-500">
-            TMR Resolução: {kpis.avgResolutionMinutes ?? 120} min
+            TMR Resolução: {scopedKpis.avgResolutionMinutes ?? 120} min
           </span>
         </div>
 
@@ -1276,7 +1338,7 @@ export default function ServiceDeskTab({
           <span className="text-xs font-semibold text-slate-500 flex items-center gap-1">
             CSAT de Suporte
           </span>
-          <div className="text-2xl font-extrabold text-slate-900 mt-1">{kpis.avgCsat} / 5.0</div>
+          <div className="text-2xl font-extrabold text-slate-900 mt-1">{scopedKpis.avgCsat} / 5.0</div>
           <span className="text-[11px] text-emerald-700 font-semibold">Avaliação no Portal</span>
         </div>
       </div>
@@ -1344,7 +1406,7 @@ export default function ServiceDeskTab({
             onChange={(e) => setQueueFilter(e.target.value)}
             className="px-3 py-1.5 rounded-xl border border-slate-200 text-xs bg-white text-slate-700"
           >
-            <option value="ALL">Todas as Filas NOC Seta</option>
+            <option value="ALL">Todas as Filas</option>
             {allQueues.map((q) => (
               <option key={q} value={q}>
                 {q}
@@ -1358,7 +1420,7 @@ export default function ServiceDeskTab({
             className="px-3 py-1.5 rounded-xl border border-slate-200 text-xs bg-white text-slate-700"
           >
             <option value="ALL">Todas as Categorias</option>
-            <option value="INCIDENT">Incidente NOC / Link / Voz</option>
+            <option value="INCIDENT">Incidente / Link / Voz</option>
             <option value="SUPPORT">Suporte / RMA Locação</option>
             <option value="BUG">Engenharia Core / E1</option>
             <option value="BILLING">Faturamento &amp; Contratos</option>
@@ -1389,7 +1451,7 @@ export default function ServiceDeskTab({
           </select>
         </div>
 
-        {/* BARRA CORPORATIVA DE 5 MODOS DE VISUALIZAÇÃO PARA CHAMADOS NOC */}
+        {/* BARRA CORPORATIVA DE 5 MODOS DE VISUALIZAÇÃO */}
         <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar w-full lg:w-auto pb-0.5">
           <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 mr-1 shrink-0">
             Visualização:
@@ -1689,7 +1751,7 @@ export default function ServiceDeskTab({
               {[
                 {
                   key: 'CRITICAL_SLA',
-                  title: '1. SLA Crítico — Violado ou Prestes a Vencer (Ação Imediata NOC)',
+                  title: '1. SLA Crítico — Violado ou Prestes a Vencer (Ação Imediata)',
                   accent: 'border-l-4 border-l-rose-600',
                   items: filteredTickets.filter((t) => {
                     const sla = computeLiveSlaCountdown(t, nowMs);
@@ -1899,9 +1961,10 @@ export default function ServiceDeskTab({
                   {onDeleteTicket && (
                     <button
                       type="button"
-                      onClick={() => onDeleteTicket(activeTicket.id)}
+                      onClick={() => void handleDeleteActiveTicket()}
+                      disabled={deletingTicket}
                       title="Excluir chamado"
-                      className="p-1.5 rounded-lg text-slate-500 hover:text-rose-700 hover:bg-rose-50 cursor-pointer"
+                      className="p-1.5 rounded-lg text-slate-500 hover:text-rose-700 hover:bg-rose-50 cursor-pointer disabled:opacity-40"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
                     </button>
@@ -1967,15 +2030,23 @@ export default function ServiceDeskTab({
               </div>
             </div>
 
-            {/* NOC Routing, Priority, Equipment Serial & ERP Contract/OS Integration Panel */}
+            {/* Roteamento, prioridade e integração ERP */}
             <div className="flex-1 min-h-0 overflow-y-auto">
             <div className="p-4 bg-slate-50 border-b border-slate-200 space-y-3 text-xs">
-              <p className="text-slate-700 leading-relaxed">{displayTicketDescription(activeTicket.description)}</p>
+              {ticketActionError && (
+                <div className="px-3 py-2 rounded-lg border border-rose-200 bg-rose-50 text-xs font-semibold text-rose-800">
+                  {ticketActionError}
+                </div>
+              )}
+              <p className="text-slate-700 leading-relaxed whitespace-pre-wrap break-words">
+                {displayTicketDescription(activeTicket.description)}
+              </p>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">
+                {!isFinanceTicket && (
                 <div>
                   <label className="block text-[10px] font-semibold uppercase text-slate-500 mb-1">
-                    Fila NOC / Especialista
+                    Fila / Especialista
                   </label>
                   <select
                     value={activeTicket.assignee}
@@ -1991,6 +2062,7 @@ export default function ServiceDeskTab({
                     ))}
                   </select>
                 </div>
+                )}
 
                 <div>
                   <label className="block text-[10px] font-semibold uppercase text-slate-500 mb-1">
@@ -2013,6 +2085,8 @@ export default function ServiceDeskTab({
                 </div>
               </div>
 
+              {!isFinanceTicket && (
+              <>
               {/* Equipment Serial & Contract Link */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                 <div>
@@ -2094,11 +2168,13 @@ export default function ServiceDeskTab({
                   </span>
                 )}
               </div>
+              </>
+              )}
 
               {/* SLA Timestamps & CSAT Rating for Resolved Tickets */}
               <div className="flex flex-wrap items-center justify-between text-[11px] text-slate-500 pt-1">
                 <span>
-                  Meta Resolução SLA: <strong>{formatDateTimeBR(activeTicket.slaResolutionDueAt)}</strong>
+                  Meta Resolução SLA: <strong>{formatDateTimeBR(activeTicketSla?.slaResolutionDueAt || activeTicket.slaResolutionDueAt)}</strong>
                 </span>
                 <span>Aberto {formatRelativeDays(activeTicket.createdAt)}</span>
               </div>
@@ -2132,35 +2208,48 @@ export default function ServiceDeskTab({
             {/* Thread of Public Customer Replies & Internal Team Notes */}
             <div className="p-4 space-y-3">
               <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-                Histórico de Atendimento &amp; Notas Internas NOC ({activeTicket.comments.length})
+                Histórico de Atendimento &amp; Notas Internas ({ticketThread.length})
               </div>
 
-              {activeTicket.comments.map((c) => (
+              {ticketThread.length === 0 && (
+                <p className="text-xs font-semibold text-slate-500">Nenhuma mensagem neste chamado ainda.</p>
+              )}
+
+              {ticketThread.map((c) => (
                 <div
                   key={c.id}
                   className={`p-3.5 rounded-xl border text-xs space-y-1 ${
                     c.isInternal
                       ? 'bg-amber-50/90 border-amber-300 text-amber-950'
-                      : c.authorRole === 'CUSTOMER'
+                      : c.direction === 'CUSTOMER'
                         ? 'bg-slate-100 border-slate-200 text-slate-900'
                         : 'bg-indigo-50/70 border-indigo-200 text-slate-900'
                   }`}
                 >
-                  <div className="flex items-center justify-between">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="font-semibold flex items-center gap-1.5">
                       {c.isInternal && <Lock className="w-3.5 h-3.5 text-amber-700" />}
                       {c.author}
-                      {c.isInternal && (
-                        <span className="px-1.5 py-0.5 rounded bg-amber-200/80 text-amber-900 text-[10px]">
-                          Nota Interna NOC (Oculta no Portal)
-                        </span>
-                      )}
+                      <span
+                        className={`px-1.5 py-0.5 rounded text-[10px] font-semibold ${
+                          c.isInternal
+                            ? 'bg-amber-200/80 text-amber-900'
+                            : c.direction === 'CUSTOMER'
+                              ? 'bg-slate-200 text-slate-700'
+                              : 'bg-indigo-100 text-indigo-800'
+                        }`}
+                      >
+                        {c.isInternal ? 'Nota Interna' : c.direction === 'CUSTOMER' ? 'Cliente' : 'Equipe'}
+                      </span>
                     </span>
-                    <span className="text-[10px] text-slate-500">
-                      {formatDateTimeBR(c.createdAt)}
-                    </span>
+                    <span className="text-[10px] text-slate-500">{formatDateTimeBR(c.at)}</span>
                   </div>
-                  <p className="leading-relaxed">{displayTicketCommentBody(c.body)}</p>
+                  {c.subject && (
+                    <div className="font-semibold text-slate-700">{displayTicketSubject(c.subject)}</div>
+                  )}
+                  <p className="leading-relaxed whitespace-pre-wrap break-words">
+                    {displayTicketCommentBody(c.body)}
+                  </p>
                 </div>
               ))}
             </div>
@@ -2191,7 +2280,7 @@ export default function ServiceDeskTab({
                   }`}
                 >
                   <Lock className="w-3.5 h-3.5" />
-                  Nota Interna NOC
+                  Nota Interna
                 </button>
               </div>
 
@@ -2201,7 +2290,7 @@ export default function ServiceDeskTab({
                 onChange={(e) => setCommentBody(e.target.value)}
                 placeholder={
                   isInternalNote
-                    ? 'Escreva um diagnóstico interno de engenharia NOC/Field Service (invisível para o cliente)...'
+                    ? 'Escreva um diagnóstico interno de engenharia / Field Service (invisível para o cliente)...'
                     : 'Escreva a resposta técnica para o cliente (registra 1ª resposta do SLA automaticamente)...'
                 }
                 className={`w-full px-3 py-2 rounded-xl border text-xs focus:outline-none ${
@@ -2228,7 +2317,7 @@ export default function ServiceDeskTab({
                   className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-accent hover:bg-accent-hover text-white text-xs font-semibold transition disabled:opacity-40 cursor-pointer"
                 >
                   <Send className="w-3.5 h-3.5" />
-                  {isInternalNote ? 'Salvar Nota Interna NOC' : 'Enviar Resposta'}
+                  {isInternalNote ? 'Salvar Nota Interna' : 'Enviar Resposta'}
                 </button>
               </div>
             </div>
@@ -2257,7 +2346,7 @@ export default function ServiceDeskTab({
             <div className="flex items-center justify-between">
               <h3 className="text-base font-semibold text-slate-900 flex items-center gap-2">
                 <Ticket className="w-4 h-4 text-accent" />
-                Abrir Novo Chamado no STI HUB Desk Service (NOC Seta Telecom)
+                Abrir Novo Chamado no STI HUB Desk Service
               </h3>
               <button
                 type="button"
@@ -2307,7 +2396,7 @@ export default function ServiceDeskTab({
                     onChange={(e) => setNewCategory(e.target.value as TicketCategory)}
                     className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs bg-white"
                   >
-                    <option value="INCIDENT">Incidente NOC / Link / Voz</option>
+                    <option value="INCIDENT">Incidente / Link / Voz</option>
                     <option value="SUPPORT">Suporte Técnico / RMA Locação</option>
                     <option value="BUG">Falha Core / Entroncamento E1</option>
                     <option value="BILLING">Faturamento &amp; Contratos</option>
@@ -2361,7 +2450,7 @@ export default function ServiceDeskTab({
                     className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs bg-white"
                   >
                     <option value="WEB_PORTAL">Portal do Cliente (Web)</option>
-                    <option value="WHATSAPP">WhatsApp Enterprise NOC</option>
+                    <option value="WHATSAPP">WhatsApp Enterprise</option>
                     <option value="EMAIL">E-mail Suporte</option>
                     <option value="CHAT">Chat In-App</option>
                     <option value="PHONE">Telefone Plantão 0800</option>
@@ -2371,7 +2460,7 @@ export default function ServiceDeskTab({
 
               <div>
                 <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  Fila Operacional NOC Seta Telecom
+                  Fila Operacional
                 </label>
                 <select
                   value={newAssignee}

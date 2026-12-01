@@ -78,7 +78,7 @@ describe('SetaDesk - mapeamento Jira STT', () => {
     assert.equal(mapJiraChannel('Solicitação enviada por e-mail'), 'EMAIL');
   });
 
-  it('converte data Jira com offset -0300 e extrai serial, anexos e SLA historico sem BREACHED', () => {
+  it('converte data Jira com offset -0300 e extrai serial, anexos e SLA historico com janela real', () => {
     assert.equal(toIso('2025-05-21T19:30:43.014-0300'), '2025-05-21T22:30:43.014Z');
     const changelog = {
       values: [
@@ -103,7 +103,11 @@ describe('SetaDesk - mapeamento Jira STT', () => {
     assert.equal(mapped.attachments.length, 1);
     assert.equal(mapped.attachments[0].source, 'JIRA_REF');
     assert.equal(mapped.ticket.slaPausedAt, '2025-10-06T18:43:18.090Z');
-    assert.equal(computeRealtimeTicketSla(mapped.ticket).slaStatus, 'ON_TRACK');
+    const openSla = computeRealtimeTicketSla(mapped.ticket, new Date('2026-12-01T22:00:00.000Z'));
+    assert.equal(openSla.slaStatus, 'BREACHED');
+    const resolveDueMs = Date.parse(mapped.ticket.slaResolutionDueAt);
+    const createdMs = Date.parse(mapped.ticket.createdAt);
+    assert.ok(Number.isFinite(resolveDueMs) && resolveDueMs - createdMs <= 7 * 24 * 3600 * 1000);
     const closed = mapJiraIssue(
       issue({
         fields: {
@@ -116,7 +120,8 @@ describe('SetaDesk - mapeamento Jira STT', () => {
     );
     assert.equal(closed.ticket.status, 'CLOSED');
     assert.equal(closed.ticket.resolvedAt, '2025-06-01T13:00:00.000Z');
-    assert.equal(computeRealtimeTicketSla(closed.ticket).slaStatus, 'ON_TRACK');
+    const closedSla = computeRealtimeTicketSla(closed.ticket, new Date('2026-12-01T22:00:00.000Z'));
+    assert.equal(closedSla.slaStatus, 'BREACHED');
   });
 
   it('plano de importacao e idempotente por jira_key e import_hash', () => {
