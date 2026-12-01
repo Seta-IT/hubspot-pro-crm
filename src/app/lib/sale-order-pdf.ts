@@ -305,7 +305,7 @@ export function buildSaleOrderPdf(m: SaleOrderDocumentModel): Uint8Array {
       nameBits.forEach((bit, i) => text(cols[2].x + 2, y - i * 8, 6.5, bit, 'F1', INK));
       detailBits.forEach((bit, i) => text(cols[2].x + 2, y - (nameBits.length + i) * 8, 5.5, bit, 'F1', SLATE));
       y -= rows * 8 + 3;
-      hline(y + 4, '0.898 0.914 0.941', 0.4);
+      hline(y + 8, '0.898 0.914 0.941', 0.4);
     }
     ensure(14);
     text(left + 2, y, 7, totalLabel, 'F2', INK);
