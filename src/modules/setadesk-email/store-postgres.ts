@@ -331,7 +331,8 @@ export async function listSetaDeskEmailMessagesForTicket(idOrKey: string): Promi
        FROM setadesk_email_messages
       WHERE ticket_id = $1
          OR ticket_id IN (SELECT id FROM setadesk_tickets WHERE id = $1 OR UPPER(key) = UPPER($1))
-      ORDER BY COALESCE(received_at, sent_at, created_at) ASC, id ASC`,
+      ORDER BY COALESCE(received_at, sent_at, created_at) ASC, id ASC
+      LIMIT 100`,
     [id]
   );
   return r.rows.map((row: Record<string, unknown>) => ({

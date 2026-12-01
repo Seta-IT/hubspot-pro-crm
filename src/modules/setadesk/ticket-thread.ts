@@ -151,3 +151,68 @@ export function buildTicketThread(
   });
   return items;
 }
+
+
+/** Teto do historico de e-mails devolvido no GET /api/tickets/:id. */
+export const TICKET_EMAIL_HISTORY_MAX = 100;
+export const TICKET_EMAIL_BODY_MAX = 20_000;
+export const TICKET_EMAIL_SUBJECT_MAX = 300;
+
+function oneLine(value: unknown, max: number): string {
+  return String(value ?? '')
+    .replace(/[\0\r\n]+/g, ' ')
+    .trim()
+    .slice(0, max);
+}
+
+/** Corpo de e-mail so como texto (tag HTML vira vazio; o front renderiza texto, nao HTML). */
+export function ticketEmailBodyAsText(raw: unknown, max = TICKET_EMAIL_BODY_MAX): string {
+  return String(raw ?? '')
+    .replace(/\0/g, '')
+    .replace(/<\s*br\s*\/?>/gi, '\n')
+    .replace(/<\s*\/p\s*>/gi, '\n')
+    .replace(/<[^>]+>/g, '')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;/gi, "'")
+    .replace(/\r\n/g, '\n')
+    .trim()
+    .slice(0, max);
+}
+
+/**
+ * Projeta o e-mail do historico para a API: so campos de leitura, sem cabecalhos,
+ * HTML, anexos, destinatarios (to/cc) ou tokens. Assunto e corpo passam pela mascara
+ * financeira e sao limitados em tamanho.
+ */
+export function presentTicketEmailMessages(
+  raw: unknown,
+  mask: (text: string) => string = (t) => t
+): TicketThreadEmail[] {
+  if (!Array.isArray(raw)) return [];
+  const out: TicketThreadEmail[] = [];
+  for (const item of raw.slice(0, TICKET_EMAIL_HISTORY_MAX)) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    const m = item as Record<string, unknown>;
+    const id = oneLine(m.id, 120);
+    if (!id) continue;
+    const subject = ticketEmailBodyAsText(m.subject, TICKET_EMAIL_SUBJECT_MAX);
+    const bodyText = ticketEmailBodyAsText(m.bodyText, TICKET_EMAIL_BODY_MAX);
+    out.push({
+      id,
+      direction: m.direction === 'OUTBOUND' ? 'OUTBOUND' : 'INBOUND',
+      fromEmail: oneLine(m.fromEmail, 254) || null,
+      fromName: oneLine(m.fromName, 120) || null,
+      subject: subject ? mask(subject) : null,
+      bodyText: bodyText ? mask(bodyText) : null,
+      receivedAt: oneLine(m.receivedAt, 40) || null,
+      sentAt: oneLine(m.sentAt, 40) || null,
+      createdAt: oneLine(m.createdAt, 40) || null,
+      kind: oneLine(m.kind, 40) || null,
+    });
+  }
+  return out;
+}

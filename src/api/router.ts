@@ -82,6 +82,7 @@ import { runSetaDeskEmailIntake } from '../modules/setadesk-email/intake';
 import { markSetaDeskTicketViewed } from '../modules/setadesk-email/first-view';
 import { resolveRequesterLink } from '../modules/setadesk-email/parse';
 import { computeRealtimeTicketSla, computeRealtimeTicketsAndKpis } from '../modules/setadesk/sla';
+import { presentTicketEmailMessages } from '../modules/setadesk/ticket-thread';
 import { ensureSetaDeskSchema } from '../db/setadesk-store';
 import { introducedMaskedFinanceArtifacts, maskSensitiveFinanceText, maskTicketForResponse, omitMaskedTicketOverwrite, ticketMatchesSearchServer } from '../app/lib/setadesk-ticket-search';
 import {
@@ -8632,11 +8633,7 @@ export class CrmApiRouter {
           } catch {
             emailMessages = [];
           }
-          const maskedEmails = emailMessages.map((m) => ({
-            ...m,
-            subject: m.subject ? maskSensitiveFinanceText(m.subject) : m.subject,
-            bodyText: m.bodyText ? maskSensitiveFinanceText(m.bodyText) : m.bodyText,
-          }));
+          const maskedEmails = presentTicketEmailMessages(emailMessages, maskSensitiveFinanceText);
           return {
             status: 200,
             body: { data: maskTicketForResponse({ ...ticket, ...sla, contact, company, deal, emailMessages: maskedEmails }) },
