@@ -1,6 +1,8 @@
 'use client';
 
 import { requestDelete } from '../lib/list-delete-sync';
+import { useCurrentUserName } from './useCurrentUserName';
+import { taskAssigneeOptions } from '../lib/owner-options';
 import React, { useState, useEffect } from 'react';
 import {
   CheckSquare,
@@ -25,7 +27,6 @@ import {
   Deal,
 } from '../../db/types';
 import {
-  SETA_OWNER_OPTIONS,
   formatDateTimeBR,
 } from './ui-helpers';
 import { HUBSPOT_TASK_QUEUES } from './HubSpotEmailAndTasksPanel';
@@ -124,7 +125,10 @@ export default function HubSpotTasksQueueView({
   );
   const [dueTime, setDueTime] = useState<string>('09:30');
   const [reminderMinutesBefore, setReminderMinutesBefore] = useState<number>(15);
-  const [assignedTo, setAssignedTo] = useState<string>('Marcelo Lopes Mira');
+  // Responsável padrão = usuário logado (vazio = ainda não escolhido; o servidor também preenche).
+  const currentUserName = useCurrentUserName();
+  const [assignedToChoice, setAssignedTo] = useState<string>('');
+  const assignedTo = assignedToChoice || currentUserName;
   const [contactId, setContactId] = useState<string>('');
   const [companyId, setCompanyId] = useState<string>('');
   const [saving, setSaving] = useState(false);
@@ -451,6 +455,9 @@ export default function HubSpotTasksQueueView({
           <option value="ALL">Proprietário: Todos</option>
           <option value="Marcelo">Marcelo Lopes Mira</option>
           <option value="Evelyn">Evelyn Ternero Seta Telecom</option>
+          {currentUserName && !/marcelo|evelyn/i.test(currentUserName) && (
+            <option value={currentUserName}>{currentUserName}</option>
+          )}
         </select>
       </div>
 
@@ -798,7 +805,7 @@ export default function HubSpotTasksQueueView({
                   onChange={(e) => setAssignedTo(e.target.value)}
                   className="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white"
                 >
-                  {SETA_OWNER_OPTIONS.filter((o) => !o.includes('Inativo')).map((ow) => (
+                  {taskAssigneeOptions(currentUserName).map((ow) => (
                     <option key={ow} value={ow}>
                       {ow}
                     </option>

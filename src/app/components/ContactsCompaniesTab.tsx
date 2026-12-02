@@ -1712,7 +1712,7 @@ export default function ContactsCompaniesTab({
                   {/* HUBSPOT TASKS & FOLLOW-UPS FOR THIS COMPANY */}
                   <HubSpotRecordTasksSection
                     companyId={companyDetail.id}
-                    defaultAssignee={editCompOwner || "Marcelo Lopes Mira"}
+                    defaultAssignee={companyDetail.ownerName || undefined}
                     initialTasks={companyDetail.tasks}
                     onTasksChanged={() => {
                       if (selectedCompanyId) fetchCompanyDetail(selectedCompanyId);

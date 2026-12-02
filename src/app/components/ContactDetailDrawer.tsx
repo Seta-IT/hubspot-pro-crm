@@ -282,7 +282,7 @@ export default function ContactDetailDrawer({
               <HubSpotRecordTasksSection
                 contactId={contactDetail.id}
                 companyId={contactDetail.companyId}
-                defaultAssignee={contactDetail.ownerName || "Marcelo Lopes Mira"}
+                defaultAssignee={contactDetail.ownerName || undefined}
                 initialTasks={contactDetail.tasks}
                 onTasksChanged={() => {
                   onRefreshContact?.();
