@@ -538,6 +538,26 @@ ALTER TABLE IF EXISTS setadesk_mail_sync_state
       'Lixeira de chamados (soft delete): deleted_at/deleted_by/delete_reason nullable em setadesk_tickets + indice parcial. Aditiva e idempotente; nao altera dados.',
     sql: SETADESK_MIGRATION_0007_TICKET_TRASH_SQL,
   },
+  {
+    id: '0008_email_webhook',
+    description:
+      'Webhook de e-mail (Graph change notifications): tabela nova setadesk_mail_subscriptions (uma assinatura por caixa: id, validade, ultimo aviso, debounce). Aditiva; sem clientState no banco.',
+    sql: `
+CREATE TABLE IF NOT EXISTS setadesk_mail_subscriptions (
+  mailbox TEXT PRIMARY KEY,
+  subscription_id TEXT NOT NULL,
+  expires_at TIMESTAMPTZ NOT NULL,
+  notification_url TEXT NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  renewed_at TIMESTAMPTZ,
+  last_notification_at TIMESTAMPTZ,
+  last_error_code TEXT,
+  run_pending BOOLEAN NOT NULL DEFAULT FALSE
+);
+CREATE UNIQUE INDEX IF NOT EXISTS setadesk_mail_subscriptions_sub_uidx
+  ON setadesk_mail_subscriptions (subscription_id);
+`,
+  },
 ];
 
 /**
