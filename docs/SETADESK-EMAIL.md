@@ -12,7 +12,7 @@ Status: implementado atrás de flag, **desligado por padrão**. Nada é lido nem
    lido nem move. O cursor só avança quando todas as mensagens da página foram gravadas.
    - Por que delta por ciclo e não webhook: não exige endpoint público novo com `clientState`,
      validação de `validationToken` e renovação de assinatura a cada 3 dias; é idempotente (deduplicação
-     por Message-ID) e mais simples de auditar. Webhook pode vir depois para reduzir a latência.
+     por Message-ID) e mais simples de auditar. O webhook (reduz a latência para segundos, poll mantido como reserva) está em `docs/SETADESK-EMAIL-WEBHOOK.md`, desligado por padrão.
 2. **Processamento**: fila pela caixa destinatária (`setadesk_pipelines.mailbox`, que também precisa
    estar em `SETADESK_EMAIL_INTAKE_MAILBOXES`). Deduplicação só por Message-ID idêntico (índice único).
    Threading: In-Reply-To/References de mensagens conhecidas; depois `[TEC-n]`/`[FIN-n]` no assunto.
