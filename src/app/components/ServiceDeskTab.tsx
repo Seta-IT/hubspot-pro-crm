@@ -2,6 +2,17 @@
 
 import ListRefreshButton from './ListRefreshButton';
 import { isSetaDeskFinancePipeline } from '../../db/setadesk-attachment-storage';
+import {
+  SETA_NOC_QUEUES,
+  SETADESK_FIN_DEFAULT_QUEUE,
+  queuesForPipeline,
+  setaNocQueueLabel,
+  sidebarQueueLabel,
+  sidebarQueuesForPipeline,
+  ticketMatchesQueue,
+  ticketQueueLabel,
+  visibleQueuesForPipeline,
+} from '../lib/setadesk-queues';
 import { computeRealtimeTicketSla, computeRealtimeTicketsAndKpis } from '../../modules/setadesk/sla';
 import { buildTicketThread, type TicketThreadEmail } from '../../modules/setadesk/ticket-thread';
 import { contactEmailForRead, displayContactEmail } from '../../modules/data-health/invented-contact-email';
@@ -51,7 +62,7 @@ import {
   TicketStatus,
 } from '../../db/types';
 import { formatDateTimeBR, formatRelativeDays } from './ui-helpers';
-import { displayTicketCommentBody, displayTicketCompanyCnpj, displayTicketDescription, displayTicketSubject, looksLikeCnpjOrAccountQuery, normalizeTicketSearchText, ticketMatchesSearch } from '../lib/setadesk-ticket-search';
+import { displayTicketCommentBody, displayTicketCompanyCnpj, displayTicketDescription, displayTicketSubject, looksLikeCnpjOrAccountQuery, ticketMatchesSearch } from '../lib/setadesk-ticket-search';
 
 /** E1: tamanho da pagina das listas de chamados na tela. */
 const TICKET_LIST_PAGE_SIZE = 50;
@@ -107,20 +118,7 @@ export interface ServiceDeskKpis {
   avgCsat: number;
 }
 
-export const SETA_NOC_QUEUES = [
-  'NOC N1 - Triagem & Monitoramento Zabbix',
-  'NOC N2 - Voz SIP, PABX IP & SD-WAN',
-  'NOC N3 - Engenharia Core & Entroncamento E1',
-  'Field Service - RMA & Substituição de Locação',
-  'Financeiro & Faturamento Telecom',
-] as const;
-
-/** Rótulo exibido. O valor em SETA_NOC_QUEUES (e em setadesk_tickets.queue) é o identificador e não muda. */
-export function setaNocQueueLabel(queue: string | null | undefined): string {
-  if (!queue) return '';
-  if (queue === SETA_NOC_QUEUES[0]) return 'Suporte N1 - Triagem';
-  return queue;
-}
+export { SETA_NOC_QUEUES, SETADESK_FIN_DEFAULT_QUEUE, setaNocQueueLabel } from '../lib/setadesk-queues';
 
 interface ServiceDeskTabProps {
   tickets: EnrichedServiceTicket[];
@@ -499,14 +497,24 @@ export default function ServiceDeskTab({
     () => computeRealtimeTicketsAndKpis(pipelineTickets, new Date(nowMs)).kpis,
     [pipelineTickets, nowMs]
   );
-  const allQueues = Array.from(
-    new Set([
-      ...(pipelineFilter === 'pl-fin' ? [] : SETA_NOC_QUEUES),
-      ...pipelineTickets.map((t) => t.assignee).filter(Boolean),
-    ])
+  const allQueues = useMemo(
+    () => visibleQueuesForPipeline(pipelineFilter, pipelineTickets),
+    [pipelineFilter, pipelineTickets]
   );
+  const formQueues = useMemo(() => {
+    const official = queuesForPipeline(newPipelineId || (pipelineFilter !== 'ALL' ? pipelineFilter : 'pl-tec'));
+    if (official.length === 0) return [SETADESK_FIN_DEFAULT_QUEUE];
+    return official;
+  }, [newPipelineId, pipelineFilter]);
 
-  const normTicketStr = (v: unknown) => normalizeTicketSearchText(v);
+  useEffect(() => {
+    if (queueFilter === 'ALL') return;
+    if (!allQueues.includes(queueFilter)) setQueueFilter('ALL');
+  }, [pipelineFilter, allQueues, queueFilter]);
+
+  useEffect(() => {
+    if (!formQueues.includes(newAssignee)) setNewAssignee(formQueues[0]);
+  }, [formQueues, newAssignee]);
 
   const sensitiveSearch = looksLikeCnpjOrAccountQuery(searchQuery);
   const ticketsForSearch = sensitiveSearch && serverSearchHits ? serverSearchHits : tickets;
@@ -516,12 +524,8 @@ export default function ServiceDeskTab({
     const liveSla = computeLiveSlaCountdown(t, nowMs);
     if (priorityFilter !== 'ALL' && t.priority !== priorityFilter) return false;
     if (slaFilter !== 'ALL' && liveSla.slaStatus !== slaFilter) return false;
-    if (queueFilter !== 'ALL') {
-      const qNorm = normTicketStr(queueFilter);
-      const aNorm = normTicketStr(t.assignee);
-      if (aNorm !== qNorm && !aNorm.includes(qNorm) && !qNorm.includes(aNorm)) {
-        return false;
-      }
+    if (queueFilter !== 'ALL' && !ticketMatchesQueue(t, queueFilter)) {
+      return false;
     }
     if (categoryFilter !== 'ALL' && t.category !== categoryFilter) return false;
     if (pipelineFilter !== 'ALL' && t.pipelineId !== pipelineFilter) return false;
@@ -939,48 +943,18 @@ export default function ServiceDeskTab({
                           closeMobile();
                         },
                       },
-                      {
-                        id: 'NOC_24X7',
-                        label: 'Suporte N1 - Triagem',
-                        active:
-                          chamadosMacroTab === 'OPERATIONS' &&
-                          queueFilter === SETA_NOC_QUEUES[0],
+                      ...sidebarQueuesForPipeline(pipelineFilter).map((q) => ({
+                        id: q,
+                        label: sidebarQueueLabel(q),
+                        active: chamadosMacroTab === 'OPERATIONS' && queueFilter === q,
                         onClick: () => {
                           setChamadosMacroTab('OPERATIONS');
                           setLinkedOsOnlyFilter(false);
-                          setQueueFilter(SETA_NOC_QUEUES[0]);
+                          setQueueFilter(q);
                           setPriorityFilter('ALL');
                           closeMobile();
                         },
-                      },
-                      {
-                        id: 'PABX_VOIP',
-                        label: 'PABX/VoIP & SD-WAN (N2)',
-                        active:
-                          chamadosMacroTab === 'OPERATIONS' &&
-                          queueFilter === SETA_NOC_QUEUES[1],
-                        onClick: () => {
-                          setChamadosMacroTab('OPERATIONS');
-                          setLinkedOsOnlyFilter(false);
-                          setQueueFilter(SETA_NOC_QUEUES[1]);
-                          setPriorityFilter('ALL');
-                          closeMobile();
-                        },
-                      },
-                      {
-                        id: 'LINKS_SDWAN',
-                        label: 'Links & SD-WAN Core (N3)',
-                        active:
-                          chamadosMacroTab === 'OPERATIONS' &&
-                          queueFilter === SETA_NOC_QUEUES[2],
-                        onClick: () => {
-                          setChamadosMacroTab('OPERATIONS');
-                          setLinkedOsOnlyFilter(false);
-                          setQueueFilter(SETA_NOC_QUEUES[2]);
-                          setPriorityFilter('ALL');
-                          closeMobile();
-                        },
-                      },
+                      })),
                       {
                         id: 'CRITICOS_SLA',
                         label: 'Críticos / SLA (P1)',
@@ -995,7 +969,7 @@ export default function ServiceDeskTab({
                           closeMobile();
                         },
                       },
-                    ].map((sub) => (
+                                        ].map((sub) => (
                       <button
                         key={sub.id}
                         type="button"
@@ -1272,7 +1246,7 @@ export default function ServiceDeskTab({
                 </h4>
                 <div className="space-y-2.5">
                   {allQueues.map((q) => {
-                    const cnt = pipelineTickets.filter((t) => t.assignee === q).length;
+                    const cnt = pipelineTickets.filter((t) => ticketMatchesQueue(t, q)).length;
                     const pct = Math.max(12, Math.round((cnt / Math.max(1, pipelineTickets.length)) * 100));
                     return (
                       <div key={q} className="space-y-1">
@@ -1606,9 +1580,11 @@ export default function ServiceDeskTab({
                                 </div>
                               )}
 
+                              {ticketQueueLabel(t) ? (
                               <div className="text-[10px] font-semibold text-slate-500 truncate">
-                                Fila: {setaNocQueueLabel(t.assignee)}
+                                Fila: {ticketQueueLabel(t)}
                               </div>
+                              ) : null}
 
                               {t.equipmentSerial && (
                                 <div className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-100 text-slate-700 font-mono text-[10px]">
@@ -1699,7 +1675,7 @@ export default function ServiceDeskTab({
                         </td>
                         <td className="py-3 px-3">{getPriorityBadge(t.priority)}</td>
                         <td className="py-3 px-3">{renderRealtimeSlaBadge(t)}</td>
-                        <td className="py-3 px-3 font-semibold text-slate-700">{setaNocQueueLabel(t.assignee)}</td>
+                        <td className="py-3 px-3 font-semibold text-slate-700">{ticketQueueLabel(t)}</td>
                         <td className="py-3 px-3" onClick={(e) => e.stopPropagation()}>
                           <select
                             value={t.status}
@@ -1760,7 +1736,7 @@ export default function ServiceDeskTab({
                     <div>{renderRealtimeSlaBadge(t)}</div>
                   </div>
                   <div className="pt-2 border-t border-slate-100 flex items-center justify-between gap-2 text-[11px]">
-                    <span className="text-slate-500 truncate">{setaNocQueueLabel(t.assignee)}</span>
+                    <span className="text-slate-500 truncate">{ticketQueueLabel(t)}</span>
                     <button
                       type="button"
                       onClick={(e) => {
@@ -1844,7 +1820,7 @@ export default function ServiceDeskTab({
                             <strong className="text-slate-900">{displayTicketSubject(t.subject)}</strong>
                           </div>
                           <div className="text-[11px] text-slate-500 mt-0.5">
-                            {t.company?.name || 'Cliente Seta'} • Fila: {setaNocQueueLabel(t.assignee)}
+                            {t.company?.name || 'Cliente Seta'}{ticketQueueLabel(t) ? ` • Fila: ${ticketQueueLabel(t)}` : ''}
                           </div>
                         </div>
                         <div className="flex items-center gap-2 shrink-0">
@@ -1874,7 +1850,7 @@ export default function ServiceDeskTab({
           {viewMode === 'BY_QUEUE_TECH' && (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               {allQueues.map((queueName) => {
-                const qTickets = filteredTickets.filter((t) => t.assignee === queueName);
+                const qTickets = filteredTickets.filter((t) => ticketMatchesQueue(t, queueName));
                 const openCnt = qTickets.filter(
                   (t) => t.status !== 'RESOLVED' && t.status !== 'CLOSED'
                 ).length;
@@ -2509,7 +2485,7 @@ export default function ServiceDeskTab({
                   onChange={(e) => setNewAssignee(e.target.value)}
                   className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs bg-white"
                 >
-                  {SETA_NOC_QUEUES.map((q) => (
+                  {formQueues.map((q) => (
                     <option key={q} value={q}>
                       {setaNocQueueLabel(q)}
                     </option>

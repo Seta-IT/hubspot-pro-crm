@@ -7,7 +7,8 @@
 //     registrados como IGNORED_* e nao abrem chamado nem geram resposta.
 //  4. Threading: In-Reply-To -> References (mensagens conhecidas) -> [PREFIX-n]
 //     no assunto -> chamado novo. Em TODOS os passos o remetente precisa participar
-//     do chamado (solicitante, cc ou contato); se nao, chamado novo + sugestao.
+//     do chamado (solicitante, cc ou contato) E o chamado precisa ser do mesmo
+//     pipeline da caixa que recebeu; se nao, chamado novo + sugestao.
 //  5. Nunca funde chamados: assunto parecido do mesmo solicitante gera so uma
 //     SUGESTAO em setadesk_related_tickets (status SUGGESTED).
 //  6. Resposta do participante vira comentario publico (papel CUSTOMER, origem EMAIL).
@@ -120,6 +121,14 @@ export async function processInboundEmail(
       if (t.deletedAt) {
         // Lixeira: nunca liga, nunca comenta, nunca muda status e nem sugere relacao.
         threadInTrash = true;
+        return false;
+      }
+      // E-mail recebido numa caixa nao entra em chamado de outro pipeline
+      // (ex.: encaminhar a confirmacao [TEC-249] para financeiro-sti@ deve abrir um FIN-).
+      if (t.pipelineId && t.pipelineId !== pipeline.id) {
+        if (!mismatches.some((m) => m.ticket.id === t.id)) {
+          mismatches.push({ ticket: t, reason: 'THREAD_OTHER_PIPELINE' });
+        }
         return false;
       }
       if (await isParticipant(tx, t, from)) {
