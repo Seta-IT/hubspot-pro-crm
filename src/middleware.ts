@@ -258,7 +258,11 @@ export function classifyRouteRequiredModule(
     clean === '/api/migration' ||
     clean.startsWith('/api/migration/') ||
     clean === '/api/analytics' ||
-    clean.startsWith('/api/analytics/')
+    clean.startsWith('/api/analytics/') ||
+    // Página e lista de empresas do CRM. NÃO classifica todo /api/companies: o ERP usa essas
+    // rotas para clientes (propostas, OS, GestãoClick). Só as duas rotas novas, exclusivas do CRM.
+    clean === '/api/companies/list' ||
+    /^\/api\/companies\/[^/]+\/record$/.test(clean)
   ) {
     return 'CRM';
   }

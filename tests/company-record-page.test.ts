@@ -181,10 +181,10 @@ describe('Página da empresa — regras puras', () => {
     const recent = buildCompanyListPage({ ...base, visible: null, query: parseCompanyListQuery({ sort: 'lastActivityAt', dir: 'desc' }) });
     assert.equal(recent.rows[0].id, 'co5');
     assert.equal(buildCompanyListPage({ ...base, visible: null, query: parseCompanyListQuery({ sort: 'name', dir: 'desc' }) }).rows[0].name, 'Empresa 59');
-    // Contato fora da carteira não aparece como contato principal (só a contagem).
+    // Contato fora da carteira não aparece como contato principal nem entra na contagem (parecer CISO 01/12).
     const hidden = buildCompanyListPage({ ...base, visible: null, canSeeContact: () => false, query: parseCompanyListQuery({ view: 'MINE' }) });
     assert.equal(hidden.rows[0].primaryContact, null);
-    assert.equal(hidden.rows[0].contactsCount, 1);
+    assert.equal(hidden.rows[0].contactsCount, 0);
   });
 
   it('empresa principal fora da carteira não vaza o nome na lista', () => {
@@ -357,7 +357,7 @@ describe('Lista de empresas — servidor (GET /api/companies/list)', () => {
     assert.equal((byCnpj.body as CompanyListResponse).total, 0);
     // Contato principal exibido é o da carteira (o de outro dono não aparece).
     assert.equal(body.data[0].primaryContact?.name, 'Felipe Ribeiro');
-    assert.equal(body.data[0].contactsCount, 2);
+    assert.equal(body.data[0].contactsCount, 1, 'só o contato da carteira entra na contagem');
   });
 
   it('admin vê todas; "Minhas empresas" filtra pelo dono', async () => {
@@ -383,6 +383,9 @@ describe('Lista de empresas — servidor (GET /api/companies/list)', () => {
   it('exportar CSV: só a carteira, com auditoria e proteção de fórmula', async () => {
     const { repo, mineCo, get, tok } = setupRouter();
     repo.updateCompany(mineCo.id, { customProperties: { notes: '=cmd|calc' } } as never);
+    // Exportar exige a alçada "Exportar dados" do RBAC (parecer CISO 01/12).
+    const rec = repo.findRbacUserRecord('', 'vendedor.empresa@setatelecom.com.br')!;
+    rec.crmPermissions = { ...rec.crmPermissions, canExportCrmData: true } as typeof rec.crmPermissions;
     const r = await get('/api/companies/list', tok(), { format: 'csv' });
     assert.equal(r.status, 200);
     const data = (r.body as { data: { csv: string; exported: number; total: number; filename: string } }).data;

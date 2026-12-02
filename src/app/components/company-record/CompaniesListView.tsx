@@ -67,6 +67,8 @@ export interface CompanyListResponse {
   perPage: number;
   pages: number;
   facets: CompanyListFacets;
+  /** Alçada "Exportar dados" do perfil (o servidor recusa o CSV sem ela). */
+  canExport?: boolean;
 }
 
 type ListLoad = { state: 'loading' } | { state: 'ready'; res: CompanyListResponse } | { state: 'forbidden' } | { state: 'error'; message: string };
@@ -204,7 +206,7 @@ export default function CompaniesListView(props: CompaniesListViewProps) {
         onShowToast?.(json?.error || 'Não foi possível exportar as empresas.');
         return;
       }
-      downloadCsv(json.data.filename || 'empresas.csv', json.data.csv);
+      downloadCsv('empresas.csv', json.data.csv);
       const { exported = 0, total = 0 } = json.data;
       onShowToast?.(exported < total ? `Exportadas ${exported} de ${total} empresas (limite por arquivo).` : `${exported} empresa(s) exportada(s).`);
     } finally {
@@ -254,9 +256,9 @@ export default function CompaniesListView(props: CompaniesListViewProps) {
           ))}
         </div>
         <div className="flex items-center gap-2 pb-1.5">
-          <button type="button" onClick={() => void exportAll()} disabled={exporting || !res?.total} className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[4px] border border-[#cbd6e2] bg-white text-[#33475b] text-xs font-semibold hover:bg-[#f5f8fa] disabled:opacity-50 cursor-pointer" data-testid="companies-export">
+          {res?.canExport === false ? null : <button type="button" onClick={() => void exportAll()} disabled={exporting || !res?.total} className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[4px] border border-[#cbd6e2] bg-white text-[#33475b] text-xs font-semibold hover:bg-[#f5f8fa] disabled:opacity-50 cursor-pointer" data-testid="companies-export">
             <Download className="w-3.5 h-3.5" /> {exporting ? 'Exportando...' : 'Exportar'}
-          </button>
+          </button>}
           {canCreateCompany && onCreateCompany ? (
             <button type="button" onClick={onCreateCompany} className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-[4px] bg-accent hover:bg-accent-hover text-white text-xs font-semibold cursor-pointer" data-testid="companies-add">
               <Plus className="w-3.5 h-3.5" /> Adicionar empresas

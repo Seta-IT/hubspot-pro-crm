@@ -313,12 +313,15 @@ export function buildCompanyListPage<C extends CompanyFieldLike>(input: {
   myName?: string | null;
   query: CompanyListQuery;
   canSeeContact?: (contactId: string) => boolean;
+  /** Negócio visível ao usuário (permissão + carteira); padrão: todos. */
+  canSeeDeal?: (dealId: string) => boolean;
   now?: Date;
   maxRows?: number;
 }): CompanyListResult {
   const { query } = input;
   const now = (input.now || new Date()).getTime();
   const canSeeContact = input.canSeeContact || (() => true);
+  const canSeeDeal = input.canSeeDeal || (() => true);
   const myName = normalizeSearch(input.myName);
   const base = input.visible ? input.companies.filter((c) => input.visible!.has(c.id)) : input.companies.slice();
   const byId = new Map(input.companies.map((c) => [c.id, c]));
@@ -336,13 +339,16 @@ export function buildCompanyListPage<C extends CompanyFieldLike>(input: {
   }
   const dealsBy = new Map<string, number>();
   for (const d of input.deals) {
+    if (!canSeeDeal(d.id)) continue;
     const ids = new Set<string>([...(d.companyId ? [d.companyId] : []), ...readAssocIds(d.customProperties, 'companies')]);
     for (const id of ids) dealsBy.set(id, (dealsBy.get(id) || 0) + 1);
   }
 
   const toRow = (c: C): CompanyListRow => {
     const cs = contactsBy.get(c.id) || [];
-    const first = cs.find((x) => canSeeContact(x.id)) || null;
+    // Só conta/mostra contato que o usuário enxerga (permissão + carteira): sem vazar a quantidade de outros donos.
+    const visibleCs = cs.filter((x) => canSeeContact(x.id));
+    const first = visibleCs[0] || null;
     const parentId = companyProp(c, 'parentCompanyId');
     const parent = parentId && parentId !== c.id ? byId.get(parentId) : undefined;
     const parentVisible = parent && (!input.visible || input.visible.has(parent.id));
@@ -360,7 +366,7 @@ export function buildCompanyListPage<C extends CompanyFieldLike>(input: {
       icpLabel: companyIcpLabel(c),
       website: companyWebsite(c),
       parentCompany: parentVisible ? { id: parent!.id, name: parent!.name } : companyProp(c, 'parentCompanyName') ? { id: '', name: companyProp(c, 'parentCompanyName') } : null,
-      contactsCount: cs.length,
+      contactsCount: visibleCs.length,
       primaryContact: first ? { id: first.id, name: contactDisplayName(first as never) } : null,
       dealsCount: dealsBy.get(c.id) || 0,
       ownerName: companyOwner(c),
@@ -491,12 +497,20 @@ export function csvCell(v: unknown): string {
   return /[";,]/.test(s) || s !== s.trim() ? `"${s.replace(/"/g, '""')}"` : s;
 }
 
+/** LGPD: CPF (pessoa física no campo de documento) sai mascarado no CSV (***.123.456-**); CNPJ segue completo. */
+export function maskCpfForExport(doc: string): string {
+  const digits = String(doc || '').replace(/\D+/g, '');
+  if (digits.length !== 11) return String(doc || '');
+  return `***.${digits.slice(3, 6)}.${digits.slice(6, 9)}-**`;
+}
+
 export function companyListCsv(rows: CompanyListRow[]): string {
   const head = COMPANY_CSV_COLUMNS.map((c) => csvCell(c.label)).join(';');
   const lines = rows.map((r) =>
     COMPANY_CSV_COLUMNS.map((c) => {
       if (c.key === 'contacts') return csvCell(r.primaryContact ? (r.contactsCount > 1 ? `${r.primaryContact.name} (+${r.contactsCount - 1})` : r.primaryContact.name) : r.contactsCount ? `${r.contactsCount} registros` : '');
       if (c.key === 'parent') return csvCell(r.parentCompany?.name || '');
+      if (c.key === 'cnpj') return csvCell(maskCpfForExport(r.cnpj));
       return csvCell((r as unknown as Record<string, unknown>)[c.key]);
     }).join(';')
   );
@@ -517,7 +531,7 @@ export type AskAiContext =
 export function buildAskAiMessage(ctx: AskAiContext, question: string): string {
   const q = String(question || '').replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, '').trim().slice(0, ASK_AI_MAX_CHARS);
   if (!q) return '';
-  const name = (s: string) => s.replace(/[\r\n"]+/g, ' ').replace(/\s{2,}/g, ' ').trim().slice(0, 120);
+  const name = (s: string) => String(s ?? '').replace(/[\r\n"\[\]<>`]+/g, ' ').replace(/\s{2,}/g, ' ').trim().slice(0, 120);
   const prefix =
     ctx.kind === 'company'
       ? `[Contexto: ficha da empresa "${name(ctx.name)}" (id ${sanitizeCompanyRecordId(ctx.id) || '-'}) no CRM]`
