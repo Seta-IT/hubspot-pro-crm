@@ -185,7 +185,7 @@ describe('Histórico de alterações amigável — mapeamento único', () => {
       entry({ action: 'MERGE', entityType: 'COMPANY', changes: [], metadata: { duplicateId: 'c2', duplicateCnpj: null, primaryId: 'c1', primaryCnpj: '12.345.678/0001-99' } }),
       { timeZone: TZ, now: NOW }
     )!;
-    assert.equal(m.mergeText, 'c2 (CNPJ —) → c1 (CNPJ 12.345.678/0001-99)');
+    assert.equal(m.mergeText, 'c2 (CNPJ —) → c1 (CNPJ 12.***.***/****-99)');
     const c = presentAuditEntry(entry({ action: 'CREATE', changes: [{ field: 'email', before: null, after: 'a@b.com' }], details: 'Criado' }), { timeZone: TZ, now: NOW })!;
     assert.equal(c.actionLabel, 'Criou');
     assert.equal(c.lines.length, 0);
@@ -517,11 +517,8 @@ describe('RBAC/carteira — GET /api/data-health/audit (histórico do registro)'
 });
 
 describe('Módulo da rota (middleware) e telas que consomem as rotas', () => {
-  it('registra a lacuna do middleware: /api/contacts ainda não é classificada (patch sugerido ao CISO)', () => {
-    // O gate de módulo está em src/middleware.ts (do CISO, não editado neste lote).
-    // As rotas acima fazem o gate por dentro (sessão 2FA + módulo CRM + item + carteira).
-    const cls = classifyRouteRequiredModule('/api/contacts/abc');
-    assert.ok(cls === null || cls === 'CRM');
+  it('middleware classifica /api/contacts, /api/timeline e /api/tasks como CRM (ver tests/ciso-audit-rbac-0112.test.ts)', () => {
+    assert.equal(classifyRouteRequiredModule('/api/contacts/abc'), 'CRM');
   });
 
   it('telas continuam chamando as mesmas rotas, tolerando 403/404 sem quebrar', () => {

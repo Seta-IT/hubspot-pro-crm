@@ -13,6 +13,7 @@ import type { CrmRecordAuditAction, CrmRecordAuditEntry, CrmRecordAuditFieldChan
 import { getBuyingRoleLabel, getLeadStatusLabel, getLifecycleStageLabel, ICP_TIER_OPTIONS } from '../../app/components/ui-helpers';
 import { DEFAULT_PHONE_COUNTRY, parseStoredPhone } from '../../app/lib/phone-format';
 import { parsePhoneNumberFromString } from 'libphonenumber-js/min';
+import { maskCnpjForAudit } from './audit-redact';
 
 export type AuditEntityType = 'CONTACT' | 'COMPANY' | 'DEAL';
 
@@ -504,7 +505,8 @@ export interface AuditDisplayEntry {
 }
 
 function mergeSummary(m: Record<string, unknown>): string {
-  const cnpj = (v: unknown) => (isEmpty(v) ? AUDIT_EMPTY : String(v));
+  // CNPJ sempre mascarado (o registro unificado pode ser de outra carteira); já-mascarado passa igual.
+  const cnpj = (v: unknown) => (isEmpty(v) ? AUDIT_EMPTY : /\*/.test(String(v)) ? String(v) : String(maskCnpjForAudit(v)));
   const text = `${String(m.duplicateId ?? '')} (CNPJ ${cnpj(m.duplicateCnpj)}) → ${String(m.primaryId ?? '')} (CNPJ ${cnpj(m.primaryCnpj)})`;
   return m.confirmMissingCnpj ? `${text} · confirmado sem CNPJ` : text;
 }

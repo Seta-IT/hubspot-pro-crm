@@ -136,6 +136,7 @@ import {
 import { calculateCompanyCompleteness, calculateContactCompleteness } from '../modules/data-health/completeness';
 import { contactLabel, diffRecordFields, isOwnerChange, OWNER_FIELDS } from '../modules/crm-audit/record-audit';
 import type { Contact, CrmRecordAuditEntry } from '../db/types';
+import { redactAuditEntryForDisplay } from '../modules/crm-audit/audit-redact';
 import {
   detectDuplicateCompanies,
   detectDuplicateContacts,
@@ -7802,7 +7803,12 @@ export class CrmApiRouter {
           action: query.action ? String(query.action).toUpperCase() : undefined,
           limit: query.limit ? Number(query.limit) : 100,
         });
-        return { status: 200, body: list };
+        // MERGE guarda CNPJ/e-mail do registro unificado (pode ser de outra carteira): sai mascarado.
+        return {
+          status: 200,
+          body: { ...list, data: list.data.map((e) => redactAuditEntryForDisplay(e)) },
+          headers: { 'Cache-Control': 'no-store, no-cache, must-revalidate, max-age=0', Pragma: 'no-cache' },
+        };
       }
 
       // ======================================================================
@@ -12530,12 +12536,21 @@ export class CrmApiRouter {
             ...(body as Record<string, unknown>),
             title: String(body.title).trim(),
           });
-          const contact = created.contactId ? this.repo.getContactById(created.contactId) || null : null;
-          const company = created.companyId ? this.repo.getCompanyById(created.companyId) || null : null;
-          const deal = created.dealId ? this.repo.getDealById(created.dealId) || null : null;
+          // Leitura por escrita: contato/empresa (CNPJ)/negócio embutidos só se o perfil os enxerga
+          // e estão na carteira (antes qualquer id no corpo devolvia o registro completo).
+          const embedGuard = this.crmActivityRowGuard(query, ctx, {});
+          const embedOk = (kind: 'contactId' | 'companyId' | 'dealId', perm: 'contact' | 'company' | 'deal'): boolean =>
+            embedGuard.ok &&
+            embedGuard.canEnrich[perm] &&
+            Boolean(created[kind]) &&
+            embedGuard.canSee({ [kind]: created[kind] } as { contactId?: string | null; companyId?: string | null; dealId?: string | null });
+          const contact = created.contactId && embedOk('contactId', 'contact') ? this.repo.getContactById(created.contactId) || null : null;
+          const company = created.companyId && embedOk('companyId', 'company') ? this.repo.getCompanyById(created.companyId) || null : null;
+          const deal = created.dealId && embedOk('dealId', 'deal') ? this.repo.getDealById(created.dealId) || null : null;
           return {
             status: 201,
             body: { data: { ...created, contact, company, deal } },
+            headers: { 'Cache-Control': 'no-store, no-cache, must-revalidate, max-age=0', Pragma: 'no-cache' },
           };
         }
       }
