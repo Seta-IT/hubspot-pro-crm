@@ -726,7 +726,7 @@ export function projectSalesAgentResponse(
 }
 
 /** Remetente dos e-mails transacionais (RESEND_FROM_EMAIL / STI_HUB_FROM_EMAIL). */
-export const STI_HUB_DEFAULT_EMAIL_FROM = "STI-hub <onboarding@resend.dev>";
+export const STI_HUB_DEFAULT_EMAIL_FROM = "Seta Telecom | Seta IT <onboarding@resend.dev>";
 export function resolveTransactionalEmailFrom(configured?: string | null): string {
   return (
     (process.env.RESEND_FROM_EMAIL || process.env.STI_HUB_FROM_EMAIL || configured || "").trim() ||

@@ -50,6 +50,7 @@ describe('E-mail transacional: remetente e template', () => {
     const prev2 = process.env.STI_HUB_FROM_EMAIL;
     delete process.env.RESEND_FROM_EMAIL;
     delete process.env.STI_HUB_FROM_EMAIL;
+    assert.equal(STI_HUB_DEFAULT_EMAIL_FROM, 'Seta Telecom | Seta IT <onboarding@resend.dev>');
     assert.equal(resolveTransactionalEmailFrom(), STI_HUB_DEFAULT_EMAIL_FROM);
     process.env.RESEND_FROM_EMAIL = 'STI-hub <no-reply@notificacoes.setatelecom.com.br>';
     assert.equal(resolveTransactionalEmailFrom(), 'STI-hub <no-reply@notificacoes.setatelecom.com.br>');
