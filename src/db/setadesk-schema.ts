@@ -7,6 +7,7 @@
 // ============================================================================
 
 import type { Pool, PoolClient } from 'pg';
+import { SETADESK_MIGRATION_0007_TICKET_TRASH_SQL } from './setadesk-migration-0007';
 
 export const SETADESK_TICKET_SEQUENCE = 'setadesk_ticket_seq';
 /** Prefixo padrao (fila Suporte Tecnico). O prefixo SD- saiu em 11/11/2026. */
@@ -530,6 +531,12 @@ ALTER TABLE IF EXISTS setadesk_mail_sync_state
   ADD COLUMN IF NOT EXISTS last_error_code TEXT,
   ADD COLUMN IF NOT EXISTS last_success_at TIMESTAMPTZ;
 `,
+  },
+  {
+    id: '0007_ticket_trash',
+    description:
+      'Lixeira de chamados (soft delete): deleted_at/deleted_by/delete_reason nullable em setadesk_tickets + indice parcial. Aditiva e idempotente; nao altera dados.',
+    sql: SETADESK_MIGRATION_0007_TICKET_TRASH_SQL,
   },
 ];
 

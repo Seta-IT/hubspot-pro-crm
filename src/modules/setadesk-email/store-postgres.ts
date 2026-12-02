@@ -36,6 +36,7 @@ function rowToStoredTicket(r: Record<string, unknown>): StoredTicket {
     createdAt: iso(r.created_at) || '',
     firstViewedAt: iso(r.first_viewed_at),
     firstViewedBy: (r.first_viewed_by as string | null) ?? null,
+    deletedAt: iso(r.deleted_at),
   };
 }
 
@@ -166,7 +167,7 @@ function makeTx(c: Q, contactEmailOf: (id: string) => string | null): SetaDeskEm
     async findRecentRequesterTickets(email, sinceIso, excludeId) {
       const r = await c.query(
         `SELECT * FROM setadesk_tickets
-         WHERE LOWER(requester_email) = LOWER($1) AND created_at >= $2 AND id <> $3
+         WHERE LOWER(requester_email) = LOWER($1) AND created_at >= $2 AND id <> $3 AND deleted_at IS NULL
          ORDER BY created_at DESC LIMIT 20`,
         [email, sinceIso, excludeId]
       );
@@ -276,6 +277,7 @@ export function createPostgresSetaDeskEmailStore(
          WHERE id IN (
            SELECT id FROM setadesk_email_outbox
            WHERE status = 'PENDING' AND next_attempt_at <= $2 AND from_mailbox IS NOT NULL AND ticket_id IS NOT NULL
+             AND NOT EXISTS (SELECT 1 FROM setadesk_tickets tt WHERE tt.id = setadesk_email_outbox.ticket_id AND tt.deleted_at IS NOT NULL)
            ORDER BY next_attempt_at ASC LIMIT $1 FOR UPDATE SKIP LOCKED)
          RETURNING *`,
         [limit, nowIso]
@@ -302,16 +304,22 @@ export function createPostgresSetaDeskEmailStore(
     async markFirstViewed(idOrKey, viewer, nowIso) {
       const r = await pool.query(
         `UPDATE setadesk_tickets SET first_viewed_at = $3, first_viewed_by = $2
-         WHERE (id = $1 OR UPPER(key) = UPPER($1)) AND first_viewed_at IS NULL
+         WHERE (id = $1 OR UPPER(key) = UPPER($1)) AND first_viewed_at IS NULL AND deleted_at IS NULL
          RETURNING *`,
         [idOrKey, viewer, nowIso]
       );
       if (r.rows[0]) return { ticket: rowToStoredTicket(r.rows[0]), firstTime: true };
-      const cur = await pool.query(`SELECT * FROM setadesk_tickets WHERE id = $1 OR UPPER(key) = UPPER($1) LIMIT 1`, [idOrKey]);
+      const cur = await pool.query(
+        `SELECT * FROM setadesk_tickets WHERE (id = $1 OR UPPER(key) = UPPER($1)) AND deleted_at IS NULL LIMIT 1`,
+        [idOrKey]
+      );
       return cur.rows[0] ? { ticket: rowToStoredTicket(cur.rows[0]), firstTime: false } : null;
     },
     async getTicketByIdOrKey(idOrKey) {
-      const r = await pool.query(`SELECT * FROM setadesk_tickets WHERE id = $1 OR UPPER(key) = UPPER($1) LIMIT 1`, [idOrKey]);
+      const r = await pool.query(
+        `SELECT * FROM setadesk_tickets WHERE (id = $1 OR UPPER(key) = UPPER($1)) AND deleted_at IS NULL LIMIT 1`,
+        [idOrKey]
+      );
       return r.rows[0] ? rowToStoredTicket(r.rows[0]) : null;
     },
   };
@@ -329,8 +337,12 @@ export async function listSetaDeskEmailMessagesForTicket(idOrKey: string): Promi
   const r = await pool.query(
     `SELECT id, direction, from_email, from_name, subject, body_text, received_at, sent_at, created_at, kind
        FROM setadesk_email_messages
-      WHERE ticket_id = $1
-         OR ticket_id IN (SELECT id FROM setadesk_tickets WHERE id = $1 OR UPPER(key) = UPPER($1))
+      WHERE (ticket_id = $1
+         OR ticket_id IN (SELECT id FROM setadesk_tickets WHERE id = $1 OR UPPER(key) = UPPER($1)))
+        AND NOT EXISTS (
+          SELECT 1 FROM setadesk_tickets tt
+           WHERE tt.deleted_at IS NOT NULL AND (tt.id = $1 OR UPPER(tt.key) = UPPER($1))
+        )
       ORDER BY COALESCE(received_at, sent_at, created_at) ASC, id ASC
       LIMIT 100`,
     [id]

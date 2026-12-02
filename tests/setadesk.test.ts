@@ -303,10 +303,10 @@ describe('SetaDesk - esquema e diff (sem banco)', () => {
     assert.deepEqual(diffTicketsAgainstBaseline(tickets, baseline), { changed: [], deletedIds: [] });
     const created = repo.createServiceTicket({ subject: 'Novo' });
     repo.updateServiceTicket('JSM-102', { priority: 'CRITICAL' });
-    repo.deleteServiceTicket('JSM-105');
+    repo.deleteServiceTicket('JSM-105'); // lixeira: marca deletedAt, nao remove do estado
     const d = diffTicketsAgainstBaseline(repo.getState().serviceTickets, baseline);
-    assert.deepEqual(d.changed.map((t) => t.key).sort(), [created.key, 'JSM-102'].sort());
-    assert.equal(d.deletedIds.length, 1);
+    assert.deepEqual(d.changed.map((t) => t.key).sort(), [created.key, 'JSM-102', 'JSM-105'].sort());
+    assert.equal(d.deletedIds.length, 0, 'excluir nao remove: nada vira DELETE');
   });
 
   it('reserva chaves apenas em rotas que criam chamados', () => {
@@ -757,7 +757,7 @@ describe('SetaDesk - Postgres real (descartavel)', { skip: !TEST_DB }, () => {
 
   it('aplica migracoes uma vez e reaplicar e no-op', async () => {
     const first = await store.ensureSetaDeskSchema();
-    assert.deepEqual(first, ['0001_setadesk_core', '0002_align_seq_stt', '0003_comments_internal_default', '0004_pipelines_and_history_uidx', '0005_pipeline_mailbox_unique', '0006_email_intake']);
+    assert.deepEqual(first, ['0001_setadesk_core', '0002_align_seq_stt', '0003_comments_internal_default', '0004_pipelines_and_history_uidx', '0005_pipeline_mailbox_unique', '0006_email_intake', '0007_ticket_trash']);
     store.resetSetaDeskSchemaCache();
     const second = await store.ensureSetaDeskSchema();
     assert.deepEqual(second, []);
@@ -815,8 +815,9 @@ describe('SetaDesk - Postgres real (descartavel)', { skip: !TEST_DB }, () => {
     repo.updateServiceTicket(seed.id, { status: 'IN_PROGRESS', priority: 'CRITICAL' });
     repo.deleteServiceTicket(doomed.id);
     const r = await store.syncSetaDeskTickets(repo.getState().serviceTickets, afterSeed.baseline, 'tester@setatelecom.com.br');
-    assert.equal(r.upserted, 2);
-    assert.equal(r.deleted, 1);
+    // Lixeira: "excluir" e soft delete (UPDATE deleted_at), nunca DELETE: doomed conta como alterado.
+    assert.equal(r.upserted, 3);
+    assert.equal(r.deleted, 0);
     // segunda chamada sem mudancas => nada a gravar
     assert.deepEqual(await store.syncSetaDeskTickets(repo.getState().serviceTickets, afterSeed.baseline), { upserted: 0, deleted: 0 });
 
@@ -870,9 +871,10 @@ describe('SetaDesk - Postgres real (descartavel)', { skip: !TEST_DB }, () => {
       body: { subject: 'Portal -> Postgres', email: ' Pg.Portal@Exemplo.com', name: 'Cliente PG' },
     });
     assert.equal(r.status, 201);
-    const key = (r.body as { data: { key: string } }).data.key;
     await store.syncSetaDeskTickets(repo.getState().serviceTickets, base.baseline);
-    const row = await pg.getPostgresPool()!.query(`SELECT requester_email FROM setadesk_tickets WHERE key = $1`, [key]);
+    // Lixeira: o chamado "apagado" do teste anterior (TEC-21) continua no banco e prende a chave; este
+    // chamado novo pode ser reemitido pela sequencia. Por isso a busca e pelo assunto, nao pela chave local.
+    const row = await pg.getPostgresPool()!.query(`SELECT requester_email FROM setadesk_tickets WHERE subject = $1`, ['Portal -> Postgres']);
     assert.equal(row.rows[0].requester_email, 'pg.portal@exemplo.com');
   });
 

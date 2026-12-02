@@ -49,6 +49,25 @@ Status: implementado atrás de flag, **desligado por padrão**. Nada é lido nem
 
 Migração `0006_email_intake` (idempotente; aplicada pelo `ensureSetaDeskSchema` no primeiro acesso).
 
+### Lixeira de chamados (CISO, 01/12/2026; migração `0007_ticket_trash`)
+
+"Excluir" no Chamados **não apaga**: manda para a lixeira (`deleted_at`, `deleted_by`, `delete_reason`).
+Aprovado pelo dono em 01/12/2026. Migração aditiva (3 colunas nulas + índice parcial, `IF NOT EXISTS`),
+arquivo próprio `src/db/migrations/0007_setadesk_ticket_trash.sql` (espelho em `setadesk-migration-0007.ts`,
+que é o que o `ensureSetaDeskSchema` aplica). Nenhuma linha existente muda.
+
+- `DELETE /api/tickets/:id` (mesma alçada de antes) → lixeira; corpo opcional `{ reason }`; auditoria
+  `TICKET_TRASHED` (quem, quando, id/chave). `GET /api/tickets/trash` lista; `POST /api/tickets/:id/restore`
+  restaura (`TICKET_RESTORED`), ambos com a mesma alçada de excluir.
+- `DELETE /api/tickets/:id/purge` (exclusão definitiva): só admin real (sessão com gestão de usuários), só de
+  chamado que já está na lixeira, com `{ confirm: "<CHAVE>" }` (`TICKET_PURGED`). Sem botão na tela (só API).
+- Toda carga padrão (lista, GET por id, bootstrap, KPIs, SLA, portal, relatórios, integrações, outbox,
+  first-view) usa `deleted_at IS NULL`; só as três rotas da lixeira usam o modo `only`.
+- **Resposta de e-mail a chamado na lixeira não reanima**: não comenta, não muda status, não reabre. O poll abre
+  um chamado NOVO e visível (sem vínculo com o da lixeira), para a mensagem não se perder. O outbox de chamado na
+  lixeira fica parado até restaurar.
+- Restaurar devolve o chamado como estava (o relógio de SLA não desconta o tempo na lixeira).
+
 ## Variáveis de ambiente (somente nomes)
 
 | Nome | Conteúdo | Segredo |

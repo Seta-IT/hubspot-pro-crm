@@ -68,12 +68,17 @@ import {
 import { canManageSetaDeskPipelines, parseSetaDeskPipelineWrite } from './setadesk-pipeline-guards';
 import {
   isPortalTicketLookupRoute,
+  isSetaDeskTrashLoadRoute,
+  matchTicketPurgePath,
+  matchTicketRestorePath,
   paginateTickets,
   parseTicketsPageParams,
   PORTAL_LOOKUP_TIME_FLOOR_MS,
   setaDeskLoadPlanForRoute,
+  TICKETS_TRASH_LIST_PATH,
   type SetaDeskUsageCheckKind,
 } from './setadesk-route-plan';
+import { cleanTrashReason, purgeConfirmationMatches } from '../db/setadesk-trash';
 import { isSetaDeskEmailDirectRoute, matchMarkViewedPath, SETADESK_EMAIL_POLL_PATH } from '../modules/setadesk-email/routes';
 import { isSetaDeskEmailIntakeEnabled, resolveSetaDeskGraphConfig } from '../modules/setadesk-email/config';
 import { logEmailIntakeFailure } from '../modules/setadesk-email/intake-failure-log';
@@ -2236,7 +2241,7 @@ export class CrmApiRouter {
     ) {
       try {
         const loadOptions = ticketRoute
-          ? { reconcileLegacy: false }
+          ? { reconcileLegacy: false, deleted: isSetaDeskTrashLoadRoute(method, cleanPath) ? ('only' as const) : ('exclude' as const) }
           : bootstrapPath
             ? { includeComments: false, reconcileLegacy: false }
             : { includeComments: routePlan!.includeComments, reconcileLegacy: false, keys: routePlan!.refs };
@@ -3574,6 +3579,58 @@ export class CrmApiRouter {
       }
     } catch {
       // auditoria nunca derruba a rota
+    }
+  }
+
+  /**
+   * Lixeira de chamados: quem pode listar/restaurar e a MESMA alcada do DELETE de /api/tickets/
+   * (canDeleteCrmRecords ou canDeleteRecords) com o modulo Chamados e sessao com 2FA. `admin` (so
+   * para a exclusao definitiva) = canManageUsersRbac. Contexto interno confiavel lista/restaura,
+   * mas NUNCA faz exclusao definitiva. Sem sessao: negado.
+   */
+  private ticketTrashAccess(
+    query: Record<string, string | undefined>,
+    ctx: { trustedInternal?: boolean }
+  ): { allowed: boolean; admin: boolean; email: string; name: string; role: string } {
+    if (ctx.trustedInternal) return { allowed: true, admin: false, email: 'sistema@sti-hub', name: 'Sistema STI-hub', role: 'SYSTEM' };
+    const none = { allowed: false, admin: false, email: '', name: '', role: '' };
+    const tok = query._sessionToken;
+    if (!tok) return none;
+    const sess = this.repo.resolveSessionFromToken(tok);
+    if (!sess.authenticated || !sess.mfaVerified || !sess.moduleAccess?.chamados) return none;
+    const may = Boolean(sess.crmPermissions?.canDeleteCrmRecords || sess.effectiveActionGuards?.canDeleteRecords);
+    return {
+      allowed: may,
+      admin: may && Boolean(sess.effectiveActionGuards?.canManageUsersRbac),
+      email: String(sess.user?.email || ''),
+      name: String(sess.user?.name || ''),
+      role: String(sess.user?.roleId || ''),
+    };
+  }
+
+  /** Auditoria da lixeira (quem, quando, id) no mecanismo existente (appendSecurityAuditLog). */
+  private auditTicketTrash(
+    action: 'TICKET_TRASHED' | 'TICKET_RESTORED' | 'TICKET_PURGED' | 'TICKET_PURGE_DENIED',
+    actor: { email: string; name: string; role: string },
+    query: Record<string, string | undefined>,
+    ticket: { id: string; key: string },
+    extra: string,
+    status: 'SUCCESS' | 'BLOCKED' = 'SUCCESS'
+  ): void {
+    try {
+      this.repo.appendSecurityAuditLog({
+        actorEmail: actor.email || 'sistema@sti-hub',
+        actorName: actor.name || 'Sistema STI-hub',
+        actorRole: actor.role || 'SYSTEM',
+        action,
+        module: 'CHAMADOS',
+        resource: `/api/tickets/${String(ticket.key).slice(0, 64)}`,
+        status,
+        ipAddress: query._clientIp || 'sem-ip',
+        details: `${extra} Chamado ${ticket.key} (id ${ticket.id}), em ${new Date().toISOString()}.`.slice(0, 600),
+      });
+    } catch {
+      // auditoria nunca derruba a resposta
     }
   }
 
@@ -8632,6 +8689,60 @@ export class CrmApiRouter {
         }
       }
 
+      // ----------------------------------------------------------------------
+      // LIXEIRA DE CHAMADOS (soft delete). "Excluir" manda para ca; nada e apagado.
+      //   GET    /api/tickets/trash          lista (mesma alcada de excluir)
+      //   POST   /api/tickets/:id/restore    restaura (mesma alcada de excluir)
+      //   DELETE /api/tickets/:id/purge      definitivo: so admin, so da lixeira, com confirmacao
+      // O DELETE /api/tickets/:id (abaixo) e o "Excluir": marca deletedAt/deletedBy/motivo.
+      // ----------------------------------------------------------------------
+      if (method === 'GET' && cleanPath === TICKETS_TRASH_LIST_PATH) {
+        const acc = this.ticketTrashAccess(query, ctx);
+        if (!acc.allowed) {
+          return { status: 403, body: { error: 'Permissão negada: a Lixeira de chamados exige a mesma alçada de excluir registros.', code: 'TICKET_TRASH_FORBIDDEN' } };
+        }
+        const trashed = this.repo.listTrashedServiceTickets();
+        const page = paginateTickets(
+          trashed.map((t) => maskTicketForResponse({ ...t, comments: [] })),
+          parseTicketsPageParams(query)
+        );
+        return { status: 200, body: { data: page.data, total: page.total, limit: page.limit, offset: page.offset, hasMore: page.hasMore, nextOffset: page.nextOffset, nextCursor: page.nextCursor } };
+      }
+
+      const restoreRef = method === 'POST' ? matchTicketRestorePath(cleanPath) : null;
+      if (restoreRef !== null) {
+        const acc = this.ticketTrashAccess(query, ctx);
+        if (!acc.allowed) {
+          return { status: 403, body: { error: 'Permissão negada: restaurar chamado exige a mesma alçada de excluir registros.', code: 'TICKET_TRASH_FORBIDDEN' } };
+        }
+        const restored = this.repo.restoreServiceTicket(restoreRef);
+        if (!restored) return { status: 404, body: { error: 'Chamado não encontrado na lixeira.' } };
+        this.auditTicketTrash('TICKET_RESTORED', acc, query, restored, `Restaurado da lixeira por ${acc.email || acc.name}.`);
+        return { status: 200, body: { success: true, restoredId: restored.id, data: maskTicketForResponse({ ...restored, comments: [] }) } };
+      }
+
+      const purgeRef = method === 'DELETE' ? matchTicketPurgePath(cleanPath) : null;
+      if (purgeRef !== null) {
+        const acc = this.ticketTrashAccess(query, ctx);
+        if (!acc.allowed || !acc.admin) {
+          const known = this.repo.getTrashedServiceTicket(purgeRef);
+          if (known) this.auditTicketTrash('TICKET_PURGE_DENIED', acc, query, known, `Exclusão definitiva recusada: só administrador (${acc.email || 'sem sessão'}).`, 'BLOCKED');
+          return { status: 403, body: { error: 'Permissão negada: a exclusão definitiva é só para administradores.', code: 'TICKET_PURGE_ADMIN_ONLY' } };
+        }
+        const target = this.repo.getTrashedServiceTicket(purgeRef);
+        if (!target) return { status: 404, body: { error: 'Chamado não encontrado na lixeira. Só é possível excluir definitivamente o que já está na lixeira.' } };
+        if (!purgeConfirmationMatches((body as Record<string, unknown>)?.confirm, target)) {
+          return {
+            status: 400,
+            body: { error: `Confirmação obrigatória: envie "confirm" com a chave do chamado (${target.key}) para excluir definitivamente. Não há como desfazer.`, code: 'TICKET_PURGE_CONFIRMATION_REQUIRED', key: target.key },
+          };
+        }
+        const purged = this.repo.purgeServiceTicket(target.id);
+        if (!purged) return { status: 404, body: { error: 'Chamado não encontrado na lixeira.' } };
+        this.auditTicketTrash('TICKET_PURGED', acc, query, purged, `Exclusão DEFINITIVA por administrador ${acc.email}.`);
+        return { status: 200, body: { success: true, purgedId: purged.id, purgedKey: purged.key } };
+      }
+
       const ticketCommentsMatch = cleanPath.match(/^\/api\/tickets\/([^/]+)\/comments$/);
       if (ticketCommentsMatch && method === 'POST') {
         const idOrKey = decodeURIComponent(ticketCommentsMatch[1]);
@@ -8825,11 +8936,28 @@ export class CrmApiRouter {
         }
 
         if (method === 'DELETE') {
-          const deleted = this.repo.deleteServiceTicket(idOrKey);
-          if (!deleted) {
+          // Lixeira: "Excluir" NUNCA apaga. Marca deletedAt/deletedBy/motivo (opcional) e audita.
+          // A alcada (canDeleteCrmRecords / canDeleteRecords) ja foi conferida pelo gate IAM de DELETE.
+          const bodyReason = body && typeof body === 'object' ? (body as Record<string, unknown>).reason : undefined;
+          const actor = this.ticketTrashAccess(query, ctx);
+          const trashed = this.repo.trashServiceTicket(idOrKey, {
+            by: actor.email || actor.name || 'sistema',
+            reason: cleanTrashReason(bodyReason) ?? cleanTrashReason(query.reason),
+          });
+          if (!trashed) {
             return { status: 404, body: { error: 'Chamado não encontrado.' } };
           }
-          return { status: 200, body: { success: true, deletedId: idOrKey } };
+          this.auditTicketTrash(
+            'TICKET_TRASHED',
+            actor,
+            query,
+            trashed,
+            `Enviado para a lixeira por ${actor.email || actor.name || 'sistema'}${trashed.deleteReason ? ` (motivo: ${trashed.deleteReason.slice(0, 200)})` : ''}.`
+          );
+          return {
+            status: 200,
+            body: { success: true, trashed: true, deletedId: idOrKey, id: trashed.id, key: trashed.key, deletedAt: trashed.deletedAt },
+          };
         }
       }
 

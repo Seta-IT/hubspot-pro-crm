@@ -173,3 +173,43 @@ export function paginateTickets<T>(list: T[], params: TicketsPageParams): {
     nextCursor: hasMore ? encodeTicketsCursor(end) : null,
   };
 }
+
+// ----------------------------------------------------------------------------
+// Lixeira de chamados (soft delete). Toda carga de chamados exclui a lixeira por padrao
+// (deleted_at IS NULL). So estas rotas carregam EXATAMENTE a lixeira (deleted: 'only'):
+//   GET    /api/tickets/trash            lista da lixeira
+//   POST   /api/tickets/:id/restore      restaurar
+//   DELETE /api/tickets/:id/purge        exclusao definitiva (admin + confirmacao)
+// ----------------------------------------------------------------------------
+export const TICKETS_TRASH_LIST_PATH = '/api/tickets/trash';
+const TICKET_RESTORE_RE = /^\/api\/tickets\/([^/]+)\/restore$/;
+const TICKET_PURGE_RE = /^\/api\/tickets\/([^/]+)\/purge$/;
+
+export function matchTicketRestorePath(cleanPath: string): string | null {
+  const m = cleanPath.match(TICKET_RESTORE_RE);
+  if (!m) return null;
+  try {
+    return decodeURIComponent(m[1]);
+  } catch {
+    return null;
+  }
+}
+
+export function matchTicketPurgePath(cleanPath: string): string | null {
+  const m = cleanPath.match(TICKET_PURGE_RE);
+  if (!m) return null;
+  try {
+    return decodeURIComponent(m[1]);
+  } catch {
+    return null;
+  }
+}
+
+/** true => a carga das tabelas setadesk_* traz so a lixeira. Qualquer outra rota: so chamados ativos. */
+export function isSetaDeskTrashLoadRoute(method: string, cleanPath: string): boolean {
+  const m = String(method || '').toUpperCase();
+  if (m === 'GET' && cleanPath === TICKETS_TRASH_LIST_PATH) return true;
+  if (m === 'POST' && matchTicketRestorePath(cleanPath) !== null) return true;
+  if (m === 'DELETE' && matchTicketPurgePath(cleanPath) !== null) return true;
+  return false;
+}
