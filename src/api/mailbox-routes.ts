@@ -208,6 +208,26 @@ export function canSeeRecordInScope(repo: CrmRepository, actor: MailboxActor, re
   return false;
 }
 
+/**
+ * Empresas ligadas ao ator (contato ou negócio com ownerId dele), em um passe. Mesmo critério
+ * de canSeeRecordInScope para companyId; usado pela lista de empresas (carteira e "Minhas").
+ */
+export function companyIdsOwnedBy(repo: CrmRepository, actor: Pick<MailboxActor, 'id' | 'email'>): Set<string> {
+  const out = new Set<string>();
+  for (const c of repo.listContacts() as Array<{ ownerId?: string | null; companyId?: string | null }>) {
+    if (c.companyId && ownedBy(c.ownerId, actor)) out.add(c.companyId);
+  }
+  const deals = (repo as unknown as { listDeals?: () => Array<{ ownerId?: string | null; companyId?: string | null }> }).listDeals?.() || [];
+  for (const d of deals) if (d.companyId && ownedBy(d.ownerId, actor)) out.add(d.companyId);
+  return out;
+}
+
+/** Carteira de empresas do ator: null = sem restrição (admin ou escopo TODOS). */
+export function companyIdsInScope(repo: CrmRepository, actor: Pick<MailboxActor, 'id' | 'email' | 'isAdmin' | 'scope'>): Set<string> | null {
+  if (!isMailboxScopeRestricted(actor)) return null;
+  return companyIdsOwnedBy(repo, actor);
+}
+
 function resolveActor(repo: CrmRepository, query: Query, ctx: Ctx): MailboxActor | ApiResponse {
   if (ctx.serviceAccount || ctx.trustedInternal) {
     return { status: 403, body: { error: 'Recurso disponível só para usuários.', code: 'MAILBOX_USER_ONLY' } };

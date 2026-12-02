@@ -33,6 +33,7 @@ import CrmRecordEmailSection, { CrmEmailComposerModal } from './email/CrmRecordE
 import AssocRecordCard from './AssocRecordCard';
 import { enrichmentFeedbackMessage } from '../lib/contact-record';
 import HubSpotTasksQueueView from './HubSpotTasksQueueView';
+import CompaniesListView from './company-record/CompaniesListView';
 import { displayContactEmail, contactEmailForRead } from '../../modules/data-health/invented-contact-email';
 import {
   BUYING_ROLE_OPTIONS,
@@ -135,6 +136,10 @@ interface ContactsCompaniesTabProps {
   onOpenDeal?: (id: string) => void;
   /** Abre a página completa do contato (nome/linha/Ficha 360°). Sem ela, abre o drawer. */
   onOpenContactRecord?: (id: string) => void;
+  /** Abre a página completa da empresa (nome na lista, no contato e nos cards). Sem ela, abre o drawer. */
+  onOpenCompanyRecord?: (id: string) => void;
+  /** Muda quando a base de empresas muda (a lista paginada recarrega). */
+  companiesRefreshKey?: unknown;
   canViewContacts?: boolean;
   canViewCompanies?: boolean;
   canViewDeals?: boolean;
@@ -170,6 +175,8 @@ export default function ContactsCompaniesTab({
   onClearInitialCompanyDetail,
   onOpenDeal,
   onOpenContactRecord,
+  onOpenCompanyRecord,
+  companiesRefreshKey,
   canViewContacts = false,
   canViewCompanies = false,
   canViewDeals = false,
@@ -378,6 +385,14 @@ export default function ContactsCompaniesTab({
     setConfirmCompanyDelete(false);
     setEnrichmentFeedback(null);
     fetchCompanyDetail(id);
+  };
+
+  const openCompanyView = (id: string) => {
+    if (onOpenCompanyRecord && canViewCompanies) {
+      onOpenCompanyRecord(id);
+      return;
+    }
+    handleSelectCompany(id);
   };
 
   const handleSaveCompanyEdit = async (e: React.FormEvent) => {
@@ -736,6 +751,7 @@ export default function ContactsCompaniesTab({
                 Tarefas &amp; Follow-up STI HUB CRM
               </button>
             </div>
+            {!(subView === 'COMPANIES' && onOpenCompanyRecord) && (
             <span className="text-xs text-[#516f90]">
               Exibindo{" "}
               <strong className="text-[#33475b]">
@@ -747,6 +763,7 @@ export default function ContactsCompaniesTab({
               </strong>{" "}
               registros sincronizados (STI HUB CRM + STI HUB ERP)
             </span>
+            )}
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
@@ -775,6 +792,7 @@ export default function ContactsCompaniesTab({
               {batchEnriching ? "Enriquecendo..." : "Enriquecer Base IA"}
             </button>
 
+            {!(subView === 'COMPANIES' && onOpenCompanyRecord) && (
             <button
               type="button"
               onClick={() => {
@@ -786,6 +804,7 @@ export default function ContactsCompaniesTab({
               <Plus className="w-3.5 h-3.5 text-[#0091ae]" />
               Criar Empresa
             </button>
+            )}
 
             <button
               type="button"
@@ -799,7 +818,7 @@ export default function ContactsCompaniesTab({
         </div>
 
         {/* HubSpot Index Saved Views Tabs (Active Lists) */}
-        {(subView === "CONTACTS" || subView === "COMPANIES") && (
+        {subView === "CONTACTS" && (
           <div className="px-5 bg-white border-b border-[#cbd6e2] flex flex-wrap items-center gap-1">
             {[
               { id: "ALL", label: subView === "CONTACTS" ? `Todos os Contatos (${contacts.length})` : `Todas as Empresas (${companies.length})` },
@@ -986,7 +1005,21 @@ export default function ContactsCompaniesTab({
                       <td className="py-3.5 px-4">
                         {contact.company ? (
                           <div>
-                            <div className="font-semibold text-slate-800">{contact.company.name}</div>
+                            {canViewCompanies && onOpenCompanyRecord ? (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  openCompanyView(contact.company!.id);
+                                }}
+                                className="font-semibold text-[#0091ae] hover:underline text-left cursor-pointer"
+                                data-testid="contacts-row-company"
+                              >
+                                {contact.company.name}
+                              </button>
+                            ) : (
+                              <div className="font-semibold text-slate-800">{contact.company.name}</div>
+                            )}
                             <div className="text-[11px] text-slate-400">
                               {contact.company.industry || contact.company.domain}
                             </div>
@@ -1114,7 +1147,22 @@ export default function ContactsCompaniesTab({
         </>
       )}
 
-      {subView === 'COMPANIES' && (
+      {subView === 'COMPANIES' && onOpenCompanyRecord && (
+        <CompaniesListView
+          onOpenCompany={openCompanyView}
+          onOpenContact={openContactView}
+          canViewContacts={canViewContacts}
+          canCreateCompany
+          onCreateCompany={() => {
+            setGestaoClickModalCompany(null);
+            setShowNewCompanyModal(true);
+          }}
+          refreshKey={companiesRefreshKey ?? companies}
+          onShowToast={onShowToast}
+        />
+      )}
+
+      {subView === 'COMPANIES' && !onOpenCompanyRecord && (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
           {filteredCompanies.map((company) => (
             <div
@@ -1292,6 +1340,10 @@ export default function ContactsCompaniesTab({
           onOpenCompany={(id) => {
             setSelectedContactId(null);
             setContactDetail(null);
+            if (onOpenCompanyRecord && canViewCompanies) {
+              onOpenCompanyRecord(id);
+              return;
+            }
             setSubView('COMPANIES');
             setSelectedCompanyId(id);
             fetchCompanyDetail(id);
