@@ -30,7 +30,7 @@ segue exatamente como antes. O poll **continua como reserva** mesmo com o webhoo
 
 ## Migração (aditiva e idempotente)
 
-`0008_email_webhook`: `CREATE TABLE IF NOT EXISTS setadesk_mail_subscriptions` + um índice único. Roda no primeiro
+`0008_email_webhook` (renumerada pelo CISO em 01/12: a `0007` é a lixeira, `0007_ticket_trash`; SQL em `src/db/migrations/0008_setadesk_email_webhook.sql`): `CREATE TABLE IF NOT EXISTS setadesk_mail_subscriptions` + um índice único. Roda no primeiro
 acesso ao SetaDesk depois do deploy (mesmo mecanismo da 0006), mesmo com a flag desligada. Não altera nem apaga nada.
 
 ## O que o CISO precisa fazer (em ordem)
@@ -85,3 +85,11 @@ acesso ao SetaDesk depois do deploy (mesmo mecanismo da 0006), mesmo com a flag 
 - **Rota pública nova**: custo de uma chamada inválida = ler até 256 KiB e comparar hashes (sem banco, sem Graph); recomenda-se limite de taxa no Cloudflare.
 - **Latência/falhas**: o Graph reenvia aviso não respondido e pode desativar assinatura com muita falha ou lentidão; por isso o 202 rápido. O evento `subscriptionRemoved` é tratado (a renovação diária recria).
 - **Leitura do `crm_state_v1`**: o webhook lê contatos/empresas do `crm_state_v1` (cache de 60 s por instância) para o vínculo do solicitante, igual ao poll.
+
+## Parecer CISO (01/12)
+
+- Liberação do middleware **aplicada** neste branch (as 2 linhas do patch, sem outras rotas). Testes "COM a liberação" passam.
+- Endurecimento: CSP `default-src 'none'; sandbox` nas respostas do webhook; caixa precisa estar também em
+  `SETADESK_EMAIL_INTAKE_MAILBOXES` (não só na lista fixa); aviso com `tenantId` diferente de `SETADESK_GRAPH_TENANT_ID` é ignorado;
+  `clientState` com menos de 10 caracteres distintos é recusado (fail-closed).
+- A renovação passa pela trava de origem (não está em `isOriginLockCronPath`): o job do Scheduler **tem** de usar o domínio do Worker.
