@@ -4745,7 +4745,8 @@ describe('18. Merge de empresas sem CNPJ (manual com confirmação) e auditoria 
     assert.equal(entry.metadata.confirmMissingCnpj, true);
     assert.equal(entry.metadata.primaryId, a.data.id);
     assert.equal(entry.metadata.duplicateCnpj, null);
-    assert.equal(String(entry.metadata.primaryCnpj).replace(/\D/g, ''), '11222333000181');
+    // CISO 01/12: o histórico devolve o CNPJ mascarado (2 primeiros e 2 últimos dígitos).
+    assert.equal(entry.metadata.primaryCnpj, '11.***.***/****-81');
 
     // serviço direto também exige o flag
     const c = repo.createCompany({ name: 'Delta X' });

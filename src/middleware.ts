@@ -245,6 +245,12 @@ export function classifyRouteRequiredModule(
     clean.startsWith('/api/forms/') ||
     clean === '/api/marketing' ||
     clean.startsWith('/api/marketing/') ||
+    clean === '/api/contacts' ||
+    clean.startsWith('/api/contacts/') ||
+    clean === '/api/timeline' ||
+    clean.startsWith('/api/timeline/') ||
+    clean === '/api/tasks' ||
+    clean.startsWith('/api/tasks/') ||
     clean === '/api/data-health' ||
     clean.startsWith('/api/data-health/') ||
     clean === '/api/enrichment' ||

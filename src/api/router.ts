@@ -135,7 +135,8 @@ import {
 } from '../db/erp-service-orders-table';
 import { calculateCompanyCompleteness, calculateContactCompleteness } from '../modules/data-health/completeness';
 import { contactLabel, diffRecordFields, isOwnerChange, OWNER_FIELDS } from '../modules/crm-audit/record-audit';
-import type { CrmRecordAuditEntry } from '../db/types';
+import type { Contact, CrmRecordAuditEntry } from '../db/types';
+import { redactAuditEntryForDisplay } from '../modules/crm-audit/audit-redact';
 import {
   detectDuplicateCompanies,
   detectDuplicateContacts,
@@ -486,7 +487,7 @@ import {
 } from './email-template-routes';
 import { contactCompanies, dealsForContact, sanitizeContactRecordId } from '../app/lib/contact-record';
 import { presentContactEmail } from '../modules/data-health/invented-contact-email';
-import { canSeeRecordInScope, getAccessToken, handleMailboxRoute, isMailboxRoute, newMailboxSendLimiter, userFacingClientSendFailure } from './mailbox-routes';
+import { canSeeRecordInScope, isMailboxScopeRestricted, getAccessToken, handleMailboxRoute, isMailboxRoute, newMailboxSendLimiter, userFacingClientSendFailure } from './mailbox-routes';
 import { deliverClientEmail, publicClientEmailRelay } from '../modules/email/deliver-client-email';
 import { buildServiceOrderFromProposal, normalizeServiceOrderItems, serviceOrderItemsTotal } from '../modules/erp/service-order-items';
 import {
@@ -4343,20 +4344,9 @@ export class CrmApiRouter {
   ): ApiResponse {
     const noStore = { 'Cache-Control': 'no-store, no-cache, must-revalidate, max-age=0', Pragma: 'no-cache' };
     const denied = (status: number, body: Record<string, unknown>): ApiResponse => ({ status, body, headers: noStore });
-    // Id antes de qualquer leitura (malformado / traversal / grande demais).
-    const safeId = sanitizeContactRecordId(id);
-    if (!safeId) {
-      return denied(400, { error: 'Identificador de contato inválido.', code: 'CONTACT_ID_INVALID' });
-    }
-    const contactPerm = this.sessionCrmItemPermission(query, ctx, 'crm.contacts');
-    if (!contactPerm.view) {
-      return denied(403, { error: 'Seu perfil não tem permissão para abrir contatos.', code: 'CRM_CONTACTS_FORBIDDEN' });
-    }
-    const contact = this.repo.getContactById(safeId);
-    // Fora da carteira responde igual a inexistente (não revela que o registro existe).
-    if (!contact || !this.sessionCanSeeCrmRecord(query, ctx, { contactId: safeId })) {
-      return denied(404, { error: 'Contato não encontrado.' });
-    }
+    const guard = this.guardCrmContactRead(id, query, ctx);
+    if (!guard.ok) return denied(guard.status, guard.body);
+    const { safeId, contact, contactPerm } = guard;
     const companyPerm = this.sessionCrmItemPermission(query, ctx, 'crm.companies');
     const dealPerm = this.sessionCrmItemPermission(query, ctx, 'crm.deals_kanban');
     const presented = presentContactEmail(contact);
@@ -4403,6 +4393,131 @@ export class CrmApiRouter {
         },
       },
     };
+  }
+
+  /**
+   * Guarda única de leitura de contato (GET /api/contacts/:id e /:id/record): id válido (400),
+   * crm.contacts.view (403) e contato dentro da carteira (404 igual ao inexistente, sem vazar).
+   */
+  private guardCrmContactRead(
+    id: string,
+    query: Record<string, string | undefined>,
+    ctx: { trustedInternal: boolean; serviceAccount?: boolean }
+  ):
+    | { ok: true; safeId: string; contact: Contact; contactPerm: { view: boolean; edit: boolean; delete: boolean } }
+    | { ok: false; status: number; body: Record<string, unknown> } {
+    // Id antes de qualquer leitura (malformado / traversal / grande demais).
+    const safeId = sanitizeContactRecordId(id);
+    if (!safeId) {
+      return { ok: false, status: 400, body: { error: 'Identificador de contato inválido.', code: 'CONTACT_ID_INVALID' } };
+    }
+    const contactPerm = this.sessionCrmItemPermission(query, ctx, 'crm.contacts');
+    if (!contactPerm.view) {
+      return { ok: false, status: 403, body: { error: 'Seu perfil não tem permissão para abrir contatos.', code: 'CRM_CONTACTS_FORBIDDEN' } };
+    }
+    const contact = this.repo.getContactById(safeId);
+    // Fora da carteira responde igual a inexistente (não revela que o registro existe).
+    if (!contact || !this.sessionCanSeeCrmRecord(query, ctx, { contactId: safeId })) {
+      return { ok: false, status: 404, body: { error: 'Contato não encontrado.' } };
+    }
+    return { ok: true, safeId, contact, contactPerm };
+  }
+
+  /**
+   * Visibilidade por linha para listas de atividades (GET /api/timeline, GET /api/tasks):
+   * sessão 2FA com módulo CRM (401/403), filtros de contato/empresa/negócio validados (400),
+   * item do módulo (403) e carteira (404 igual ao inexistente). Cada linha só passa se TODOS os
+   * registros a que ela se liga (contato, empresa, negócio) estão na carteira; linha sem vínculo
+   * só é visível a quem tem escopo TODOS/admin (tarefa avulsa também ao responsável). Contexto
+   * interno/conta de serviço não restringe. Mesmo modelo de GET /api/contacts/:id/record.
+   */
+  private crmActivityRowGuard(
+    query: Record<string, string | undefined>,
+    ctx: { trustedInternal: boolean; serviceAccount?: boolean },
+    filters: { contactId?: string; companyId?: string; dealId?: string }
+  ):
+    | {
+        ok: true;
+        canSee: (row: { contactId?: string | null; companyId?: string | null; dealId?: string | null; assignedTo?: string | null }) => boolean;
+        canEnrich: { contact: boolean; company: boolean; deal: boolean };
+      }
+    | { ok: false; status: number; body: Record<string, unknown> } {
+    const FILTER_KEYS = ['contactId', 'companyId', 'dealId'] as const;
+    for (const k of FILTER_KEYS) {
+      const v = filters[k];
+      if (v !== undefined && v !== '' && !sanitizeContactRecordId(v)) {
+        return { ok: false, status: 400, body: { error: 'Identificador inválido.', code: 'RECORD_ID_INVALID' } };
+      }
+    }
+    if (ctx.trustedInternal || ctx.serviceAccount) {
+      return { ok: true, canSee: () => true, canEnrich: { contact: true, company: true, deal: true } };
+    }
+    const token = query._sessionToken;
+    const sess = token ? this.repo.resolveSessionFromToken(token) : null;
+    if (!sess || !sess.authenticated || !sess.mfaVerified || !sess.user) {
+      return { ok: false, status: 401, body: { error: 'Sessão corporativa STI-hub com 2FA obrigatória.', code: 'MFA_AUTH_REQUIRED' } };
+    }
+    if (!sess.moduleAccess?.crm) {
+      return { ok: false, status: 403, body: { error: 'Seu perfil não tem acesso ao CRM.', code: 'MODULE_CRM_FORBIDDEN' } };
+    }
+    const perms = {
+      contact: this.sessionCrmItemPermission(query, ctx, 'crm.contacts').view,
+      company: this.sessionCrmItemPermission(query, ctx, 'crm.companies').view,
+      deal: this.sessionCrmItemPermission(query, ctx, 'crm.deals_kanban').view,
+    };
+    const actor = {
+      email: String(sess.user.email || '').toLowerCase(),
+      name: String(sess.user.name || sess.user.email || ''),
+      roleId: String(sess.user.roleId || ''),
+      isAdmin: sess.effectiveActionGuards?.canManageUsersRbac === true,
+      access: { contact: true, company: true, deal: true },
+      id: String(sess.user.id || ''),
+      scope: String((sess.user as { scope?: string }).scope || 'PROPRIOS'),
+    };
+    const restricted = isMailboxScopeRestricted(actor);
+    // Filtro explícito por registro: exige o item do módulo (403) e a carteira (404).
+    const filterPerm = { contactId: perms.contact, companyId: perms.company, dealId: perms.deal };
+    for (const k of FILTER_KEYS) {
+      const v = filters[k];
+      if (!v) continue;
+      if (!filterPerm[k]) {
+        return { ok: false, status: 403, body: { error: 'Seu perfil não tem permissão para ver esses registros.', code: 'CRM_RECORD_FORBIDDEN' } };
+      }
+      if (restricted && !canSeeRecordInScope(this.repo, actor, { [k]: v })) {
+        return { ok: false, status: 404, body: { error: 'Registro não encontrado.' } };
+      }
+    }
+    const memo = new Map<string, boolean>();
+    const visible = (kind: 'contactId' | 'companyId' | 'dealId', id: string): boolean => {
+      const key = `${kind}:${id}`;
+      let v = memo.get(key);
+      if (v === undefined) {
+        v = canSeeRecordInScope(this.repo, actor, { [kind]: id });
+        memo.set(key, v);
+      }
+      return v;
+    };
+    const ownsAssignment = (assignedTo: unknown): boolean => {
+      const a = String(assignedTo || '').trim().toLowerCase();
+      if (!a) return false;
+      return [actor.id, actor.email, actor.name].some((x) => String(x || '').trim().toLowerCase() === a);
+    };
+    const canSee = (row: { contactId?: string | null; companyId?: string | null; dealId?: string | null; assignedTo?: string | null }): boolean => {
+      if (!restricted) return true;
+      const links = [
+        ['contactId', row.contactId],
+        ['companyId', row.companyId],
+        ['dealId', row.dealId],
+      ] as const;
+      let hasLink = false;
+      for (const [kind, id] of links) {
+        if (!id) continue;
+        hasLink = true;
+        if (!visible(kind, String(id))) return false;
+      }
+      return hasLink ? true : ownsAssignment(row.assignedTo);
+    };
+    return { ok: true, canSee, canEnrich: perms };
   }
 
   /**
@@ -6662,17 +6777,34 @@ export class CrmApiRouter {
       if (contactIdMatch) {
         const id = contactIdMatch[1];
         if (method === 'GET') {
-          const contact = this.repo.getContactById(id);
-          if (!contact) {
-            return { status: 404, body: { error: 'Contato não encontrado.' } };
+          // RBAC fail-closed (mesmo modelo de /:id/record): id válido (400), crm.contacts.view
+          // (403) e contato na carteira (404). Empresa e negócios só entram se o perfil os
+          // enxerga e estão na carteira; sem vazar CNPJ nem valores de registros de outros donos.
+          let rawId = id;
+          try {
+            rawId = decodeURIComponent(id);
+          } catch {
+            rawId = '';
           }
-          const company = contact.companyId ? this.repo.getCompanyById(contact.companyId) || null : null;
-          const deals = this.repo.listDeals({ contactId: id });
-          const timeline = this.repo.listTimelineEvents({ contactId: id });
-          const tasks = this.repo.listTasks({ contactId: id });
+          const noStore = { 'Cache-Control': 'no-store, no-cache, must-revalidate, max-age=0', Pragma: 'no-cache' };
+          const guard = this.guardCrmContactRead(rawId, query, ctx);
+          if (!guard.ok) return { status: guard.status, body: guard.body, headers: noStore };
+          const { safeId, contact } = guard;
+          const companyPerm = this.sessionCrmItemPermission(query, ctx, 'crm.companies');
+          const dealPerm = this.sessionCrmItemPermission(query, ctx, 'crm.deals_kanban');
+          const company =
+            companyPerm.view && contact.companyId && this.sessionCanSeeCrmRecord(query, ctx, { companyId: contact.companyId })
+              ? this.repo.getCompanyById(contact.companyId) || null
+              : null;
+          const deals = dealPerm.view
+            ? this.repo.listDeals({ contactId: safeId }).filter((d) => this.sessionCanSeeCrmRecord(query, ctx, { dealId: d.id }))
+            : [];
+          const timeline = this.repo.listTimelineEvents({ contactId: safeId });
+          const tasks = this.repo.listTasks({ contactId: safeId });
           const completeness = calculateContactCompleteness(contact);
           return {
             status: 200,
+            headers: noStore,
             body: {
               data: {
                 ...contact,
@@ -7192,13 +7324,27 @@ export class CrmApiRouter {
       // ======================================================================
       if (cleanPath === '/api/timeline') {
         if (method === 'GET') {
-          const events = this.repo.listTimelineEvents({
+          // RBAC fail-closed: módulo CRM + carteira filtrada no servidor (antes devolvia as
+          // atividades de todos os donos, sem filtro de contato ou carteira).
+          const guard = this.crmActivityRowGuard(query, ctx, {
             contactId: query.contactId,
             companyId: query.companyId,
             dealId: query.dealId,
-            type: query.type,
           });
-          return { status: 200, body: { data: events, total: events.length } };
+          if (!guard.ok) return { status: guard.status, body: guard.body };
+          const events = this.repo
+            .listTimelineEvents({
+              contactId: query.contactId,
+              companyId: query.companyId,
+              dealId: query.dealId,
+              type: query.type,
+            })
+            .filter((ev) => guard.canSee(ev));
+          return {
+            status: 200,
+            body: { data: events, total: events.length },
+            headers: { 'Cache-Control': 'no-store, no-cache, must-revalidate, max-age=0', Pragma: 'no-cache' },
+          };
         }
 
         if (method === 'POST') {
@@ -7617,13 +7763,52 @@ export class CrmApiRouter {
 
       // Auditoria de registros do CRM: GET /api/data-health/audit?entityType=&entityId=&action=&limit=
       if (cleanPath === '/api/data-health/audit' && method === 'GET') {
+        // RBAC: histórico de um contato/empresa/negócio exige o item do módulo e a carteira;
+        // consulta ampla (sem entityId) só para escopo TODOS/admin ou contexto interno.
+        const auditType = query.entityType ? String(query.entityType).toUpperCase() : '';
+        const auditId = query.entityId ? String(query.entityId) : '';
+        if (!ctx.trustedInternal && !ctx.serviceAccount) {
+          const itemByType: Record<string, 'crm.contacts' | 'crm.companies' | 'crm.deals_kanban'> = {
+            CONTACT: 'crm.contacts',
+            COMPANY: 'crm.companies',
+            DEAL: 'crm.deals_kanban',
+          };
+          const kindByType: Record<string, 'contactId' | 'companyId' | 'dealId'> = {
+            CONTACT: 'contactId',
+            COMPANY: 'companyId',
+            DEAL: 'dealId',
+          };
+          const item = itemByType[auditType];
+          if (auditId && item) {
+            if (!sanitizeContactRecordId(auditId)) {
+              return { status: 400, body: { error: 'Identificador inválido.', code: 'RECORD_ID_INVALID' } };
+            }
+            if (!this.sessionCrmItemPermission(query, ctx, item).view) {
+              return { status: 403, body: { error: 'Seu perfil não tem permissão para ver este histórico.', code: 'CRM_AUDIT_FORBIDDEN' } };
+            }
+            if (!this.sessionCanSeeCrmRecord(query, ctx, { [kindByType[auditType]]: auditId })) {
+              return { status: 404, body: { error: 'Registro não encontrado.' } };
+            }
+          } else {
+            const wide = this.crmActivityRowGuard(query, ctx, {});
+            if (!wide.ok) return { status: wide.status, body: wide.body };
+            if (!wide.canSee({})) {
+              return { status: 403, body: { error: 'Consulta ampla do histórico exige escopo Todos.', code: 'CRM_AUDIT_SCOPE_FORBIDDEN' } };
+            }
+          }
+        }
         const list = this.repo.listCrmRecordAudit({
           entityType: query.entityType ? String(query.entityType).toUpperCase() : undefined,
           entityId: query.entityId ? String(query.entityId) : undefined,
           action: query.action ? String(query.action).toUpperCase() : undefined,
           limit: query.limit ? Number(query.limit) : 100,
         });
-        return { status: 200, body: list };
+        // MERGE guarda CNPJ/e-mail do registro unificado (pode ser de outra carteira): sai mascarado.
+        return {
+          status: 200,
+          body: { ...list, data: list.data.map((e) => redactAuditEntryForDisplay(e)) },
+          headers: { 'Cache-Control': 'no-store, no-cache, must-revalidate, max-age=0', Pragma: 'no-cache' },
+        };
       }
 
       // ======================================================================
@@ -12308,26 +12493,36 @@ export class CrmApiRouter {
       // ======================================================================
       if (cleanPath === '/api/tasks') {
         if (method === 'GET') {
-          const rawTasks = this.repo.listTasks({
+          // RBAC fail-closed: módulo CRM + carteira filtrada no servidor; contato, empresa (CNPJ)
+          // e negócio embutidos só vão se o perfil os enxerga.
+          const guard = this.crmActivityRowGuard(query, ctx, {
             contactId: query.contactId,
             companyId: query.companyId,
             dealId: query.dealId,
-            status: query.status,
-            queueName: query.queueName,
-            type: query.type,
-            priority: query.priority,
-            assignedTo: query.assignedTo,
           });
+          if (!guard.ok) return { status: guard.status, body: guard.body };
+          const rawTasks = this.repo
+            .listTasks({
+              contactId: query.contactId,
+              companyId: query.companyId,
+              dealId: query.dealId,
+              status: query.status,
+              queueName: query.queueName,
+              type: query.type,
+              priority: query.priority,
+              assignedTo: query.assignedTo,
+            })
+            .filter((tk) => guard.canSee(tk));
           const contactsMap = new Map(this.repo.listContacts().map((c) => [c.id, c]));
           const companiesMap = new Map(this.repo.listCompanies().map((c) => [c.id, c]));
           const dealsMap = new Map(this.repo.listDeals().map((d) => [d.id, d]));
           const enriched = rawTasks.map((tk) => ({
             ...tk,
-            contact: tk.contactId ? contactsMap.get(tk.contactId) || null : null,
-            company: tk.companyId ? companiesMap.get(tk.companyId) || null : null,
-            deal: tk.dealId ? dealsMap.get(tk.dealId) || null : null,
+            contact: tk.contactId && guard.canEnrich.contact ? contactsMap.get(tk.contactId) || null : null,
+            company: tk.companyId && guard.canEnrich.company ? companiesMap.get(tk.companyId) || null : null,
+            deal: tk.dealId && guard.canEnrich.deal ? dealsMap.get(tk.dealId) || null : null,
           }));
-          return { status: 200, body: { data: enriched, total: enriched.length } };
+          return { status: 200, body: { data: enriched, total: enriched.length }, headers: { 'Cache-Control': 'no-store, no-cache, must-revalidate, max-age=0', Pragma: 'no-cache' } };
         }
 
         if (method === 'POST') {
@@ -12341,12 +12536,21 @@ export class CrmApiRouter {
             ...(body as Record<string, unknown>),
             title: String(body.title).trim(),
           });
-          const contact = created.contactId ? this.repo.getContactById(created.contactId) || null : null;
-          const company = created.companyId ? this.repo.getCompanyById(created.companyId) || null : null;
-          const deal = created.dealId ? this.repo.getDealById(created.dealId) || null : null;
+          // Leitura por escrita: contato/empresa (CNPJ)/negócio embutidos só se o perfil os enxerga
+          // e estão na carteira (antes qualquer id no corpo devolvia o registro completo).
+          const embedGuard = this.crmActivityRowGuard(query, ctx, {});
+          const embedOk = (kind: 'contactId' | 'companyId' | 'dealId', perm: 'contact' | 'company' | 'deal'): boolean =>
+            embedGuard.ok &&
+            embedGuard.canEnrich[perm] &&
+            Boolean(created[kind]) &&
+            embedGuard.canSee({ [kind]: created[kind] } as { contactId?: string | null; companyId?: string | null; dealId?: string | null });
+          const contact = created.contactId && embedOk('contactId', 'contact') ? this.repo.getContactById(created.contactId) || null : null;
+          const company = created.companyId && embedOk('companyId', 'company') ? this.repo.getCompanyById(created.companyId) || null : null;
+          const deal = created.dealId && embedOk('dealId', 'deal') ? this.repo.getDealById(created.dealId) || null : null;
           return {
             status: 201,
             body: { data: { ...created, contact, company, deal } },
+            headers: { 'Cache-Control': 'no-store, no-cache, must-revalidate, max-age=0', Pragma: 'no-cache' },
           };
         }
       }
@@ -12365,7 +12569,10 @@ export class CrmApiRouter {
         const taskId = decodeURIComponent(taskIdMatch[1]);
         if (method === 'GET') {
           const tk = this.repo.getTaskById(taskId);
-          if (!tk) return { status: 404, body: { error: 'Tarefa não encontrada.' } };
+          // Mesma carteira da lista: tarefa de outro dono responde igual a inexistente.
+          const guard = this.crmActivityRowGuard(query, ctx, {});
+          if (!guard.ok) return { status: guard.status, body: guard.body };
+          if (!tk || !guard.canSee(tk)) return { status: 404, body: { error: 'Tarefa não encontrada.' } };
           return { status: 200, body: { data: tk } };
         }
         if (method === 'PATCH' || method === 'PUT') {

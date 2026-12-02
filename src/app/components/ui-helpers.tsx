@@ -166,46 +166,63 @@ export function formatRelativeDays(iso: string | null | undefined): string {
   }
 }
 
+/** Rótulos do estágio do ciclo de vida (fonte única: badge, listas e histórico de auditoria). */
+export const LIFECYCLE_STAGE_LABELS: Record<string, string> = {
+  SUBSCRIBER: 'Assinante',
+  LEAD: 'Lead',
+  MQL: 'MQL',
+  SQL: 'SQL Qualificado',
+  OPPORTUNITY: 'Oportunidade',
+  CUSTOMER: 'Cliente Ativo',
+  EVANGELIST: 'Promotor',
+  OTHER: 'Outro',
+};
+
+export function getLifecycleStageLabel(stage: LifecycleStage | string | null | undefined): string {
+  const key = String(stage || '');
+  return LIFECYCLE_STAGE_LABELS[key] || key || 'Outro';
+}
+
 export function getLifecycleBadge(stage: LifecycleStage | string) {
   const map: Record<string, { label: string; bg: string; text: string; border: string }> = {
     SUBSCRIBER: {
-      label: 'Assinante',
+      label: LIFECYCLE_STAGE_LABELS.SUBSCRIBER,
       bg: 'bg-slate-100',
       text: 'text-slate-700',
       border: 'border-slate-200',
     },
     LEAD: {
-      label: 'Lead',
+      label: LIFECYCLE_STAGE_LABELS.LEAD,
       bg: 'bg-blue-50',
       text: 'text-blue-700',
       border: 'border-blue-200',
     },
     MQL: {
-      label: 'MQL',
+      label: LIFECYCLE_STAGE_LABELS.MQL,
       bg: 'bg-indigo-50',
       text: 'text-indigo-700',
       border: 'border-indigo-200',
     },
     SQL: {
-      label: 'SQL Qualificado',
+      label: LIFECYCLE_STAGE_LABELS.SQL,
       bg: 'bg-amber-50',
       text: 'text-amber-800',
       border: 'border-amber-200',
     },
     OPPORTUNITY: {
-      label: 'Oportunidade',
+      label: LIFECYCLE_STAGE_LABELS.OPPORTUNITY,
       bg: 'bg-orange-50',
       text: 'text-[#e05835]',
       border: 'border-orange-200',
     },
     CUSTOMER: {
-      label: 'Cliente Ativo',
+      label: LIFECYCLE_STAGE_LABELS.CUSTOMER,
       bg: 'bg-emerald-50',
       text: 'text-emerald-700',
       border: 'border-emerald-200',
     },
     EVANGELIST: {
-      label: 'Promotor',
+      label: LIFECYCLE_STAGE_LABELS.EVANGELIST,
       bg: 'bg-teal-50',
       text: 'text-teal-700',
       border: 'border-teal-200',
