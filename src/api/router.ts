@@ -522,6 +522,17 @@ import {
 } from '../modules/deals/proposal-followup-service';
 import { isProposalFollowupEnabled } from '../modules/deals/proposal-followup-config';
 import { dealLinkedProposalId, linkProposalToCrmDeal, wantsCreateCrmDeal } from '../modules/deals/create-deal-from-proposal';
+import { proposalOutcomeForStatus, syncDealStageForProposalStatus } from '../modules/deals/proposal-deal-stage-sync';
+import {
+  getDefaultWonWorkflowStore,
+  MemoryWonWorkflowStore,
+  resolveWonWorkflowNotifier,
+  WonWorkflowError,
+  WonWorkflowService,
+  WonWorkflowStoreUnavailableError,
+  type WonWorkflowNotifier,
+  type WonWorkflowStore,
+} from '../modules/deals/won-workflow';
 
 import { isMailboxFeatureEnabled, type FetchLike } from '../modules/email/ms-graph';
 import { NEW_PASSWORD_MIN_LENGTH, NEW_PASSWORD_MIN_MESSAGE } from '../app/lib/password-policy';
@@ -1179,7 +1190,7 @@ export class CrmApiRouter {
 
   constructor(
     repo?: CrmRepository,
-    options?: { certificateStore?: CertificateStore; companyEmitterStore?: CompanyEmitterStore; sefaz?: SefazRouterOptions; mailboxStore?: MailboxStore; mailboxFetch?: FetchLike; marketing?: MarketingRouterOptions; workflows?: WorkflowsRouterOptions; signalStore?: SignalStore; enterprise?: { experiments?: ExperimentStore; ai?: AiSuggestionStore; llm?: LlmClient | null } }
+    options?: { certificateStore?: CertificateStore; companyEmitterStore?: CompanyEmitterStore; sefaz?: SefazRouterOptions; mailboxStore?: MailboxStore; mailboxFetch?: FetchLike; marketing?: MarketingRouterOptions; workflows?: WorkflowsRouterOptions; signalStore?: SignalStore; enterprise?: { experiments?: ExperimentStore; ai?: AiSuggestionStore; llm?: LlmClient | null }; wonWorkflow?: { store?: WonWorkflowStore; notifier?: WonWorkflowNotifier } }
   ) {
     this.isSingletonRepo = !repo;
     this.repo = repo || getRepository();
@@ -1201,7 +1212,15 @@ export class CrmApiRouter {
     this.aiSuggestionStore = options?.enterprise?.ai || (!repo ? getDefaultAiSuggestionStore() : new MemoryAiSuggestionStore());
     this.injectedLlm = options?.enterprise?.llm;
     this.sefazOptions = options?.sefaz || {};
+    // Workflow de negócio ganho + chat do negócio (02/12/2026). Postgres só com a migração 0008
+    // aplicada; Slack desligado por padrão (resolveWonWorkflowNotifier).
+    this.wonWorkflow = new WonWorkflowService(
+      options?.wonWorkflow?.store || (!repo ? getDefaultWonWorkflowStore() : new MemoryWonWorkflowStore()),
+      options?.wonWorkflow?.notifier || resolveWonWorkflowNotifier()
+    );
   }
+
+  private readonly wonWorkflow: WonWorkflowService;
 
   /** SEFAZ: transporte/relógio injetáveis (testes). Padrão: https mTLS real, só homologação. */
   private readonly sefazOptions: SefazRouterOptions;
@@ -4318,6 +4337,217 @@ export class CrmApiRouter {
   }
 
   /**
+   * Regra 1 (02/12/2026): todo orçamento do ERP tem negócio no CRM. Vincula (ou reaproveita) pelo
+   * servidor, sem devolver dados do negócio a quem não tem o módulo CRM. Nunca derruba a proposta.
+   */
+  private ensureProposalCrmDeal(
+    query: Record<string, string | undefined>,
+    proposal: ErpCommercialProposal,
+    ctx: { trustedInternal: boolean; serviceAccount?: boolean }
+  ): ErpCommercialProposal {
+    try {
+      if (proposal.dealId && this.repo.getDealById(proposal.dealId)) return proposal;
+      const result = linkProposalToCrmDeal(this.repo, proposal, {
+        actorName: this.sessionActorName(query),
+        visibility: {
+          canSeeCompany: (companyId) => this.sessionCanSeeCrmRecord(query, ctx, { companyId }),
+          canSeeContact: (contactId) => this.sessionCanSeeCrmRecord(query, ctx, { contactId }),
+          canSeeDeal: (dealId) => this.sessionCanSeeCrmRecord(query, ctx, { dealId }),
+        },
+      });
+      return result.proposal;
+    } catch (err) {
+      console.warn('[won-workflow] vínculo automático proposta→negócio falhou:', err instanceof Error ? err.message : 'erro');
+      return proposal;
+    }
+  }
+
+  /** Link interno (tela de orçamentos) gravado no campo "Link da Proposta" do fluxo. */
+  private static internalProposalLink(proposal: ErpCommercialProposal): string {
+    return `/?tela=ERP_PROPOSALS&proposta=${encodeURIComponent(proposal.id)}`;
+  }
+
+  /** Abre o fluxo de negócio ganho do negócio da proposta (idempotente). */
+  private async startWonWorkflowForProposal(
+    proposal: ErpCommercialProposal,
+    actor: string,
+    opts: { channel?: unknown; needsPurchase?: unknown } = {}
+  ) {
+    const deal = proposal.dealId ? this.repo.getDealById(proposal.dealId) : undefined;
+    if (!deal) throw new WonWorkflowError('DEAL_NOT_FOUND', 'Negócio da proposta não encontrado.', 404);
+    return this.wonWorkflow.startForProposal({
+      dealId: deal.id,
+      proposal: {
+        id: proposal.id,
+        code: proposal.code,
+        budgetType: proposal.budgetType,
+        serviceType: proposal.serviceType,
+        companyName: proposal.companyName,
+        sellerName: proposal.sellerName,
+      },
+      // Regra 6: responsável = vendedor da proposta (já resolvido no dono do negócio).
+      owner: { id: deal.ownerId, name: deal.ownerName || proposal.sellerName || 'Vendedor não informado' },
+      proposalLink: CrmApiRouter.internalProposalLink(proposal),
+      actor,
+      channel: opts.channel === 'MERCADO_LIVRE' ? 'MERCADO_LIVRE' : 'PADRAO',
+      ...(typeof opts.needsPurchase === 'boolean' ? { needsPurchase: opts.needsPurchase } : {}),
+    });
+  }
+
+  /**
+   * Regra 5: depois de mudar o status da proposta. Aprovada => garante o negócio e abre o fluxo;
+   * recusada => aviso de recusa. A etapa do negócio já foi movida no repositório. Nunca lança.
+   */
+  private async afterProposalOutcome(
+    query: Record<string, string | undefined>,
+    ctx: { trustedInternal: boolean; serviceAccount?: boolean },
+    previousStatus: unknown,
+    proposal: ErpCommercialProposal
+  ): Promise<void> {
+    try {
+      const outcome = proposalOutcomeForStatus(proposal.status);
+      if (!outcome || proposalOutcomeForStatus(previousStatus) === outcome) return;
+      const linked = this.ensureProposalCrmDeal(query, proposal, ctx);
+      // Negócio recém-criado pelo vínculo: leva para a etapa de ganho/perda (no-op se já estiver).
+      syncDealStageForProposalStatus(this.repo, {
+        dealId: linked.dealId,
+        proposalCode: linked.code,
+        previousStatus,
+        nextStatus: linked.status,
+      });
+      if (outcome === 'WON') {
+        await this.startWonWorkflowForProposal(linked, this.sessionActorName(query));
+      } else if (linked.dealId) {
+        await this.wonWorkflow.notifyRejection({ dealId: linked.dealId, proposalCode: linked.code, company: linked.companyName });
+      }
+    } catch (err) {
+      // Sem a migração 0008 o fluxo não abre; a aprovação segue valendo.
+      if (!(err instanceof WonWorkflowStoreUnavailableError)) {
+        console.warn('[won-workflow] pós-aprovação/recusa falhou:', err instanceof Error ? err.message : 'erro');
+      }
+    }
+  }
+
+  private sessionAuthor(query: Record<string, string | undefined>): { id: string | null; name: string } {
+    const tok = query._sessionToken;
+    if (tok) {
+      const sess = this.repo.resolveSessionFromToken(tok);
+      if (sess.authenticated && sess.user) {
+        return { id: String(sess.user.id || sess.user.email || '') || null, name: String(sess.user.name || sess.user.email || 'Usuário') };
+      }
+    }
+    return { id: null, name: 'Sistema STI-hub' };
+  }
+
+  /**
+   * /api/deals/:id/won-workflow[...] e /api/deals/:id/chat — RBAC existente: item crm.deals_kanban
+   * (ver para GET, editar para gravar) + escopo do registro (sessionCanSeeCrmRecord). Fora do
+   * escopo => 404 neutro (não revela que o negócio existe).
+   */
+  private async handleDealWonWorkflowRoutes(
+    method: string,
+    cleanPath: string,
+    body: Record<string, unknown>,
+    query: Record<string, string | undefined>,
+    ctx: { trustedInternal: boolean; serviceAccount?: boolean }
+  ): Promise<ApiResponse | null> {
+    if (cleanPath === '/api/internal/won-workflow/scan-delays') {
+      // Varredura de atraso (uma vez por etapa). Só contexto interno confiável / conta de serviço.
+      if (!(ctx.trustedInternal || ctx.serviceAccount)) return { status: 404, body: { error: 'Não encontrado.' } };
+      if (method !== 'POST') return { status: 405, body: { error: 'Método não permitido.' } };
+      try {
+        return { status: 200, body: { data: await this.wonWorkflow.scanDelays() } };
+      } catch (err) {
+        if (err instanceof WonWorkflowStoreUnavailableError) {
+          return { status: 503, body: { error: 'Fluxo de negócio ganho indisponível: migração pendente.', code: 'WON_WORKFLOW_MIGRATION_PENDING' } };
+        }
+        throw err;
+      }
+    }
+    const m = cleanPath.match(/^\/api\/deals\/([^/]+)\/(won-workflow|chat)(?:\/(stage|fields|tasks)(?:\/([^/]+))?)?$/);
+    if (!m) return null;
+    const noStore = { 'Cache-Control': 'no-store, no-cache, must-revalidate, max-age=0', Pragma: 'no-cache' };
+    const reply = (status: number, b: Record<string, unknown>): ApiResponse => ({ status, body: b, headers: noStore });
+    let dealId = '';
+    let taskId = '';
+    try {
+      dealId = decodeURIComponent(m[1]);
+      taskId = m[4] ? decodeURIComponent(m[4]) : '';
+    } catch {
+      return reply(400, { error: 'Identificador inválido.' });
+    }
+    const resource = m[2];
+    const sub = m[3] || '';
+    const isRead = method === 'GET';
+    const perm = this.sessionCrmItemPermission(query, ctx, 'crm.deals_kanban');
+    if (!perm.view || (!isRead && !perm.edit)) {
+      return reply(403, { error: 'Sem permissão para negócios no CRM.', code: 'CRM_ITEM_FORBIDDEN', item: 'crm.deals_kanban' });
+    }
+    const deal = this.repo.getDealById(dealId);
+    if (!deal || !this.sessionCanSeeCrmRecord(query, ctx, { dealId })) return reply(404, { error: 'Negócio não encontrado.' });
+    const actor = this.sessionActorName(query);
+    try {
+      if (resource === 'chat' && !sub) {
+        if (method === 'GET') {
+          const crmEvents = this.repo.listTimelineEvents({ dealId }).map((e) => ({
+            id: e.id,
+            type: e.type,
+            title: e.title,
+            body: e.body,
+            actor: e.actor,
+            metadata: e.metadata,
+            createdAt: e.createdAt,
+          }));
+          const limit = Number(query.limit) > 0 ? Number(query.limit) : 500;
+          const { items, messages } = await this.wonWorkflow.timeline(dealId, crmEvents, limit);
+          return reply(200, { data: { messages, timeline: items } });
+        }
+        if (method === 'POST') {
+          // Autor e data SEMPRE do servidor (sessão); campos de autoria no corpo são ignorados.
+          const msg = await this.wonWorkflow.postMessage(dealId, this.sessionAuthor(query), body);
+          return reply(201, { data: msg });
+        }
+        return reply(405, { error: 'Método não permitido.' });
+      }
+      if (resource === 'won-workflow') {
+        if (!sub && method === 'GET') {
+          return reply(200, { data: await this.wonWorkflow.view(dealId) });
+        }
+        if (!sub && method === 'POST') {
+          // Abertura manual (negócio ganho antes da regra 5 ou aprovação fora do sistema).
+          const proposalId = String((deal.customProperties || {}).proposalId || deal.proposalId || '');
+          const proposal = proposalId ? this.repo.listProposals().find((p) => p.id === proposalId) : undefined;
+          if (!proposal) return reply(409, { error: 'O negócio não tem proposta do ERP vinculada.', code: 'NO_PROPOSAL' });
+          if (proposalOutcomeForStatus(proposal.status) !== 'WON' && deal.status !== 'WON') {
+            return reply(409, { error: 'A proposta ainda não foi aprovada.', code: 'PROPOSAL_NOT_APPROVED' });
+          }
+          const res = await this.startWonWorkflowForProposal({ ...proposal, dealId: deal.id }, actor, {
+            channel: body.channel,
+            needsPurchase: body.needsPurchase,
+          });
+          return reply(res.created ? 201 : 200, { data: await this.wonWorkflow.view(dealId), created: res.created });
+        }
+        if (sub === 'stage' && method === 'POST') {
+          return reply(200, { data: await this.wonWorkflow.moveStage(dealId, body.stage, body.reason, actor) });
+        }
+        if (sub === 'fields' && method === 'PATCH') {
+          return reply(200, { data: await this.wonWorkflow.updateFields(dealId, body.fields ?? body, actor) });
+        }
+        if (sub === 'tasks' && taskId && method === 'PATCH') {
+          return reply(200, { data: await this.wonWorkflow.setTaskDone(dealId, taskId, body.done, actor) });
+        }
+      }
+      return reply(405, { error: 'Método não permitido.' });
+    } catch (err) {
+      if (err instanceof WonWorkflowStoreUnavailableError) {
+        return reply(503, { error: 'Fluxo de negócio ganho indisponível: migração pendente.', code: 'WON_WORKFLOW_MIGRATION_PENDING' });
+      }
+      if (err instanceof WonWorkflowError) return reply(err.status, { error: err.message, code: err.code, ...(err.details || {}) });
+      throw err;
+    }
+  }
+
+  /**
    * Permissão de item do CRM (matriz IAM) da sessão: usuário e, na falta, o papel.
    * Contexto interno / conta de serviço: liberado. Sem sessão ou sem matriz: negado.
    */
@@ -6243,6 +6473,8 @@ export class CrmApiRouter {
       jti
     );
     try { stopFollowupForProposal(this.repo, res.proposal, 'PROPOSAL_ACCEPT'); } catch { /* parada nunca altera o aceite */ }
+    // Regra 5: abre o fluxo de negócio ganho (o aceite nunca depende disso).
+    await this.afterProposalOutcome(query, ctx, existing.status, res.proposal);
     if (trusted) return { status: 200, body: { data: res } };
     return {
       status: 200,
@@ -7422,6 +7654,9 @@ export class CrmApiRouter {
         );
         return { status: 200, body: { data: result } };
       }
+
+      const wonWorkflowResponse = await this.handleDealWonWorkflowRoutes(method, cleanPath, body as Record<string, unknown>, query, ctx);
+      if (wonWorkflowResponse) return wonWorkflowResponse;
 
       const followupMatch = cleanPath.match(/^\/api\/deals\/([^/]+)\/proposal-followup$/);
       if (followupMatch) {
@@ -10005,7 +10240,10 @@ export class CrmApiRouter {
             const linked = this.applyCreateCrmDeal(query, finalCreated, ctx);
             return { status: 201, body: { data: linked.proposal, crmDeal: linked.crmDeal, crmDealCreated: linked.crmDealCreated, ...(linked.warning ? { warning: linked.warning } : {}) } };
           }
-          return { status: 201, body: { data: finalCreated } };
+          // Regra 1: o negócio nasce sempre do orçamento (vínculo pelo servidor).
+          const autoLinked = this.ensureProposalCrmDeal(query, finalCreated, ctx);
+          await this.afterProposalOutcome(query, ctx, null, autoLinked);
+          return { status: 201, body: { data: this.sessionHasCrmModule(query, ctx) ? autoLinked : finalCreated } };
         }
       }
 
@@ -10270,9 +10508,13 @@ export class CrmApiRouter {
           );
           if (updateDealRequested) {
             const linked = this.applyCreateCrmDeal(query, updated, ctx);
+            await this.afterProposalOutcome(query, ctx, before?.status, linked.proposal);
             return { status: 200, body: { data: linked.proposal, crmDeal: linked.crmDeal, crmDealCreated: linked.crmDealCreated, ...(linked.warning ? { warning: linked.warning } : {}) } };
           }
-          return { status: 200, body: { data: updated } };
+          // Regra 1 (versões da mesma proposta mantêm o negócio) + regra 5 (aprovada/recusada).
+          const autoLinkedUpdate = this.ensureProposalCrmDeal(query, updated, ctx);
+          await this.afterProposalOutcome(query, ctx, before?.status, autoLinkedUpdate);
+          return { status: 200, body: { data: this.sessionHasCrmModule(query, ctx) ? autoLinkedUpdate : updated } };
         }
         if (method === 'DELETE') {
           // (d) Escopo: restrito so apaga as proprias.

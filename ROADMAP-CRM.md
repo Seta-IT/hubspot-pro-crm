@@ -594,8 +594,49 @@ Diretrizes do Marcéllo: *"nao tem o botão salvar, veja como funciona no hubspo
 - [ ] Sem decisão: respostas ao Fiscal.
 - [ ] Sem decisão: status com o Atlas.
 
+## 12. Orçamento → Negócio → Workflow de negócio ganho + Chat do negócio (regras do Marcéllo, 02/12/2026, `[t363u]` e `[t366u]`)
+
+> Branch local `feat/workflow-negocio-ganho` (base: produção `sti-hub-00050-frn`, imagem `7d6d209`, merge do PR #97). **Não publicado.** Substitui a lista "Negócios Fechados" do ClickUp (cópia somente leitura em `/workspace/clickup-negocios-ganhos/`).
+
+### 12.1. Regras aprovadas pelo Marcéllo
+1. **O negócio nasce sempre do orçamento do ERP.** Criar ou salvar a proposta vincula (ou reaproveita) o negócio pelo servidor, mesmo sem marcar "criar negócio". Quem não tem o módulo CRM continua sem receber dados do negócio na resposta (o `403 MODULE_CRM_FORBIDDEN` do pedido explícito `createCrmDeal` segue igual — ressalva do CISO preservada).
+2. **Funil e etapa pelo tipo do orçamento:** Locação/Serviços → `pipeline-locacao-equipamentos`; demais → `pipe-enterprise-b2b`, etapa "Proposta Comercial" (`resolveDealPlacementForProposal`).
+3. **Proposta nova = negócio novo; versões da mesma proposta mantêm o negócio** (vínculo por `proposalId`, índice único em `crm_deals`).
+4. **Valor = total do contrato, com o mensal (MRR) visível** (`proposalDealValue`, `mrr`, `tcv`).
+5. **Aprovada/recusada muda a etapa sozinha:** APROVADA/CONVERTIDA_CONTRATO → etapa de ganho do funil (`isWon`); RECUSADA → etapa de perda (`proposal-deal-stage-sync.ts`, no `updateProposal` e no aceite pelo link). A aprovação **abre o workflow de negócio ganho**.
+6. **Responsável = vendedor da proposta** (dono do negócio e do fluxo).
+
+### 12.2. Workflow de negócio ganho (`src/modules/deals/won-workflow/`)
+- Nome: **"nº — empresa — solução"**.
+- Etapas: Contrato → Compra (só quando há aquisição; Serviços nasce sem) → Separação → Faturamento → Expedição → Entrega/aceite, mais **Pendências** (exige descrição e guarda a etapa de volta), Pausado, Cancelado (exige motivo) e Concluído (exige todas as tarefas feitas).
+- Tarefas automáticas por etapa (SOP 08) e, no canal Mercado Livre, o checklist do ClickUp: Inspeção → Embalo → Gerar Nota Fiscal → Lacre → Gerar Etiqueta → Liberado para Envio.
+- Campos do ClickUp: nº e link da proposta, solução, empresa, envio (11 opções), frete pago por (Cliente/Seta Telecom), rastreio, fornecedor e nº do pedido (ScanSource, Ingram Micro, TD Synnex, Importação, Agis, Outros, Estoque Seta), NF, itens enviados, nº do pedido ML.
+- Prazo padrão por etapa para aviso de atraso (ajustável): Contrato 3d, Compra 10d, Separação 3d, Faturamento 2d, Expedição 2d, Entrega 7d, Pendências 3d.
+- API (RBAC existente: item `crm.deals_kanban` — ver para GET, editar para gravar — + escopo do registro):
+  - `GET/POST /api/deals/:id/won-workflow` (ver / abrir manualmente quando já ganho)
+  - `POST /api/deals/:id/won-workflow/stage` · `PATCH /api/deals/:id/won-workflow/fields` · `PATCH /api/deals/:id/won-workflow/tasks/:taskId`
+  - `POST /api/internal/won-workflow/scan-delays` (só contexto interno; para agendar depois)
+
+### 12.3. Avisos no Slack — interface desacoplada, DESLIGADA
+- Eventos: aprovação, envio, atraso, pendência, encerramento e recusa (`notifier.ts`).
+- Padrão: desligado (avisos só registrados como `SKIPPED`). O canal e o plugin do Slack **ainda não existem; nada foi instalado**. Ligar exige `STI_WON_WORKFLOW_SLACK_ENABLED=1` **e** `STI_WON_WORKFLOW_SLACK_WEBHOOK_URL` (webhook `hooks.slack.com`), depois do "sim" do Marcéllo.
+
+### 12.4. Chat interno do negócio (como os comentários do ClickUp) — `[t366u]`
+- Mensagens e atividades (Nota, Ligação, E-mail, Reunião, Tarefa, Visita) **com autor e data do servidor** (sessão; autor/data do corpo são ignorados), dentro do negócio e ligadas ao fluxo de ganho quando ele existe.
+- **Linha do tempo única:** chat + eventos automáticos de etapa, tarefa e campos do fluxo + eventos já existentes do CRM (ex.: mudança de etapa do negócio), do mais novo ao mais antigo.
+- API: `GET/POST /api/deals/:id/chat` (mesmo RBAC do 12.2).
+
+### 12.5. Pendências para publicar
+- [ ] **Revisão do CISO** do lote (vínculo automático da regra 1, rotas novas, aviso Slack desligado).
+- [ ] **"Sim" do Marcéllo** no chat do CISO.
+- [ ] **Aplicar a migração `src/db/migrations/0008_crm_won_workflow_and_deal_chat.sql`** (aditiva e idempotente; o app NÃO aplica sozinho). Até lá as rotas 12.2/12.4 respondem `503 WON_WORKFLOW_MIGRATION_PENDING` e a aprovação segue normal.
+- [ ] Tela: aba "Fluxo de ganho" e "Chat" na ficha do negócio (`DealRecordDrawer.tsx`) — a API já está pronta.
+- [ ] Agendar a varredura de atraso (`scan-delays`).
+- [ ] Criar o canal/plugin do Slack e ligar as variáveis (12.3).
+- [ ] Migrar os cartões abertos do ClickUp para o fluxo (somente leitura no ClickUp).
+
 ## Próxima Etapa Planejada (Backlog de Integração ERP -> CRM)
 
-- [ ] **[AGUARDANDO DEFINIÇÃO DE REGRAS COM O MARCÉLLO ANTES DE IMPLEMENTAR] — Opção de criar/espelhar Negócio (Deal) no CRM ao criar uma Proposta Comercial no ERP:**
+- [x] **Regras definidas pelo Marcéllo em 02/12/2026 — ver seção 12.** Opção de criar/espelhar Negócio (Deal) no CRM ao criar uma Proposta Comercial no ERP:
   - **Diretriz do Marcéllo (`[t58u]`):** *"Ao criar uma proposta no ERP, ter a opção de criar no CRM, deixe isso no roadmap e me pergunte antes de criar para mais regras."*
   - **Status:** Registrado no Roadmap e **bloqueado para implementação até alinhamento prévio das regras de negócio com o Marcéllo** (ex.: em qual pipeline e etapa o Deal deve nascer, quando criar ou vincular a um Deal já existente, mapeamento de valores/MRR e gatilhos de atualização).

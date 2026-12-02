@@ -228,6 +228,7 @@ function generateTotpSecretBase32(seedIdentifier?: string): string {
   return deriveServerTotpSecret(String(seedIdentifier || ''));
 }
 import { calculateCompanyCompleteness, calculateContactCompleteness } from '../modules/data-health/completeness';
+import { syncDealStageForProposalStatus } from '../modules/deals/proposal-deal-stage-sync';
 import {
   mergeGcCatalog,
   mergeGcCompanies,
@@ -5510,6 +5511,16 @@ export class CrmRepository {
     }
 
     erp.proposals[idx] = candidate;
+    if (candidate.status !== current.status) {
+      // Regra 5 (02/12/2026): aprovada/recusada move o negócio para a etapa de ganho/perda.
+      syncDealStageForProposalStatus(this, {
+        dealId: candidate.dealId,
+        proposalCode: candidate.code,
+        previousStatus: current.status,
+        nextStatus: candidate.status,
+        reason: statusObs || null,
+      });
+    }
     this.save();
     return candidate;
   }
@@ -6741,6 +6752,7 @@ export class CrmRepository {
     // comercial (itens, valores, cliente) do contrato e da fatura vem do servidor.
     // Link assinado (29/10/2026): sem proposta => null (o antigo upsert por `proposal`/`title` foi removido).
     if (!proposal) return null;
+    const previousProposalStatus = proposal.status;
     // Pacote L (4): item legado sem ncmOrServiceCode (ou nao-objeto) nao derruba o aceite (500).
     const proposalItems = (Array.isArray(proposal.items) ? proposal.items : []).filter(
       (i): i is ErpCommercialProposal["items"][number] => Boolean(i) && typeof i === "object" && !Array.isArray(i)
@@ -6887,6 +6899,13 @@ export class CrmRepository {
       this.updateDeal(proposal.dealId, {
         status: 'WON',
         wonReason: `Proposta ${proposal.code} aprovada e convertida no Contrato ${contract.contractNumber}`,
+      });
+      // Regra 5 (02/12/2026): leva o negócio para a etapa de ganho do funil.
+      syncDealStageForProposalStatus(this, {
+        dealId: proposal.dealId,
+        proposalCode: proposal.code,
+        previousStatus: previousProposalStatus,
+        nextStatus: 'CONVERTIDA_CONTRATO',
       });
     }
 
