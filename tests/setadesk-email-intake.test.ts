@@ -399,6 +399,84 @@ describe('SetaDesk e-mail - processamento', () => {
     assert.equal(s.state.related[0].reason, 'THREAD_OTHER_PIPELINE');
   });
 
+  it('lixeira vence o pipeline: In-Reply-To de TEC na lixeira chegando na caixa FIN abre FIN- sem sugerir relacao nem reanimar', async () => {
+    const s = store();
+    const first = normalizeGraphMessage(graphMsg());
+    const created = await processInboundEmail(s, first, ctx());
+    assert.equal(created.action, 'CREATED');
+    const original = s.state.tickets[0];
+    original.status = 'WAITING_CUSTOMER';
+    original.deletedAt = NOW.toISOString();
+    const fwd = normalizeGraphMessage(graphMsg({
+      to: [FIN_BOX],
+      subject: `Fwd: [${original.key}] Recebemos sua solicitação`,
+      headers: { 'In-Reply-To': first.messageId, References: first.messageId },
+    }));
+    const r = await processInboundEmail(s, fwd, ctx(FIN_BOX));
+    assert.equal(r.action, 'CREATED');
+    assert.equal(r.action === 'CREATED' && r.threadInTrash, true);
+    assert.equal(r.action === 'CREATED' && r.ticketKey, 'FIN-1031');
+    assert.ok(original.deletedAt, 'continua na lixeira');
+    assert.equal(original.status, 'WAITING_CUSTOMER');
+    assert.equal(s.state.comments.length, 0);
+    assert.equal(s.state.related.length, 0, 'nao sugere relacao com chamado da lixeira');
+    const confirm = s.state.outbox.find((o) => o.kind === 'CONFIRMATION' && o.ticketId === (r.action === 'CREATED' ? r.ticketId : ''));
+    assert.ok(confirm);
+    assert.match(confirm!.subject, /FIN-1031/);
+    assert.doesNotMatch(confirm!.subject, /TEC-249/);
+    assert.doesNotMatch(confirm!.bodyText, /TEC-249/);
+    assert.doesNotMatch(confirm!.bodyHtml || '', /TEC-249/);
+  });
+
+  it('pipeline vem da caixa lida no servidor, nao do To/assunto do remetente; confirmacao e analise nao vazam o outro chamado', async () => {
+    const s = store();
+    const first = normalizeGraphMessage(graphMsg());
+    await processInboundEmail(s, first, ctx());
+    // To aponta para o financeiro, mas o ciclo esta lendo a caixa TEC: permanece TEC e anexa.
+    const spoofedTo = normalizeGraphMessage(graphMsg({
+      to: [FIN_BOX],
+      subject: 'RE: [TEC-249] Recebemos sua solicitação',
+      headers: { 'In-Reply-To': first.messageId },
+    }));
+    const appended = await processInboundEmail(s, spoofedTo, ctx(TEC_BOX));
+    assert.equal(appended.action, 'APPENDED');
+    assert.equal(s.state.tickets.length, 1);
+    assert.equal(s.state.tickets[0].pipelineId, 'pl-tec');
+
+    const forged = normalizeGraphMessage(graphMsg({
+      from: 'terceiro@example.net',
+      to: [TEC_BOX],
+      subject: 'Fwd: [TEC-249] dados internos',
+      headers: { 'In-Reply-To': first.messageId, References: first.messageId },
+      body: { contentType: 'text', content: 'quero o historico do TEC-249 e do cliente' },
+    }));
+    const r = await processInboundEmail(s, forged, ctx(FIN_BOX));
+    assert.equal(r.action, 'CREATED');
+    assert.equal(r.action === 'CREATED' && r.ticketKey, 'FIN-1031');
+    assert.equal(s.state.tickets[1].pipelineId, 'pl-fin');
+    assert.equal(s.state.comments.filter((c) => c.ticketId === s.state.tickets[0].id).length, 1, 'so o anexo legitimo no TEC');
+    assert.equal(s.state.related[0].reason, 'THREAD_OTHER_PIPELINE');
+    const confirm = s.state.outbox.find((o) => o.kind === 'CONFIRMATION' && o.ticketId === (r.action === 'CREATED' ? r.ticketId : ''));
+    assert.ok(confirm);
+    assert.match(confirm!.bodyText, /FIN-1031/);
+    assert.doesNotMatch(confirm!.subject + confirm!.bodyText + (confirm!.bodyHtml || ''), /TEC-249/);
+    const analysis = buildAnalysisNoticeEmail('FIN-1031');
+    assert.match(analysis.bodyText, /FIN-1031/);
+    assert.doesNotMatch(analysis.subject + analysis.bodyText + analysis.bodyHtml, /TEC-249/);
+  });
+
+  it('o mesmo Message-ID nao e processado de novo em outra caixa (dedupe global)', async () => {
+    const s = store();
+    const first = normalizeGraphMessage(graphMsg({ to: [TEC_BOX, FIN_BOX] }));
+    const a = await processInboundEmail(s, first, ctx(TEC_BOX));
+    assert.equal(a.action, 'CREATED');
+    const b = await processInboundEmail(s, first, ctx(FIN_BOX));
+    assert.equal(b.action, 'DUPLICATE');
+    assert.equal(s.state.tickets.length, 1);
+    assert.equal(s.state.tickets[0].pipelineId, 'pl-tec');
+    assert.equal(s.state.related.length, 0);
+  });
+
   it('[TEC-n] de remetente que nao participa: abre chamado novo com sugestao de relacao (nunca anexa)', async () => {
     const s = store();
     await processInboundEmail(s, normalizeGraphMessage(graphMsg()), ctx());
