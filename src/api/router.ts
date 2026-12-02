@@ -4612,6 +4612,21 @@ export class CrmApiRouter {
     return out;
   }
 
+  /**
+   * Evento de chamado (TICKET_EVENT ou metadata.ticketId: chave, assunto, serial/circuito)
+   * só entra na timeline de quem tem o módulo Chamados. Mesmo critério da página da empresa.
+   */
+  private filterTimelineTicketEvents(
+    events: TimelineEvent[],
+    query: Record<string, string | undefined>,
+    ctx: { trustedInternal: boolean; serviceAccount?: boolean }
+  ): TimelineEvent[] {
+    if (this.hasChamadosTicketAccess(query, ctx)) return events;
+    return events.filter(
+      (e) => e.type !== 'TICKET_EVENT' && !(e.metadata && (e.metadata as Record<string, unknown>).ticketId)
+    );
+  }
+
   /** Timeline e tarefas de um contato já liberado, com o mesmo filtro de linhas de GET /api/timeline e /api/tasks. */
   private contactActivities(
     contactId: string,
@@ -4621,7 +4636,11 @@ export class CrmApiRouter {
     const guard = this.crmActivityRowGuard(query, ctx, { contactId });
     if (!guard.ok) return { timeline: [], tasks: [] };
     return {
-      timeline: this.repo.listTimelineEvents({ contactId }).filter((ev) => guard.canSee(ev)),
+      timeline: this.filterTimelineTicketEvents(
+        this.repo.listTimelineEvents({ contactId }).filter((ev) => guard.canSee(ev)),
+        query,
+        ctx
+      ),
       tasks: this.repo.listTasks({ contactId }).filter((tk) => guard.canSee(tk)),
     };
   }
@@ -7696,14 +7715,18 @@ export class CrmApiRouter {
             dealId: query.dealId,
           });
           if (!guard.ok) return { status: guard.status, body: guard.body };
-          const events = this.repo
-            .listTimelineEvents({
-              contactId: query.contactId,
-              companyId: query.companyId,
-              dealId: query.dealId,
-              type: query.type,
-            })
-            .filter((ev) => guard.canSee(ev));
+          const events = this.filterTimelineTicketEvents(
+            this.repo
+              .listTimelineEvents({
+                contactId: query.contactId,
+                companyId: query.companyId,
+                dealId: query.dealId,
+                type: query.type,
+              })
+              .filter((ev) => guard.canSee(ev)),
+            query,
+            ctx
+          );
           return {
             status: 200,
             body: { data: events, total: events.length },
