@@ -108,6 +108,13 @@ export const SETA_NOC_QUEUES = [
   'Financeiro & Faturamento Telecom',
 ] as const;
 
+/** Rótulo exibido. O valor em SETA_NOC_QUEUES (e em setadesk_tickets.queue) é o identificador e não muda. */
+export function setaNocQueueLabel(queue: string | null | undefined): string {
+  if (!queue) return '';
+  if (queue === SETA_NOC_QUEUES[0]) return 'Suporte N1 - Triagem';
+  return queue;
+}
+
 interface ServiceDeskTabProps {
   tickets: EnrichedServiceTicket[];
   kpis: ServiceDeskKpis;
@@ -921,7 +928,7 @@ export default function ServiceDeskTab({
                       },
                       {
                         id: 'NOC_24X7',
-                        label: 'Fila N1',
+                        label: 'Suporte N1 - Triagem',
                         active:
                           chamadosMacroTab === 'OPERATIONS' &&
                           queueFilter === SETA_NOC_QUEUES[0],
@@ -1242,7 +1249,7 @@ export default function ServiceDeskTab({
                     return (
                       <div key={q} className="space-y-1">
                         <div className="flex items-center justify-between">
-                          <span className="font-semibold text-slate-800">{q}</span>
+                          <span className="font-semibold text-slate-800">{setaNocQueueLabel(q)}</span>
                           <strong className="text-slate-900">{cnt} protocolo(s) ({pct}%)</strong>
                         </div>
                         <div className="w-full h-3 bg-slate-200 rounded-full overflow-hidden">
@@ -1409,7 +1416,7 @@ export default function ServiceDeskTab({
             <option value="ALL">Todas as Filas</option>
             {allQueues.map((q) => (
               <option key={q} value={q}>
-                {q}
+                {setaNocQueueLabel(q)}
               </option>
             ))}
           </select>
@@ -1572,7 +1579,7 @@ export default function ServiceDeskTab({
                               )}
 
                               <div className="text-[10px] font-semibold text-slate-500 truncate">
-                                Fila: {t.assignee}
+                                Fila: {setaNocQueueLabel(t.assignee)}
                               </div>
 
                               {t.equipmentSerial && (
@@ -1664,7 +1671,7 @@ export default function ServiceDeskTab({
                         </td>
                         <td className="py-3 px-3">{getPriorityBadge(t.priority)}</td>
                         <td className="py-3 px-3">{renderRealtimeSlaBadge(t)}</td>
-                        <td className="py-3 px-3 font-semibold text-slate-700">{t.assignee}</td>
+                        <td className="py-3 px-3 font-semibold text-slate-700">{setaNocQueueLabel(t.assignee)}</td>
                         <td className="py-3 px-3" onClick={(e) => e.stopPropagation()}>
                           <select
                             value={t.status}
@@ -1725,7 +1732,7 @@ export default function ServiceDeskTab({
                     <div>{renderRealtimeSlaBadge(t)}</div>
                   </div>
                   <div className="pt-2 border-t border-slate-100 flex items-center justify-between gap-2 text-[11px]">
-                    <span className="text-slate-500 truncate">{t.assignee}</span>
+                    <span className="text-slate-500 truncate">{setaNocQueueLabel(t.assignee)}</span>
                     <button
                       type="button"
                       onClick={(e) => {
@@ -1809,7 +1816,7 @@ export default function ServiceDeskTab({
                             <strong className="text-slate-900">{displayTicketSubject(t.subject)}</strong>
                           </div>
                           <div className="text-[11px] text-slate-500 mt-0.5">
-                            {t.company?.name || 'Cliente Seta'} • Fila: {t.assignee}
+                            {t.company?.name || 'Cliente Seta'} • Fila: {setaNocQueueLabel(t.assignee)}
                           </div>
                         </div>
                         <div className="flex items-center gap-2 shrink-0">
@@ -1851,7 +1858,7 @@ export default function ServiceDeskTab({
                   >
                     <div className="flex items-center justify-between gap-2 border-b border-slate-100 pb-2.5">
                       <div>
-                        <h4 className="text-sm font-semibold text-accent">{queueName}</h4>
+                        <h4 className="text-sm font-semibold text-accent">{setaNocQueueLabel(queueName)}</h4>
                         <span className="text-[11px] text-slate-500">
                           {qTickets.length} protocolo(s) • <strong>{openCnt} em aberto</strong>
                         </span>
@@ -2057,7 +2064,7 @@ export default function ServiceDeskTab({
                   >
                     {allQueues.map((q) => (
                       <option key={q} value={q}>
-                        {q}
+                        {setaNocQueueLabel(q)}
                       </option>
                     ))}
                   </select>
@@ -2469,7 +2476,7 @@ export default function ServiceDeskTab({
                 >
                   {SETA_NOC_QUEUES.map((q) => (
                     <option key={q} value={q}>
-                      {q}
+                      {setaNocQueueLabel(q)}
                     </option>
                   ))}
                 </select>
