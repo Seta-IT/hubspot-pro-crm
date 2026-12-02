@@ -25,6 +25,8 @@ import DealsKanbanTab, { EnrichedDeal, EnrichedPipeline } from './components/Dea
 import { formatPipelineDisplayName } from './lib/pipeline-display';
 import ContactRecordPage from './components/contact-record/ContactRecordPage';
 import { buildContactRecordHref, parseContactRecordDeepLink } from './lib/contact-record';
+import CompanyRecordPage from './components/company-record/CompanyRecordPage';
+import { buildCompanyRecordHref, parseCompanyRecordDeepLink } from './lib/company-record';
 import ContactsCompaniesTab, {
   EnrichedCompanyItem,
   EnrichedContactItem,
@@ -158,6 +160,8 @@ export default function HubSpotProCrmApp() {
   const [initialContactIdForDrawer, setInitialContactIdForDrawer] = useState<string | null>(null);
   /** Página completa do contato (URL própria: ?tela=CRM_CONTACT_RECORD&contato=<id>). */
   const [contactRecordId, setContactRecordId] = useState<string | null>(null);
+  /** Página completa da empresa (URL própria: ?tela=CRM_COMPANY_RECORD&empresa=<id>). */
+  const [companyRecordId, setCompanyRecordId] = useState<string | null>(null);
   const [initialCompanyIdForModal, setInitialCompanyIdForModal] = useState<string | null>(null);
   const [initialCompanyDetailId, setInitialCompanyDetailId] = useState<string | null>(null);
   const [initialDealIdForDrawer, setInitialDealIdForDrawer] = useState<string | null>(null);
@@ -722,24 +726,33 @@ export default function HubSpotProCrmApp() {
     await fetchAllCrmData();
   };
 
-  const handleUpdateCompany = async (companyId: string, patch: Record<string, unknown>) => {
-    const res = await fetch(`/api/companies/${companyId}`, {
+  /** PATCH da empresa (uma implementação: lista, modal e página da empresa). Erro volta em `error`. */
+  const patchCompany = async (companyId: string, patch: Record<string, unknown>): Promise<{ ok: boolean; error?: string }> => {
+    const res = await fetch(`/api/companies/${encodeURIComponent(companyId)}`, {
       method: 'PATCH',
       cache: 'no-store',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ ...patch, _reconcileJournal: loadDurableJournal() }),
     });
-    if (res.ok) {
-      const json = await res.json();
-      if (json.data) {
-        recordUpsertedCompany(json.data);
-        setCompanies((prev) =>
-          prev.map((c) => (c.id === companyId ? { ...c, ...json.data } : c))
-        );
-      }
-      showToast('Empresa atualizada com sucesso!');
-      await fetchAllCrmData();
+    const json = await res.json().catch(() => null);
+    if (!res.ok) return { ok: false, error: (json && typeof json.error === 'string' && json.error) || 'Não foi possível salvar a empresa.' };
+    if (json?.data) {
+      recordUpsertedCompany(json.data);
+      setCompanies((prev) =>
+        prev.map((c) => (c.id === companyId ? { ...c, ...json.data } : c))
+      );
     }
+    showToast('Empresa atualizada com sucesso!');
+    await fetchAllCrmData();
+    return { ok: true };
+  };
+  const handleUpdateCompany = async (companyId: string, patch: Record<string, unknown>) => {
+    await patchCompany(companyId, patch);
+  };
+  /** Página da empresa: mesma gravação, mas o erro (ex.: CNPJ inválido) aparece no campo. */
+  const updateCompanyFromRecord = async (companyId: string, patch: Record<string, unknown>) => {
+    const r = await patchCompany(companyId, patch);
+    if (!r.ok) throw new Error(r.error);
   };
 
   const handleDeleteCompany = async (companyId: string) => {
@@ -1276,6 +1289,7 @@ export default function HubSpotProCrmApp() {
       return;
     }
     // Abre a página completa do contato (estilo HubSpot), com URL própria e "Voltar" do navegador.
+    setCompanyRecordId(null);
     setContactRecordId(id);
     setContactsInitialSubView('CONTACTS');
     setLastCrmSubModule('CONTACTS_COMPANIES');
@@ -1291,11 +1305,17 @@ export default function HubSpotProCrmApp() {
       showToast('Seu perfil não tem permissão para abrir esta empresa.');
       return;
     }
-    setInitialCompanyDetailId(id);
+    // Abre a página completa da empresa (estilo HubSpot), com URL própria e "Voltar" do navegador.
+    setContactRecordId(null);
+    setCompanyRecordId(id);
     setContactsInitialSubView('COMPANIES');
-    setContactsNavTrigger((n) => n + 1);
     setLastCrmSubModule('CONTACTS_COMPANIES');
     setActiveModule('CONTACTS_COMPANIES');
+    if (typeof window !== 'undefined') {
+      const href = buildCompanyRecordHref(id);
+      const current = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+      if (href !== current) window.history.pushState(null, '', href);
+    }
   };
   const openDealRecord = (id: string) => {
     if (!canViewDealRecord) {
@@ -1420,6 +1440,7 @@ export default function HubSpotProCrmApp() {
       setContactsNavTrigger((n) => n + 1);
     }
     setContactRecordId(applied.contactRecordId || null);
+    setCompanyRecordId(applied.companyRecordId || null);
     if (applied.marketingSub) {
       setMarketingSubView(applied.marketingSub as MarketingHubSubView);
     }
@@ -1584,6 +1605,7 @@ export default function HubSpotProCrmApp() {
   const handleNavTarget = useCallback(
     (target: NavTarget) => {
       setContactRecordId(null);
+      setCompanyRecordId(null);
       if (target.type === 'external') {
         if (typeof window !== 'undefined') window.open(target.href, '_blank', 'noopener,noreferrer');
         return;
@@ -1649,6 +1671,7 @@ export default function HubSpotProCrmApp() {
       q: erpListSearch,
       status: erpListStatus,
       contactRecordId,
+      companyRecordId,
     });
     if (!route) return;
     const current = `${window.location.pathname}${window.location.search}${window.location.hash}`;
@@ -1667,30 +1690,41 @@ export default function HubSpotProCrmApp() {
     erpListSearch,
     erpListStatus,
     contactRecordId,
+    companyRecordId,
   ]);
 
   // Página do contato só vive dentro de Contatos; sair do módulo fecha a página.
   useEffect(() => {
     if (activeModule !== 'CONTACTS_COMPANIES' && contactRecordId) setContactRecordId(null);
-  }, [activeModule, contactRecordId]);
+    if (activeModule !== 'CONTACTS_COMPANIES' && companyRecordId) setCompanyRecordId(null);
+  }, [activeModule, contactRecordId, companyRecordId]);
 
   // Voltar/avançar do navegador entre a lista e a página do contato.
   useEffect(() => {
     if (typeof window === 'undefined') return;
     const onPop = () => {
       const id = parseContactRecordDeepLink(window.location.search);
+      const companyId = parseCompanyRecordDeepLink(window.location.search);
       if (id) {
         if (!canViewContactRecord) return;
+        setCompanyRecordId(null);
         setContactRecordId(id);
         setContactsInitialSubView('CONTACTS');
         setActiveModule('CONTACTS_COMPANIES');
+      } else if (companyId) {
+        if (!canViewCompanyRecord) return;
+        setContactRecordId(null);
+        setCompanyRecordId(companyId);
+        setContactsInitialSubView('COMPANIES');
+        setActiveModule('CONTACTS_COMPANIES');
       } else {
         setContactRecordId(null);
+        setCompanyRecordId(null);
       }
     };
     window.addEventListener('popstate', onPop);
     return () => window.removeEventListener('popstate', onPop);
-  }, [canViewContactRecord]);
+  }, [canViewContactRecord, canViewCompanyRecord]);
 
 
   const handleSaveHomeScreen = async (screenId: HomeScreenId | null) => {
@@ -2992,9 +3026,36 @@ export default function HubSpotProCrmApp() {
                   />
                 )}
 
-                {activeModule === 'CONTACTS_COMPANIES' && !contactRecordId && (
+                {activeModule === 'CONTACTS_COMPANIES' && !contactRecordId && companyRecordId && (
+                  <CompanyRecordPage
+                    key={companyRecordId}
+                    companyId={companyRecordId}
+                    contacts={contacts}
+                    deals={deals}
+                    currentUserName={activeRbacUser?.name || null}
+                    ownerOptions={dealOwnerOptions.map((o) => o.name).filter(Boolean)}
+                    canSendEmail={canSendCompanyEmail}
+                    canCreateContact={canCreateContactInPanel}
+                    onBack={() => setCompanyRecordId(null)}
+                    onOpenContact={openContactRecord}
+                    onOpenCompany={openCompanyRecord}
+                    onOpenDeal={openDealRecord}
+                    onOpenTicket={(id) => {
+                      setInitialTicketIdForDrawer(id);
+                      setActiveModule('SERVICE_DESK');
+                    }}
+                    onUpdateCompany={updateCompanyFromRecord}
+                    onUpdateContact={handleUpdateContact}
+                    onUpdateDeal={handleUpdateDeal}
+                    onEnrichCompany={handleEnrichCompany}
+                    onShowToast={showToast}
+                  />
+                )}
+
+                {activeModule === 'CONTACTS_COMPANIES' && !contactRecordId && !companyRecordId && (
                   <ContactsCompaniesTab
                     onOpenContactRecord={openContactRecord}
+                    onOpenCompanyRecord={openCompanyRecord}
                     contacts={contacts}
                     companies={companies}
                     initialSelectedContactId={initialContactIdForDrawer}

@@ -163,6 +163,16 @@ import { classifySignal } from '../modules/analytics/signal-classifier';
 import { MemorySignalStore, getDefaultSignalStore, type SignalStore } from '../modules/analytics/signal-store';
 import { syncSequenceEngagement } from '../modules/analytics/engagement-sync';
 import { handleAnalyticsRoute } from './analytics-routes';
+import {
+  buildCompanyListPage,
+  COMPANY_LIST_EXPORT_MAX,
+  companyListCsv,
+  contactsForCompany,
+  dealsForCompany,
+  parseCompanyListQuery,
+  sanitizeCompanyRecordId,
+} from '../app/lib/company-record';
+import { canSeeRecordInScope as canSeeCrmRecordInScope, companyIdsInScope, companyIdsOwnedBy, isMailboxScopeRestricted as isCrmScopeRestricted } from './mailbox-routes';
 import { buildSendTimeScheduler, handleEnterpriseRoute } from './enterprise-routes';
 import { MemoryExperimentStore, getDefaultExperimentStore, type ExperimentStore } from '../modules/enterprise/experiment-store';
 import { MemoryAiSuggestionStore, getDefaultAiSuggestionStore, type AiSuggestionStore } from '../modules/enterprise/ai-marketing';
@@ -4570,6 +4580,237 @@ export class CrmApiRouter {
     return this.repo.updateProposal(proposal.id, patch) || { ...proposal, ...patch };
   }
 
+  // ==========================================================================
+  // Página da empresa e lista de empresas (estilo HubSpot) — RBAC fail-closed:
+  // crm.companies.view + carteira (escopo PROPRIOS/EQUIPE pelo ownerId dos contatos e
+  // negócios da empresa; admin/TODOS veem tudo). Mesmo modelo de contactRecordPage.
+  // ==========================================================================
+  private static readonly COMPANY_NO_STORE = { 'Cache-Control': 'no-store, no-cache, must-revalidate, max-age=0', Pragma: 'no-cache' };
+
+  /** Ator da sessão para a carteira (null = sem sessão válida). Contexto interno: sem restrição. */
+  private companyScopeActor(
+    query: Record<string, string | undefined>,
+    ctx: { trustedInternal: boolean; serviceAccount?: boolean }
+  ): { unrestricted: true; actor: null } | { unrestricted: boolean; actor: { email: string; name: string; roleId: string; isAdmin: boolean; access: { contact: boolean; company: boolean; deal: boolean }; id: string; scope: string } } | null {
+    if (ctx.trustedInternal || ctx.serviceAccount) return { unrestricted: true, actor: null };
+    const token = query._sessionToken;
+    if (!token) return null;
+    const sess = this.repo.resolveSessionFromToken(token);
+    if (!sess.authenticated || !sess.mfaVerified || !sess.user) return null;
+    const actor = {
+      email: String(sess.user.email || '').toLowerCase(),
+      name: String(sess.user.name || sess.user.email || ''),
+      roleId: String(sess.user.roleId || ''),
+      isAdmin: sess.effectiveActionGuards?.canManageUsersRbac === true,
+      access: { contact: true, company: true, deal: true },
+      id: String(sess.user.id || ''),
+      scope: String((sess.user as { scope?: string }).scope || 'PROPRIOS'),
+    };
+    return { unrestricted: !isCrmScopeRestricted(actor), actor };
+  }
+
+  /** Alçada "Exportar dados" (RBAC): canExportCrmData do perfil ou canExportData das travas. Interno: liberado. */
+  private sessionCanExportCrmData(
+    query: Record<string, string | undefined>,
+    ctx: { trustedInternal: boolean; serviceAccount?: boolean }
+  ): boolean {
+    if (ctx.trustedInternal || ctx.serviceAccount) return true;
+    const token = query._sessionToken;
+    if (!token) return false;
+    const sess = this.repo.resolveSessionFromToken(token);
+    if (!sess.authenticated || !sess.mfaVerified) return false;
+    return Boolean(sess.crmPermissions?.canExportCrmData || sess.effectiveActionGuards?.canExportData);
+  }
+
+  /** GET /api/companies/:id/record — dados da página completa da empresa. */
+  private companyRecordPage(
+    id: string,
+    query: Record<string, string | undefined>,
+    ctx: { trustedInternal: boolean; serviceAccount?: boolean }
+  ): ApiResponse {
+    const noStore = CrmApiRouter.COMPANY_NO_STORE;
+    const denied = (status: number, body: Record<string, unknown>): ApiResponse => ({ status, body, headers: noStore });
+    const safeId = sanitizeCompanyRecordId(id);
+    if (!safeId) return denied(400, { error: 'Identificador de empresa inválido.', code: 'COMPANY_ID_INVALID' });
+    const companyPerm = this.sessionCrmItemPermission(query, ctx, 'crm.companies');
+    if (!companyPerm.view) {
+      return denied(403, { error: 'Seu perfil não tem permissão para abrir empresas.', code: 'CRM_COMPANIES_FORBIDDEN' });
+    }
+    const company = this.repo.getCompanyById(safeId);
+    // Fora da carteira responde igual a inexistente (não revela que o registro existe).
+    if (!company || !this.sessionCanSeeCrmRecord(query, ctx, { companyId: safeId })) {
+      return denied(404, { error: 'Empresa não encontrada.' });
+    }
+    const contactPerm = this.sessionCrmItemPermission(query, ctx, 'crm.contacts');
+    const dealPerm = this.sessionCrmItemPermission(query, ctx, 'crm.deals_kanban');
+    const memo = new Map<string, boolean>();
+    const canSee = (kind: 'contactId' | 'companyId' | 'dealId', rid: string): boolean => {
+      const key = `${kind}:${rid}`;
+      let v = memo.get(key);
+      if (v === undefined) {
+        v = this.sessionCanSeeCrmRecord(query, ctx, { [kind]: rid });
+        memo.set(key, v);
+      }
+      return v;
+    };
+    const contacts = contactPerm.view
+      ? contactsForCompany(safeId, this.repo.listContacts())
+          .filter((x) => canSee('contactId', x.contact.id))
+          .map((x) => ({ ...presentContactEmail(x.contact), primary: x.primary }))
+      : [];
+    const stageNames = new Map<string, string>();
+    for (const p of this.repo.listPipelines()) for (const st of p.stages || []) stageNames.set(st.id, st.name);
+    const deals = dealPerm.view
+      ? dealsForCompany(safeId, this.repo.listDeals())
+          .filter((d) => canSee('dealId', d.id))
+          .map((d) => ({ ...d, stageName: stageNames.get(d.stageId) || (d as { stageName?: string }).stageName || null }))
+      : [];
+    // Atividade ligada a contato/negócio fora da carteira (ou sem permissão) não aparece.
+    const rowVisible = (row: { contactId?: string | null; dealId?: string | null }): boolean => {
+      if (row.contactId && (!contactPerm.view || !canSee('contactId', row.contactId))) return false;
+      if (row.dealId && (!dealPerm.view || !canSee('dealId', row.dealId))) return false;
+      return true;
+    };
+    const ticketAccess = this.hasChamadosTicketAccess(query, ctx);
+    // Evento de chamado (TICKET_EVENT: chave, assunto, serial/circuito) é dado do módulo Chamados:
+    // só aparece na linha do tempo para quem tem esse módulo (parecer CISO 01/12).
+    const timeline = this.repo
+      .listTimelineEvents({ companyId: safeId })
+      .filter(rowVisible)
+      .filter((e) => ticketAccess || (e.type !== 'TICKET_EVENT' && !(e.metadata && (e.metadata as Record<string, unknown>).ticketId)));
+    const tasks = this.repo.listTasks({ companyId: safeId }).filter(rowVisible);
+    const tickets = ticketAccess
+      ? this.repo.listServiceTickets({ companyId: safeId }).map((t) => ({
+          id: t.id,
+          key: t.key,
+          subject: t.subject,
+          status: t.status,
+          priority: t.priority,
+          createdAt: t.createdAt,
+        }))
+      : [];
+    const cp = (company.customProperties || {}) as Record<string, unknown>;
+    const parentId = typeof cp.parentCompanyId === 'string' ? cp.parentCompanyId : '';
+    const parent = parentId && parentId !== safeId && canSee('companyId', parentId) ? this.repo.getCompanyById(parentId) : undefined;
+    return {
+      status: 200,
+      headers: noStore,
+      body: {
+        data: {
+          ...company,
+          contacts,
+          deals,
+          tickets,
+          timeline,
+          tasks,
+          parentCompany: parent ? { id: parent.id, name: parent.name } : null,
+          completenessDetail: calculateCompanyCompleteness(company),
+          permissions: {
+            canEdit: companyPerm.edit,
+            canDelete: companyPerm.delete,
+            canViewContacts: contactPerm.view,
+            canViewDeals: dealPerm.view,
+            canEditContacts: contactPerm.edit,
+            canEditDeals: dealPerm.edit,
+            canViewTickets: ticketAccess,
+          },
+        },
+      },
+    };
+  }
+
+  /**
+   * GET /api/companies/list — lista paginada no servidor (visões Todas/Minhas, busca,
+   * filtros, ordenação, 25/50/100 por página) só com a carteira do usuário.
+   * ?format=csv devolve o CSV do filtro atual (até COMPANY_LIST_EXPORT_MAX linhas), com auditoria.
+   */
+  private companiesListView(
+    query: Record<string, string | undefined>,
+    ctx: { trustedInternal: boolean; serviceAccount?: boolean }
+  ): ApiResponse {
+    const noStore = CrmApiRouter.COMPANY_NO_STORE;
+    const denied = (status: number, body: Record<string, unknown>): ApiResponse => ({ status, body, headers: noStore });
+    const companyPerm = this.sessionCrmItemPermission(query, ctx, 'crm.companies');
+    if (!companyPerm.view) {
+      return denied(403, { error: 'Seu perfil não tem permissão para ver empresas.', code: 'CRM_COMPANIES_FORBIDDEN' });
+    }
+    const scope = this.companyScopeActor(query, ctx);
+    if (!scope) return denied(401, { error: 'Sessão corporativa STI-hub com 2FA obrigatória.', code: 'MFA_AUTH_REQUIRED' });
+    const contactPerm = this.sessionCrmItemPermission(query, ctx, 'crm.contacts');
+    const visible = scope.actor && !scope.unrestricted ? companyIdsInScope(this.repo, scope.actor) : null;
+    const mine = scope.actor ? companyIdsOwnedBy(this.repo, scope.actor) : new Set<string>();
+    const actor = scope.actor;
+    const canSeeContact = (contactId: string): boolean => {
+      if (!contactPerm.view) return false;
+      if (!actor || scope.unrestricted) return true;
+      return canSeeCrmRecordInScope(this.repo, actor, { contactId });
+    };
+    const parsed = parseCompanyListQuery(query);
+    const csv = query.format === 'csv';
+    const dealPerm = this.sessionCrmItemPermission(query, ctx, 'crm.deals_kanban');
+    const canSeeDeal = (dealId: string): boolean => {
+      if (!dealPerm.view) return false;
+      if (!actor || scope.unrestricted) return true;
+      return canSeeCrmRecordInScope(this.repo, actor, { dealId });
+    };
+    // Exportar exige a alçada "Exportar dados" do RBAC (canExportCrmData / canExportData).
+    const canExport = this.sessionCanExportCrmData(query, ctx);
+    if (csv && !canExport) {
+      try {
+        this.repo.appendSecurityAuditLog({
+          actorEmail: actor?.email || 'desconhecido',
+          actorName: actor?.name || 'desconhecido',
+          actorRole: actor?.roleId || 'desconhecido',
+          action: 'CRM_COMPANIES_EXPORT_BLOCKED',
+          module: 'CRM',
+          resource: 'GET /api/companies/list?format=csv',
+          status: 'BLOCKED',
+          ipAddress: String(query._clientIp || 'sem-ip').slice(0, 64),
+          details: 'Exportação de empresas recusada: perfil sem a alçada de exportar dados.',
+        });
+      } catch {
+        // auditoria nunca derruba a resposta
+      }
+      return denied(403, { error: 'Seu perfil não tem permissão para exportar dados do CRM.', code: 'CRM_EXPORT_FORBIDDEN' });
+    }
+    const result = buildCompanyListPage({
+      companies: this.repo.listCompanies(),
+      contacts: this.repo.listContacts(),
+      deals: this.repo.listDeals(),
+      visible,
+      mine,
+      myName: actor?.name || null,
+      query: parsed,
+      canSeeContact,
+      canSeeDeal,
+      maxRows: csv ? COMPANY_LIST_EXPORT_MAX : undefined,
+    });
+    if (csv) {
+      try {
+        this.repo.appendSecurityAuditLog({
+          actorEmail: actor?.email || 'contexto-interno',
+          actorName: actor?.name || 'contexto-interno',
+          actorRole: actor?.roleId || 'interno',
+          action: 'CRM_COMPANIES_EXPORT',
+          module: 'CRM',
+          resource: 'GET /api/companies/list?format=csv',
+          status: 'SUCCESS',
+          ipAddress: String(query._clientIp || 'sem-ip').slice(0, 64),
+          details: `Exportou ${result.rows.length} de ${result.total} empresa(s) (visão ${parsed.view}).`,
+        });
+      } catch {
+        // auditoria nunca derruba a resposta
+      }
+      // A ponte HTTP só devolve JSON: o navegador monta o arquivo a partir de `csv`.
+      return {
+        status: 200,
+        headers: noStore,
+        body: { data: { filename: 'empresas.csv', csv: companyListCsv(result.rows), exported: result.rows.length, total: result.total } },
+      };
+    }
+    return { status: 200, headers: noStore, body: { data: result.rows, total: result.total, page: result.page, perPage: result.perPage, pages: result.pages, view: result.view, facets: result.facets, canExport } };
+  }
+
 
   private resolveProposalSessionAccess(query: Record<string, string | undefined>): {
     user: { id: string; email: string; name: string; scope: string; roleId: string };
@@ -6942,6 +7183,27 @@ export class CrmApiRouter {
           });
           return { status: 201, body: { data: company } };
         }
+      }
+
+      // Lista de empresas (estilo HubSpot): filtros e paginação no servidor, só a carteira.
+      if (cleanPath === '/api/companies/list' && method === 'GET') {
+        return this.companiesListView(query, ctx);
+      }
+
+      // Página completa da empresa: crm.companies.view + carteira (fail-closed).
+      const companyRecordMatch = cleanPath.match(/^\/api\/companies\/([^/]+)\/record$/);
+      if (companyRecordMatch && method === 'GET') {
+        let rawId = companyRecordMatch[1];
+        try {
+          rawId = decodeURIComponent(rawId);
+        } catch {
+          return {
+            status: 400,
+            headers: CrmApiRouter.COMPANY_NO_STORE,
+            body: { error: 'Identificador de empresa inválido.', code: 'COMPANY_ID_INVALID' },
+          };
+        }
+        return this.companyRecordPage(rawId, query, ctx);
       }
 
       const companyIdMatch = cleanPath.match(/^\/api\/companies\/([^/]+)$/);

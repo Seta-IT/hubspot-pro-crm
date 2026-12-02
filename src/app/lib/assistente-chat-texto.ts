@@ -84,3 +84,9 @@ export async function copiarTexto(texto: string): Promise<boolean> {
     return false;
   }
 }
+
+/**
+ * Evento da barra "Faça qualquer pergunta" (rodapé das fichas e listas do CRM): o painel do
+ * assistente abre numa conversa nova e já envia `detail.texto` (contexto + pergunta).
+ */
+export const ASSISTENTE_PERGUNTAR_EVENT = 'stihub:assistente-perguntar';
