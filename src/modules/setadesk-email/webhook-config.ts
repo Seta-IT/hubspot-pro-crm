@@ -53,7 +53,10 @@ export function isSetaDeskEmailWebhookEnabled(env: Env = process.env): boolean {
 /** clientState configurado e bem formado, ou null (fail-closed: sem ele nada e aceito nem criado). */
 export function resolveWebhookClientState(env: Env = process.env): string | null {
   const v = String(env.SETADESK_EMAIL_WEBHOOK_CLIENT_STATE || '').trim();
-  return CLIENT_STATE_RE.test(v) ? v : null;
+  if (!CLIENT_STATE_RE.test(v)) return null;
+  // CISO 01/12: recusa segredo trivial (ex.: 'a' repetido); o esperado e aleatorio (openssl rand -hex 32).
+  if (new Set(v).size < 10) return null;
+  return v;
 }
 
 /** URL publica do webhook (https, sem query), ou null. */
