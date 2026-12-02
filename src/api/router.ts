@@ -135,7 +135,7 @@ import {
 } from '../db/erp-service-orders-table';
 import { calculateCompanyCompleteness, calculateContactCompleteness } from '../modules/data-health/completeness';
 import { contactLabel, diffRecordFields, isOwnerChange, OWNER_FIELDS } from '../modules/crm-audit/record-audit';
-import type { Contact, CrmRecordAuditEntry } from '../db/types';
+import type { Contact, CrmRecordAuditEntry, CrmTask, TimelineEvent } from '../db/types';
 import { redactAuditEntryForDisplay } from '../modules/crm-audit/audit-redact';
 import {
   detectDuplicateCompanies,
@@ -497,7 +497,7 @@ import {
 } from './email-template-routes';
 import { contactCompanies, dealsForContact, sanitizeContactRecordId } from '../app/lib/contact-record';
 import { presentContactEmail } from '../modules/data-health/invented-contact-email';
-import { canSeeRecordInScope, isMailboxScopeRestricted, getAccessToken, handleMailboxRoute, isMailboxRoute, newMailboxSendLimiter, userFacingClientSendFailure } from './mailbox-routes';
+import { canSeeRecordInScope, isMailboxScopeRestricted, isOwnedBy, getAccessToken, handleMailboxRoute, isMailboxRoute, newMailboxSendLimiter, userFacingClientSendFailure } from './mailbox-routes';
 import { deliverClientEmail, publicClientEmailRelay } from '../modules/email/deliver-client-email';
 import { buildServiceOrderFromProposal, normalizeServiceOrderItems, serviceOrderItemsTotal } from '../modules/erp/service-order-items';
 import {
@@ -597,6 +597,15 @@ import {
 } from '../modules/erp/dashboard-metrics';
 
 type StiHubUserRecordLike = { id: string; email: string };
+
+/** Linha de atividade (timeline/tarefa) avaliada pela guarda de carteira (crmActivityRowGuard). */
+type CrmActivityRow = {
+  contactId?: string | null;
+  companyId?: string | null;
+  dealId?: string | null;
+  assignedTo?: string | null;
+  createdBy?: string | null;
+};
 let resendKeyFormatWarned = false;
 /**
  * Chave Resend efetiva: RESEND_API_KEY (env) e, se ausente ou em formato invalido,
@@ -4692,8 +4701,7 @@ export class CrmApiRouter {
           .filter((d) => this.sessionCanSeeCrmRecord(query, ctx, { dealId: d.id }))
           .map((d) => ({ ...d, stageName: stageNames.get(d.stageId) || (d as { stageName?: string }).stageName || null }))
       : [];
-    const timeline = this.repo.listTimelineEvents({ contactId: safeId });
-    const tasks = this.repo.listTasks({ contactId: safeId });
+    const { timeline, tasks } = this.contactActivities(safeId, query, ctx);
     return {
       status: 200,
       headers: noStore,
@@ -4762,8 +4770,12 @@ export class CrmApiRouter {
   ):
     | {
         ok: true;
-        canSee: (row: { contactId?: string | null; companyId?: string | null; dealId?: string | null; assignedTo?: string | null }) => boolean;
+        canSee: (row: CrmActivityRow) => boolean;
+        /** Contato da lista (GET /api/contacts): dono = usuário (id ou e-mail) ou sem restrição de escopo. */
+        canSeeOwned: (ownerId: unknown) => boolean;
         canEnrich: { contact: boolean; company: boolean; deal: boolean };
+        /** Usuário da sessão (null em contexto interno/conta de serviço). */
+        actor: { id: string; email: string; name: string } | null;
       }
     | { ok: false; status: number; body: Record<string, unknown> } {
     const FILTER_KEYS = ['contactId', 'companyId', 'dealId'] as const;
@@ -4774,7 +4786,7 @@ export class CrmApiRouter {
       }
     }
     if (ctx.trustedInternal || ctx.serviceAccount) {
-      return { ok: true, canSee: () => true, canEnrich: { contact: true, company: true, deal: true } };
+      return { ok: true, canSee: () => true, canSeeOwned: () => true, canEnrich: { contact: true, company: true, deal: true }, actor: null };
     }
     const token = query._sessionToken;
     const sess = token ? this.repo.resolveSessionFromToken(token) : null;
@@ -4821,12 +4833,12 @@ export class CrmApiRouter {
       }
       return v;
     };
-    const ownsAssignment = (assignedTo: unknown): boolean => {
-      const a = String(assignedTo || '').trim().toLowerCase();
+    const sameUser = (v: unknown): boolean => {
+      const a = String(v || '').trim().toLowerCase();
       if (!a) return false;
       return [actor.id, actor.email, actor.name].some((x) => String(x || '').trim().toLowerCase() === a);
     };
-    const canSee = (row: { contactId?: string | null; companyId?: string | null; dealId?: string | null; assignedTo?: string | null }): boolean => {
+    const canSee = (row: CrmActivityRow): boolean => {
       if (!restricted) return true;
       const links = [
         ['contactId', row.contactId],
@@ -4839,9 +4851,93 @@ export class CrmApiRouter {
         hasLink = true;
         if (!visible(kind, String(id))) return false;
       }
-      return hasLink ? true : ownsAssignment(row.assignedTo);
+      // Tarefa avulsa: só o responsável ou o criador (e escopo TODOS/admin) enxergam.
+      return hasLink ? true : sameUser(row.assignedTo) || sameUser(row.createdBy);
     };
-    return { ok: true, canSee, canEnrich: perms };
+    const canSeeOwned = (ownerId: unknown): boolean => !restricted || isOwnedBy(ownerId, actor);
+    return {
+      ok: true,
+      canSee,
+      canSeeOwned,
+      canEnrich: perms,
+      actor: { id: actor.id, email: actor.email, name: actor.name },
+    };
+  }
+
+  private noStoreHeaders(): Record<string, string> {
+    return { 'Cache-Control': 'no-store, no-cache, must-revalidate, max-age=0', Pragma: 'no-cache' };
+  }
+
+  /**
+   * Escrita de atividade (POST/PATCH de timeline e tarefas): todo vínculo explícito do corpo
+   * (contato, empresa, negócio) precisa estar na carteira do usuário. Fora dela responde 404 igual
+   * a inexistente (não revela que o registro existe). Contexto interno/serviço e escopo TODOS passam.
+   */
+  private rejectLinksOutsideCarteira(
+    guard: { canSee: (row: CrmActivityRow) => boolean },
+    links: { contactId?: unknown; companyId?: unknown; dealId?: unknown }
+  ): ApiResponse | null {
+    for (const kind of ['contactId', 'companyId', 'dealId'] as const) {
+      const v = links[kind];
+      if (v === undefined || v === null || v === '') continue;
+      const id = String(v);
+      if (!sanitizeContactRecordId(id)) {
+        return { status: 400, body: { error: 'Identificador inválido.', code: 'RECORD_ID_INVALID' } };
+      }
+      if (!guard.canSee({ [kind]: id })) {
+        return { status: 404, body: { error: 'Registro não encontrado.' } };
+      }
+    }
+    return null;
+  }
+
+  /**
+   * Guarda única das escritas em /api/tasks/:id (PATCH, PUT, DELETE, complete): sessão 2FA com CRM
+   * (401/403) e tarefa dentro da carteira (vínculos na carteira; tarefa avulsa só do responsável ou
+   * do criador). Tarefa de outro dono responde 404 igual a inexistente.
+   */
+  private guardCrmTaskWrite(
+    taskId: string,
+    query: Record<string, string | undefined>,
+    ctx: { trustedInternal: boolean; serviceAccount?: boolean }
+  ):
+    | { ok: true; task: CrmTask; guard: Extract<ReturnType<CrmApiRouter['crmActivityRowGuard']>, { ok: true }> }
+    | { ok: false; response: ApiResponse } {
+    const noStore = { 'Cache-Control': 'no-store, no-cache, must-revalidate, max-age=0', Pragma: 'no-cache' };
+    const guard = this.crmActivityRowGuard(query, ctx, {});
+    if (!guard.ok) return { ok: false, response: { status: guard.status, body: guard.body, headers: noStore } };
+    const task = this.repo.getTaskById(taskId);
+    if (!task || !guard.canSee(task)) {
+      return { ok: false, response: { status: 404, body: { error: 'Tarefa não encontrada.' }, headers: noStore } };
+    }
+    return { ok: true, task, guard };
+  }
+
+  /** Corpo de escrita de tarefa vindo de sessão: id e criador nunca vêm do cliente. */
+  private taskBodyFromClient(
+    body: Record<string, unknown>,
+    ctx: { trustedInternal: boolean; serviceAccount?: boolean }
+  ): Record<string, unknown> {
+    const out = { ...body };
+    if (!ctx.trustedInternal && !ctx.serviceAccount) {
+      delete out.id;
+      delete out.createdBy;
+    }
+    return out;
+  }
+
+  /** Timeline e tarefas de um contato já liberado, com o mesmo filtro de linhas de GET /api/timeline e /api/tasks. */
+  private contactActivities(
+    contactId: string,
+    query: Record<string, string | undefined>,
+    ctx: { trustedInternal: boolean; serviceAccount?: boolean }
+  ): { timeline: TimelineEvent[]; tasks: CrmTask[] } {
+    const guard = this.crmActivityRowGuard(query, ctx, { contactId });
+    if (!guard.ok) return { timeline: [], tasks: [] };
+    return {
+      timeline: this.repo.listTimelineEvents({ contactId }).filter((ev) => guard.canSee(ev)),
+      tasks: this.repo.listTasks({ contactId }).filter((tk) => guard.canSee(tk)),
+    };
   }
 
   /**
@@ -7234,12 +7330,18 @@ export class CrmApiRouter {
       // ======================================================================
       if (cleanPath === "/api/contacts") {
         if (method === "GET") {
-          const contacts = this.repo.listContacts({
-            search: query.search || query.q,
-            lifecycleStage: query.lifecycleStage,
-            companyId: query.companyId,
-            minScore: query.minScore ? Number(query.minScore) : undefined,
-          });
+          // RBAC fail-closed: módulo CRM + carteira filtrada no servidor ANTES de ordenar/paginar
+          // (total, limit e offset valem só para o que o usuário enxerga).
+          const listGuard = this.crmActivityRowGuard(query, ctx, {});
+          if (!listGuard.ok) return { status: listGuard.status, body: listGuard.body, headers: this.noStoreHeaders() };
+          const contacts = this.repo
+            .listContacts({
+              search: query.search || query.q,
+              lifecycleStage: query.lifecycleStage,
+              companyId: query.companyId,
+              minScore: query.minScore ? Number(query.minScore) : undefined,
+            })
+            .filter((c) => listGuard.canSeeOwned(c.ownerId));
           const companies = new Map(this.repo.listCompanies().map((c) => [c.id, c]));
           // Painel de associacao: ?sort= e ?limit=&offset= opcionais (sem eles, lista inteira).
           const sortedContacts = sortForAssociation(
@@ -7255,6 +7357,7 @@ export class CrmApiRouter {
           return {
             status: 200,
             body: { data: enrichedList, total: contactsPage.total, limit: contactsPage.limit, offset: contactsPage.offset },
+            headers: this.noStoreHeaders(),
           };
         }
 
@@ -7357,8 +7460,7 @@ export class CrmApiRouter {
           const deals = dealPerm.view
             ? this.repo.listDeals({ contactId: safeId }).filter((d) => this.sessionCanSeeCrmRecord(query, ctx, { dealId: d.id }))
             : [];
-          const timeline = this.repo.listTimelineEvents({ contactId: safeId });
-          const tasks = this.repo.listTasks({ contactId: safeId });
+          const { timeline, tasks } = this.contactActivities(safeId, query, ctx);
           const completeness = calculateContactCompleteness(contact);
           return {
             status: 200,
@@ -7936,6 +8038,11 @@ export class CrmApiRouter {
               body: { error: 'Os campos "type" e "title" são obrigatórios.' },
             };
           }
+          // RBAC fail-closed: módulo CRM e vínculos (contato/empresa/negócio) dentro da carteira.
+          const writeGuard = this.crmActivityRowGuard(query, ctx, {});
+          if (!writeGuard.ok) return { status: writeGuard.status, body: writeGuard.body, headers: this.noStoreHeaders() };
+          const linkDenied = this.rejectLinksOutsideCarteira(writeGuard, body);
+          if (linkDenied) return { ...linkDenied, headers: this.noStoreHeaders() };
           // Pacote G: autor SEMPRE da sessao; id/createdAt/actor/author/ownerName do cliente ignorados.
           // A1: nada gravado na timeline leva o token do link assinado.
           const tb = deepRedactProposalLinkTokens(body) as Record<string, unknown>;
@@ -13075,8 +13182,12 @@ export class CrmApiRouter {
       }
 
       if (cleanPath === '/api/communications/emails' && method === 'GET') {
-        const events = this.repo.listTimelineEvents({ type: 'EMAIL' });
-        return { status: 200, body: { data: events, total: events.length } };
+        // RBAC fail-closed: módulo CRM + mesma carteira de GET /api/timeline (e-mail sem vínculo só
+        // para escopo TODOS/admin).
+        const mailGuard = this.crmActivityRowGuard(query, ctx, {});
+        if (!mailGuard.ok) return { status: mailGuard.status, body: mailGuard.body, headers: this.noStoreHeaders() };
+        const events = this.repo.listTimelineEvents({ type: 'EMAIL' }).filter((ev) => mailGuard.canSee(ev));
+        return { status: 200, body: { data: events, total: events.length }, headers: this.noStoreHeaders() };
       }
 
       // ======================================================================
@@ -13123,13 +13234,24 @@ export class CrmApiRouter {
               body: { error: 'O campo "title" (Título da tarefa) é obrigatório.' },
             };
           }
+          // RBAC fail-closed: sessão com CRM e vínculos (contato/empresa/negócio) na carteira.
+          const embedGuard = this.crmActivityRowGuard(query, ctx, {});
+          if (!embedGuard.ok) return { status: embedGuard.status, body: embedGuard.body, headers: this.noStoreHeaders() };
+          const linkDenied = this.rejectLinksOutsideCarteira(embedGuard, body);
+          if (linkDenied) return { ...linkDenied, headers: this.noStoreHeaders() };
+          const taskInput = this.taskBodyFromClient(body as Record<string, unknown>, ctx);
+          // Responsável padrão = usuário logado (nunca um nome fixo); criador sempre da sessão.
+          // Tarefa avulsa (sem vínculo) fica visível ao responsável e ao criador.
+          if (embedGuard.actor) {
+            if (!String(taskInput.assignedTo ?? '').trim()) taskInput.assignedTo = embedGuard.actor.name || embedGuard.actor.email;
+            taskInput.createdBy = embedGuard.actor.email || embedGuard.actor.id;
+          }
           const created = this.repo.createTask({
-            ...(body as Record<string, unknown>),
+            ...taskInput,
             title: String(body.title).trim(),
           });
           // Leitura por escrita: contato/empresa (CNPJ)/negócio embutidos só se o perfil os enxerga
           // e estão na carteira (antes qualquer id no corpo devolvia o registro completo).
-          const embedGuard = this.crmActivityRowGuard(query, ctx, {});
           const embedOk = (kind: 'contactId' | 'companyId' | 'dealId', perm: 'contact' | 'company' | 'deal'): boolean =>
             embedGuard.ok &&
             embedGuard.canEnrich[perm] &&
@@ -13148,11 +13270,14 @@ export class CrmApiRouter {
 
       const taskCompleteMatch = cleanPath.match(/^\/api\/tasks\/([^/]+)\/complete$/);
       if (taskCompleteMatch && method === 'POST') {
-        const completed = this.repo.completeTask(decodeURIComponent(taskCompleteMatch[1]));
+        const completeId = decodeURIComponent(taskCompleteMatch[1]);
+        const completeGuard = this.guardCrmTaskWrite(completeId, query, ctx);
+        if (!completeGuard.ok) return completeGuard.response;
+        const completed = this.repo.completeTask(completeId);
         if (!completed) {
           return { status: 404, body: { error: 'Tarefa não encontrada.' } };
         }
-        return { status: 200, body: { data: completed } };
+        return { status: 200, body: { data: completed }, headers: this.noStoreHeaders() };
       }
 
       const taskIdMatch = cleanPath.match(/^\/api\/tasks\/([^/]+)$/);
@@ -13167,14 +13292,21 @@ export class CrmApiRouter {
           return { status: 200, body: { data: tk } };
         }
         if (method === 'PATCH' || method === 'PUT') {
-          const updated = this.repo.updateTask(taskId, body);
+          // Tarefa na carteira (404 fora dela) e novos vínculos também na carteira.
+          const patchGuard = this.guardCrmTaskWrite(taskId, query, ctx);
+          if (!patchGuard.ok) return patchGuard.response;
+          const linkDenied = this.rejectLinksOutsideCarteira(patchGuard.guard, body);
+          if (linkDenied) return { ...linkDenied, headers: this.noStoreHeaders() };
+          const updated = this.repo.updateTask(taskId, this.taskBodyFromClient(body as Record<string, unknown>, ctx) as Partial<CrmTask>);
           if (!updated) return { status: 404, body: { error: 'Tarefa não encontrada.' } };
-          return { status: 200, body: { data: updated } };
+          return { status: 200, body: { data: updated }, headers: this.noStoreHeaders() };
         }
         if (method === 'DELETE') {
+          const delGuard = this.guardCrmTaskWrite(taskId, query, ctx);
+          if (!delGuard.ok) return delGuard.response;
           const deleted = this.repo.deleteTask(taskId);
           if (!deleted) return { status: 404, body: { error: 'Tarefa não encontrada.' } };
-          return { status: 200, body: { success: true, deletedId: taskId } };
+          return { status: 200, body: { success: true, deletedId: taskId }, headers: this.noStoreHeaders() };
         }
       }
 

@@ -1,6 +1,8 @@
 'use client';
 
 import { requestDelete } from '../lib/list-delete-sync';
+import { useCurrentUserName } from './useCurrentUserName';
+import { taskAssigneeOptions } from '../lib/owner-options';
 import React, { useState, useEffect } from 'react';
 import {
   Mail,
@@ -833,7 +835,7 @@ export function HubSpotRecordTasksSection({
   contactId,
   companyId,
   dealId,
-  defaultAssignee = 'Marcelo Lopes Mira',
+  defaultAssignee,
   initialTasks,
   onTasksChanged,
 }: HubSpotRecordTasksSectionProps) {
@@ -852,7 +854,10 @@ export function HubSpotRecordTasksSection({
   );
   const [dueTime, setDueTime] = useState<string>('09:30');
   const [reminderMinutesBefore, setReminderMinutesBefore] = useState<number>(15);
-  const [assignedTo, setAssignedTo] = useState<string>(defaultAssignee);
+  // Sem responsável sugerido pela ficha, o padrão é o usuário logado (nunca um nome fixo).
+  const currentUserName = useCurrentUserName();
+  const [assignedToChoice, setAssignedTo] = useState<string>(defaultAssignee || '');
+  const assignedTo = assignedToChoice || currentUserName;
   const [saving, setSaving] = useState(false);
 
   const fetchRecordTasks = async () => {
@@ -1107,7 +1112,7 @@ export function HubSpotRecordTasksSection({
                 onChange={(e) => setAssignedTo(e.target.value)}
                 className="w-full px-2 py-1.5 rounded-lg border border-[#cbd6e2] bg-white text-xs"
               >
-                {SETA_OWNER_OPTIONS.filter((o) => !o.includes('Inativo')).map((ow) => (
+                {Array.from(new Set([assignedTo, ...taskAssigneeOptions(currentUserName)].filter(Boolean))).map((ow) => (
                   <option key={ow} value={ow}>
                     {ow}
                   </option>

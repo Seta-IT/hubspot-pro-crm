@@ -8330,6 +8330,7 @@ export class CrmRepository {
       reminderMinutesBefore:
         input.reminderMinutesBefore !== undefined ? input.reminderMinutesBefore : 15,
       assignedTo: (input.assignedTo || "Marcelo Lopes Mira").trim(),
+      ...(input.createdBy ? { createdBy: String(input.createdBy).trim() } : {}),
       contactId: input.contactId ?? null,
       companyId: resolvedCompanyId,
       dealId: input.dealId ?? null,
