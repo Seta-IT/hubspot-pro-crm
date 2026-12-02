@@ -93,7 +93,10 @@ export function buildSetaDeskWebhookDeps(env: Env = process.env): WebhookDeps {
   const renewMailbox = async (mailbox: string): Promise<void> => {
     await renewSetaDeskMailSubscriptions(env, [mailbox]);
   };
-  return { env, subscriptions, runMailbox, renewMailbox };
+  // So a env (sem abrir o certificado): este objeto e montado a cada POST, antes do clientState.
+  const tenantEnv = String(env.SETADESK_GRAPH_TENANT_ID || '').trim();
+  const expectedTenantId = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(tenantEnv) ? tenantEnv : null;
+  return { env, subscriptions, runMailbox, renewMailbox, expectedTenantId };
 }
 
 export type RenewResult =

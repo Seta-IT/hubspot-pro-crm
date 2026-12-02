@@ -735,3 +735,65 @@ describe('migracao 0007 e segredo fora do banco/logs', () => {
     }
   });
 });
+
+describe('CISO 01/12: endurecimento do webhook e migracao 0008', () => {
+  it('clientState trivial (poucos caracteres distintos) e recusado (fail-closed)', () => {
+    assert.equal(resolveWebhookClientState({ SETADESK_EMAIL_WEBHOOK_CLIENT_STATE: 'a'.repeat(64) }), null);
+    assert.equal(resolveWebhookClientState({ SETADESK_EMAIL_WEBHOOK_CLIENT_STATE: 'ab'.repeat(32) }), null);
+    assert.equal(resolveWebhookClientState({ SETADESK_EMAIL_WEBHOOK_CLIENT_STATE: '' }), null);
+  });
+
+  it('validacao devolve text/plain com CSP sandbox e nosniff', async () => {
+    const r = await handleSetaDeskEmailWebhook({ method: 'POST', validationToken: '<script>alert(1)</script>' }, deps({ subs: await seedSubs() }).d);
+    assert.equal(r.status, 200);
+    assert.match(r.headers['Content-Type'], /^text\/plain/);
+    assert.equal(r.headers['X-Content-Type-Options'], 'nosniff');
+    assert.match(r.headers['Content-Security-Policy'], /default-src 'none'.*sandbox/);
+    const bad = await handleSetaDeskEmailWebhook({ method: 'POST', validationToken: 'a\r\nSet-Cookie: x=1' }, deps({ subs: await seedSubs() }).d);
+    assert.equal(bad.status, 400);
+    assert.equal(bad.body, '');
+  });
+
+  it('tenantId diferente do esperado: aviso ignorado (nao roda a caixa)', async () => {
+    const subs = await seedSubs();
+    const { d, calls } = deps({ subs, expectedTenantId: '11111111-2222-3333-4444-555555555555' });
+    const r = await handleSetaDeskEmailWebhook({ method: 'POST', rawBody: body(notif({ tenantId: '99999999-2222-3333-4444-555555555555' })) }, d);
+    assert.equal(r.status, 202);
+    await r.done;
+    assert.deepEqual(calls, []);
+    const ok = deps({ subs, expectedTenantId: '11111111-2222-3333-4444-555555555555' });
+    const r2 = await handleSetaDeskEmailWebhook({ method: 'POST', rawBody: body(notif({ tenantId: '11111111-2222-3333-4444-555555555555' })) }, ok.d);
+    await r2.done;
+    assert.deepEqual(ok.calls, [TEC]);
+  });
+
+  it('caixa fora de SETADESK_EMAIL_INTAKE_MAILBOXES (mas ainda no banco) nao roda nem renova', async () => {
+    const subs = await seedSubs();
+    const renewed: string[] = [];
+    const { d, calls } = deps({
+      subs,
+      env: { ...ON, SETADESK_EMAIL_INTAKE_MAILBOXES: FIN },
+      renewMailbox: async (m) => {
+        renewed.push(m);
+      },
+    });
+    const r = await handleSetaDeskEmailWebhook(
+      { method: 'POST', rawBody: body(notif(), notif({ lifecycleEvent: 'reauthorizationRequired', changeType: undefined })) },
+      d
+    );
+    await r.done;
+    assert.deepEqual(calls, []);
+    assert.deepEqual(renewed, []);
+  });
+
+  it('0007_ticket_trash e 0008_email_webhook: ids distintos, em ordem, e o .sql da 0008 bate com a constante', () => {
+    const ids = SETADESK_MIGRATIONS.map((m) => m.id);
+    assert.equal(new Set(ids).size, ids.length);
+    assert.equal(new Set(ids.map((i) => i.slice(0, 4))).size, ids.length, 'numero de migracao repetido');
+    assert.ok(ids.indexOf('0007_ticket_trash') >= 0 && ids.indexOf('0007_ticket_trash') + 1 === ids.indexOf('0008_email_webhook'));
+    const sqlFile = readFileSync(path.join(__dirname, '..', '..', 'src', 'db', 'migrations', '0008_setadesk_email_webhook.sql'), 'utf8');
+    const stripped = sqlFile.split('\n').filter((l) => !l.startsWith('--')).join('\n').trim();
+    const m = SETADESK_MIGRATIONS.find((x) => x.id === '0008_email_webhook')!;
+    assert.equal(stripped, m.sql.trim());
+  });
+});

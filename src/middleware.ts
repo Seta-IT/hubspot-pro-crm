@@ -85,6 +85,9 @@ export function isPublicStiHubPath(pathname: string, method = 'GET'): boolean {
       return true;
     }
     if (upper === 'POST' && clean === '/api/marketing/webhooks/resend') return true;
+    // SetaDesk: webhook do Microsoft Graph (change notifications). Somente POST no caminho exato; a
+    // credencial e o clientState (conferido em tempo constante na rota) e a rota so existe com a flag ligada.
+    if (upper === 'POST' && clean === '/api/tickets/email-intake/webhook') return true;
   }
   // Parecer CISO 30/11: Formularios Web (widget JS do site). Lista exata por metodo, sem prefixo
   // amplo /api/public. :id = 1..100 de [A-Za-z0-9_-] (sem barra, ponto, %XX ou ..), nunca
@@ -501,6 +504,7 @@ export function middleware(req: NextRequest) {
     (pathname === '/api/erp/daily-sync' ||
       pathname === '/api/crm/proposal-followup' ||
       pathname === '/api/tickets/email-intake/poll' ||
+      pathname === '/api/tickets/email-intake/subscriptions/renew' ||
       pathname === '/api/cron/sequences' ||
       pathname === '/api/cron/marketing' ||
       pathname === '/api/cron/workflows');
