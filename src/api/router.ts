@@ -1221,6 +1221,8 @@ export class CrmApiRouter {
   }
 
   private readonly wonWorkflow: WonWorkflowService;
+  private readonly dealChatMinuteLimiter = new SlidingWindowRateLimiter(30, 60 * 1000);
+  private readonly dealChatDayLimiter = new SlidingWindowRateLimiter(500, 24 * 3600 * 1000);
 
   /** SEFAZ: transporte/relógio injetáveis (testes). Padrão: https mTLS real, só homologação. */
   private readonly sefazOptions: SefazRouterOptions;
@@ -4346,7 +4348,12 @@ export class CrmApiRouter {
     ctx: { trustedInternal: boolean; serviceAccount?: boolean }
   ): ErpCommercialProposal {
     try {
-      if (proposal.dealId && this.repo.getDealById(proposal.dealId)) return proposal;
+      if (proposal.dealId) {
+        const existing = this.repo.getDealById(proposal.dealId);
+        // CISO 02/12: negócio ligado a OUTRA proposta (dealId copiado ou forjado) não vale como vínculo.
+        const owner = existing ? dealLinkedProposalId(existing) : null;
+        if (existing && (!owner || owner === proposal.id)) return proposal;
+      }
       const result = linkProposalToCrmDeal(this.repo, proposal, {
         actorName: this.sessionActorName(query),
         visibility: {
@@ -4355,11 +4362,62 @@ export class CrmApiRouter {
           canSeeDeal: (dealId) => this.sessionCanSeeCrmRecord(query, ctx, { dealId }),
         },
       });
+      // CISO 02/12 (ponto 1): criação automática para quem NÃO tem o módulo CRM é efeito de sistema,
+      // sempre auditado (quem, qual proposta, qual negócio). A resposta da rota não leva o negócio.
+      if (result.created && !this.sessionHasCrmModule(query, ctx)) this.auditAutoDealWithoutCrm(query, proposal, result.deal.id);
       return result.proposal;
     } catch (err) {
       console.warn('[won-workflow] vínculo automático proposta→negócio falhou:', err instanceof Error ? err.message : 'erro');
       return proposal;
     }
+  }
+
+  private auditAutoDealWithoutCrm(query: Record<string, string | undefined>, proposal: ErpCommercialProposal, dealId: string): void {
+    try {
+      const sess = query._sessionToken ? this.repo.resolveSessionFromToken(query._sessionToken) : null;
+      const who = sess && sess.authenticated && sess.user ? sess.user : null;
+      this.repo.appendSecurityAuditLog({
+        actorEmail: who ? String(who.email || '') : 'publico',
+        actorName: who ? String(who.name || who.email || '') : 'Link assinado',
+        actorRole: sess && sess.authenticated && sess.role ? sess.role.id : 'ANON',
+        action: 'CRM_DEAL_AUTO_CREATED_FROM_PROPOSAL',
+        module: 'CRM',
+        resource: dealId,
+        status: 'SUCCESS',
+        details: `Negócio ${dealId} criado pelo sistema a partir da proposta ${String(proposal.code || proposal.id)} por sessão sem o módulo CRM.`,
+      });
+    } catch {
+      // auditoria nunca derruba a proposta
+    }
+  }
+
+  /**
+   * CISO 02/12: dealId vindo do navegador (POST/PATCH/journal de proposta) só vale se o negócio existe,
+   * está na carteira da sessão, a sessão tem o módulo CRM e o negócio é livre ou já é desta proposta.
+   * Caso contrário o campo é descartado (nunca devolve erro que revele o negócio).
+   */
+  private vetClientDealId(
+    input: Record<string, unknown>,
+    query: Record<string, string | undefined>,
+    ctx: { trustedInternal: boolean; serviceAccount?: boolean },
+    current?: { id: string; dealId?: string | null } | null
+  ): void {
+    if (ctx.trustedInternal || !('dealId' in input)) return;
+    const raw = input.dealId;
+    const wanted = typeof raw === 'string' ? raw.trim() : '';
+    if (!wanted) {
+      delete input.dealId;
+      return;
+    }
+    if (current && current.dealId === wanted) return;
+    const deal = this.repo.getDealById(wanted);
+    const owner = deal ? dealLinkedProposalId(deal) : null;
+    const ok =
+      Boolean(deal) &&
+      this.sessionHasCrmModule(query, ctx) &&
+      this.sessionCanSeeCrmRecord(query, ctx, { dealId: wanted }) &&
+      (!owner || owner === current?.id);
+    if (!ok) delete input.dealId;
   }
 
   /** Link interno (tela de orçamentos) gravado no campo "Link da Proposta" do fluxo. */
@@ -4375,6 +4433,10 @@ export class CrmApiRouter {
   ) {
     const deal = proposal.dealId ? this.repo.getDealById(proposal.dealId) : undefined;
     if (!deal) throw new WonWorkflowError('DEAL_NOT_FOUND', 'Negócio da proposta não encontrado.', 404);
+    const linkedTo = dealLinkedProposalId(deal);
+    if (linkedTo && linkedTo !== proposal.id) {
+      throw new WonWorkflowError('DEAL_PROPOSAL_MISMATCH', 'O negócio pertence a outra proposta.', 409);
+    }
     return this.wonWorkflow.startForProposal({
       dealId: deal.id,
       proposal: {
@@ -4411,6 +4473,7 @@ export class CrmApiRouter {
       // Negócio recém-criado pelo vínculo: leva para a etapa de ganho/perda (no-op se já estiver).
       syncDealStageForProposalStatus(this.repo, {
         dealId: linked.dealId,
+        proposalId: linked.id,
         proposalCode: linked.code,
         previousStatus,
         nextStatus: linked.status,
@@ -4453,13 +4516,14 @@ export class CrmApiRouter {
   ): Promise<ApiResponse | null> {
     if (cleanPath === '/api/internal/won-workflow/scan-delays') {
       // Varredura de atraso (uma vez por etapa). Só contexto interno confiável / conta de serviço.
-      if (!(ctx.trustedInternal || ctx.serviceAccount)) return { status: 404, body: { error: 'Não encontrado.' } };
-      if (method !== 'POST') return { status: 405, body: { error: 'Método não permitido.' } };
+      const ns = { 'Cache-Control': 'no-store, no-cache, must-revalidate, max-age=0', Pragma: 'no-cache' };
+      if (!(ctx.trustedInternal || ctx.serviceAccount)) return { status: 404, body: { error: 'Não encontrado.' }, headers: ns };
+      if (method !== 'POST') return { status: 405, body: { error: 'Método não permitido.' }, headers: ns };
       try {
-        return { status: 200, body: { data: await this.wonWorkflow.scanDelays() } };
+        return { status: 200, body: { data: await this.wonWorkflow.scanDelays() }, headers: ns };
       } catch (err) {
         if (err instanceof WonWorkflowStoreUnavailableError) {
-          return { status: 503, body: { error: 'Fluxo de negócio ganho indisponível: migração pendente.', code: 'WON_WORKFLOW_MIGRATION_PENDING' } };
+          return { status: 503, body: { error: 'Fluxo de negócio ganho indisponível: migração pendente.', code: 'WON_WORKFLOW_MIGRATION_PENDING' }, headers: ns };
         }
         throw err;
       }
@@ -4489,7 +4553,16 @@ export class CrmApiRouter {
     try {
       if (resource === 'chat' && !sub) {
         if (method === 'GET') {
-          const crmEvents = this.repo.listTimelineEvents({ dealId }).map((e) => ({
+          // Mesma visibilidade por linha da linha do tempo do CRM (contato/empresa/negócio na carteira e
+          // módulo do item) + evento de chamado só para quem tem o módulo Chamados (CISO 02/12).
+          const rows = this.crmActivityRowGuard(query, ctx, { dealId });
+          if (!rows.ok) return reply(rows.status, rows.body);
+          const ticketAccess = this.hasChamadosTicketAccess(query, ctx);
+          const crmEvents = this.repo
+            .listTimelineEvents({ dealId })
+            .filter((e) => rows.canSee(e))
+            .filter((e) => ticketAccess || (e.type !== 'TICKET_EVENT' && !(e.metadata && (e.metadata as Record<string, unknown>).ticketId)))
+            .map((e) => ({
             id: e.id,
             type: e.type,
             title: e.title,
@@ -4498,11 +4571,17 @@ export class CrmApiRouter {
             metadata: e.metadata,
             createdAt: e.createdAt,
           }));
-          const limit = Number(query.limit) > 0 ? Number(query.limit) : 500;
+          const asked = Math.floor(Number(query.limit));
+          const limit = Number.isFinite(asked) && asked > 0 ? Math.min(asked, 1000) : 500;
           const { items, messages } = await this.wonWorkflow.timeline(dealId, crmEvents, limit);
           return reply(200, { data: { messages, timeline: items } });
         }
         if (method === 'POST') {
+          // Rate limit por usuário (anti-spam/armazenamento): 30/min e 500/dia.
+          const rlKey = `deal-chat:${this.sessionAuthor(query).id || query._clientIp || 'anon'}`;
+          if (!this.dealChatMinuteLimiter.hit(rlKey) || !this.dealChatDayLimiter.hit(rlKey)) {
+            return { status: 429, body: { error: 'Muitas mensagens em pouco tempo. Aguarde um instante.', code: 'DEAL_CHAT_RATE_LIMITED' }, headers: { ...noStore, 'Retry-After': '60' } };
+          }
           // Autor e data SEMPRE do servidor (sessão); campos de autoria no corpo são ignorados.
           const msg = await this.wonWorkflow.postMessage(dealId, this.sessionAuthor(query), body);
           return reply(201, { data: msg });
@@ -4517,7 +4596,12 @@ export class CrmApiRouter {
           // Abertura manual (negócio ganho antes da regra 5 ou aprovação fora do sistema).
           const proposalId = String((deal.customProperties || {}).proposalId || deal.proposalId || '');
           const proposal = proposalId ? this.repo.listProposals().find((p) => p.id === proposalId) : undefined;
-          if (!proposal) return reply(409, { error: 'O negócio não tem proposta do ERP vinculada.', code: 'NO_PROPOSAL' });
+          // CISO 02/12: a proposta também precisa estar na carteira de propostas da sessão e ser deste negócio
+          // (o vínculo do negócio pode ter sido editado pelo usuário: nunca abre fluxo com proposta alheia).
+          const pScope = this.proposalScope(query, ctx);
+          if (!proposal || pScope.kind === 'denied' || !CrmApiRouter.proposalVisibleIn(pScope, proposal) || (proposal.dealId && proposal.dealId !== deal.id)) {
+            return reply(409, { error: 'O negócio não tem proposta do ERP vinculada.', code: 'NO_PROPOSAL' });
+          }
           if (proposalOutcomeForStatus(proposal.status) !== 'WON' && deal.status !== 'WON') {
             return reply(409, { error: 'A proposta ainda não foi aprovada.', code: 'PROPOSAL_NOT_APPROVED' });
           }
@@ -5873,6 +5957,7 @@ export class CrmApiRouter {
           );
           for (const k of CrmApiRouter.SERVER_ONLY_PROPOSAL_FIELDS) delete rest[k];
           delete rest.version;
+          this.vetClientDealId(rest, query, ctx, cur ? { id: cur.id, dealId: cur.dealId } : null);
           if (!cur) {
             rest.updatedBy = this.sessionActorName(query);
           }
@@ -10218,6 +10303,7 @@ export class CrmApiRouter {
             if (!createInput.sellerName) createInput.sellerName = scope.access.user.name;
           }
           // Status (CISO 30/10): criar ja APROVADA/CONVERTIDA segue as mesmas regras.
+          this.vetClientDealId(createInput, query, ctx, null);
           const createStatus = this.checkProposalStatusChange(query, ctx, undefined, body.status, body.approvalJustification);
           if (!createStatus.ok) return createStatus.response;
           // D2: autoria/historico/aceite do corpo ignorados; autor = sessao.
@@ -10487,6 +10573,7 @@ export class CrmApiRouter {
               if (!patch.sellerName) patch.sellerName = scope.access.user.name;
             }
           }
+          this.vetClientDealId(patch, query, ctx, current ? { id: current.id, dealId: current.dealId } : null);
           const before = current ? { ...current } : null;
           // Status (CISO 30/10): regras 1-4 (conversao nunca; APROVADA so admin/FULL-TODOS com
           // justificativa; sair de APROVADA/CONVERTIDA so admin; mesmo status nao e transicao).

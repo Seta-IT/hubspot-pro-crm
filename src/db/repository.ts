@@ -5515,6 +5515,7 @@ export class CrmRepository {
       // Regra 5 (02/12/2026): aprovada/recusada move o negócio para a etapa de ganho/perda.
       syncDealStageForProposalStatus(this, {
         dealId: candidate.dealId,
+        proposalId: candidate.id,
         proposalCode: candidate.code,
         previousStatus: current.status,
         nextStatus: candidate.status,
@@ -6903,6 +6904,7 @@ export class CrmRepository {
       // Regra 5 (02/12/2026): leva o negócio para a etapa de ganho do funil.
       syncDealStageForProposalStatus(this, {
         dealId: proposal.dealId,
+        proposalId: proposal.id,
         proposalCode: proposal.code,
         previousStatus: previousProposalStatus,
         nextStatus: 'CONVERTIDA_CONTRATO',

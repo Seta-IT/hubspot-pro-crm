@@ -36,9 +36,14 @@ const KIND_LABEL: Record<WonWorkflowNotificationKind, string> = {
   RECUSADO: 'Proposta recusada',
 };
 
+/** Slack mrkdwn: & < > viram entidades (neutraliza <!channel>, <@U..>, <https://..|texto> vindos de campos do usuário). */
+export function escapeSlackText(v: unknown): string {
+  return String(v ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
 /** Texto do aviso (puro). Marca visível: STI HUB CRM. */
 export function formatWonWorkflowSlackText(n: WonWorkflowNotification): string {
-  return `${EMOJI[n.kind]} *${KIND_LABEL[n.kind]}* — ${n.title}\n${n.text}\n_STI HUB CRM_`;
+  return `${EMOJI[n.kind]} *${KIND_LABEL[n.kind]}* — ${escapeSlackText(n.title)}\n${escapeSlackText(n.text)}\n_STI HUB CRM_`;
 }
 
 type FetchLike = (url: string, init: { method: string; headers: Record<string, string>; body: string }) => Promise<{ ok: boolean; status: number }>;
