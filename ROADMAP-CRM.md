@@ -611,7 +611,7 @@ Diretrizes do Marcéllo: *"nao tem o botão salvar, veja como funciona no hubspo
 - Etapas: Contrato → Compra (só quando há aquisição; Serviços nasce sem) → Separação → Faturamento → Expedição → Entrega/aceite, mais **Pendências** (exige descrição e guarda a etapa de volta), Pausado, Cancelado (exige motivo) e Concluído (exige todas as tarefas feitas).
 - Tarefas automáticas por etapa (SOP 08) e, no canal Mercado Livre, o checklist do ClickUp: Inspeção → Embalo → Gerar Nota Fiscal → Lacre → Gerar Etiqueta → Liberado para Envio.
 - Campos do ClickUp: nº e link da proposta, solução, empresa, envio (11 opções), frete pago por (Cliente/Seta Telecom), rastreio, fornecedor e nº do pedido (ScanSource, Ingram Micro, TD Synnex, Importação, Agis, Outros, Estoque Seta), NF, itens enviados, nº do pedido ML.
-- Prazo padrão por etapa para aviso de atraso (ajustável): Contrato 3d, Compra 10d, Separação 3d, Faturamento 2d, Expedição 2d, Entrega 7d, Pendências 3d.
+- Prazo por etapa para o aviso de atraso, **aprovado pelo Marcéllo em 02/12/2026**: Contrato 3d, Compra 10d, Separação 3d, Faturamento 2d, Expedição 2d, Entrega 7d, Pendências 3d (`WON_WORKFLOW_STAGE_SLA_DAYS`).
 - API (RBAC existente: item `crm.deals_kanban` — ver para GET, editar para gravar — + escopo do registro):
   - `GET/POST /api/deals/:id/won-workflow` (ver / abrir manualmente quando já ganho)
   - `POST /api/deals/:id/won-workflow/stage` · `PATCH /api/deals/:id/won-workflow/fields` · `PATCH /api/deals/:id/won-workflow/tasks/:taskId`
@@ -626,11 +626,17 @@ Diretrizes do Marcéllo: *"nao tem o botão salvar, veja como funciona no hubspo
 - **Linha do tempo única:** chat + eventos automáticos de etapa, tarefa e campos do fluxo + eventos já existentes do CRM (ex.: mudança de etapa do negócio), do mais novo ao mais antigo.
 - API: `GET/POST /api/deals/:id/chat` (mesmo RBAC do 12.2).
 
-### 12.5. Pendências para publicar
+### 12.5. Telas na ficha do negócio — feitas em 02/12/2026 (pedido do Marcéllo: ver as telas antes do CISO)
+- Abas **Fluxo de ganho** e **Chat** no centro da ficha (`DealRecordDrawer.tsx`) → `DealWonWorkflowPanel.tsx` e `DealChatPanel.tsx`; regras puras e cliente HTTP em `src/app/lib/won-workflow-ui.ts`.
+- **Fluxo de ganho:** nome do fluxo, responsável, etapa, **indicador de atraso** (no prazo / atrasado, com dias na etapa e prazo), barra de etapas, botões de avançar/mover/pendência/pausar/cancelar **com confirmação** (pendência e cancelamento pedem o motivo), tarefas com caixa de seleção por etapa, **checklist do Mercado Livre** em bloco próprio, campos editáveis (solução, envio, frete pago por, rastreio, NF, itens enviados, fornecedor e nº do pedido, precisa de compra) e botão **Atualizar** padrão (`ListRefreshButton`).
+- **Chat:** campo de envio (mensagem ou atividade), linha do tempo com autor e data (fuso de Brasília), filtro Tudo/Mensagens/Eventos e botão **Atualizar**.
+- **503 `WON_WORKFLOW_MIGRATION_PENDING`:** aviso amigável nas duas abas (sem termo técnico). Sem fluxo ainda: estado vazio, com "Abrir fluxo agora" para quem pode editar.
+- **RBAC:** sem permissão de editar negócios a tela é só leitura (caixas, campos, botões e envio desabilitados ou ocultos); o servidor confere de novo em toda gravação.
+
+### 12.6. Pendências para publicar
 - [ ] **Revisão do CISO** do lote (vínculo automático da regra 1, rotas novas, aviso Slack desligado).
 - [ ] **"Sim" do Marcéllo** no chat do CISO.
 - [ ] **Aplicar a migração `src/db/migrations/0008_crm_won_workflow_and_deal_chat.sql`** (aditiva e idempotente; o app NÃO aplica sozinho). Até lá as rotas 12.2/12.4 respondem `503 WON_WORKFLOW_MIGRATION_PENDING` e a aprovação segue normal.
-- [ ] Tela: aba "Fluxo de ganho" e "Chat" na ficha do negócio (`DealRecordDrawer.tsx`) — a API já está pronta.
 - [ ] Agendar a varredura de atraso (`scan-delays`).
 - [ ] Criar o canal/plugin do Slack e ligar as variáveis (12.3).
 - [ ] Migrar os cartões abertos do ClickUp para o fluxo (somente leitura no ClickUp).
