@@ -80,6 +80,8 @@ import { logEmailIntakeFailure } from '../modules/setadesk-email/intake-failure-
 import { createSetaDeskGraphClient, type SetaDeskFetch } from '../modules/setadesk-email/graph-app-client';
 import { createPostgresSetaDeskEmailStore, listSetaDeskEmailMessagesForTicket } from '../modules/setadesk-email/store-postgres';
 import { runSetaDeskEmailIntake } from '../modules/setadesk-email/intake';
+import { isSetaDeskEmailWebhookEnabled } from '../modules/setadesk-email/webhook-config';
+import { createSetaDeskMailboxLock } from '../modules/setadesk-email/webhook-runtime';
 import { markSetaDeskTicketViewed } from '../modules/setadesk-email/first-view';
 import { resolveRequesterLink } from '../modules/setadesk-email/parse';
 import { computeRealtimeTicketSla, computeRealtimeTicketsAndKpis } from '../modules/setadesk/sla';
@@ -8599,6 +8601,8 @@ export class CrmApiRouter {
             }),
             graph: createSetaDeskGraphClient({ config: cfg.config, fetch: fetch as unknown as SetaDeskFetch }),
             resolveRequester: (email) => resolveRequesterLink(email, contacts, companies),
+            // Webhook ligado: o poll (reserva) respeita a trava por caixa e nao roda em paralelo com ele.
+            mailboxLock: isSetaDeskEmailWebhookEnabled() ? createSetaDeskMailboxLock() : undefined,
           });
           return { status: 200, body: { data: result } };
         } catch (err) {
