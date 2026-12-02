@@ -364,6 +364,41 @@ describe('SetaDesk e-mail - processamento', () => {
     assert.equal(s.state.tickets.length, 1);
   });
 
+  it('e-mail na caixa financeira com In-Reply-To de um TEC nao anexa: abre FIN- e sugere relacao', async () => {
+    const s = store();
+    const first = normalizeGraphMessage(graphMsg({ subject: 'Fwd: Uber: Your receipt' }));
+    const created = await processInboundEmail(s, first, ctx());
+    assert.equal(created.action === 'CREATED' && created.ticketKey, 'TEC-249');
+    const fwd = normalizeGraphMessage(graphMsg({
+      to: [FIN_BOX],
+      subject: 'Fwd: [TEC-249] Recebemos sua solicitação',
+      headers: { 'In-Reply-To': first.messageId, References: first.messageId },
+    }));
+    const r = await processInboundEmail(s, fwd, ctx(FIN_BOX));
+    assert.equal(r.action, 'CREATED');
+    assert.equal(r.action === 'CREATED' && r.ticketKey, 'FIN-1031');
+    assert.equal(s.state.tickets.length, 2);
+    assert.equal(s.state.tickets[1].pipelineId, 'pl-fin');
+    assert.equal(s.state.tickets[1].queue, 'Financeiro & Faturamento Telecom');
+    assert.equal(s.state.comments.length, 0, 'nao vira comentario no TEC');
+    assert.equal(s.state.related.length, 1);
+    assert.equal(s.state.related[0].reason, 'THREAD_OTHER_PIPELINE');
+  });
+
+  it('assunto [TEC-n] enviado a caixa financeira tambem abre FIN- (nao anexa no TEC)', async () => {
+    const s = store();
+    await processInboundEmail(s, normalizeGraphMessage(graphMsg()), ctx());
+    const r = await processInboundEmail(
+      s,
+      normalizeGraphMessage(graphMsg({ to: [FIN_BOX], subject: 'Fwd: [TEC-249] Recebemos sua solicitação' })),
+      ctx(FIN_BOX)
+    );
+    assert.equal(r.action, 'CREATED');
+    assert.equal(s.state.tickets[1].pipelineId, 'pl-fin');
+    assert.equal(s.state.comments.length, 0);
+    assert.equal(s.state.related[0].reason, 'THREAD_OTHER_PIPELINE');
+  });
+
   it('[TEC-n] de remetente que nao participa: abre chamado novo com sugestao de relacao (nunca anexa)', async () => {
     const s = store();
     await processInboundEmail(s, normalizeGraphMessage(graphMsg()), ctx());
