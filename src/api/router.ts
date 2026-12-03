@@ -522,6 +522,7 @@ import {
 } from '../modules/deals/proposal-followup-service';
 import { isProposalFollowupEnabled } from '../modules/deals/proposal-followup-config';
 import { dealLinkedProposalId, linkProposalToCrmDeal, wantsCreateCrmDeal } from '../modules/deals/create-deal-from-proposal';
+import { resolveProposalEmailLinks } from '../modules/deals/proposal-deal-link';
 import { proposalOutcomeForStatus, syncDealStageForProposalStatus } from '../modules/deals/proposal-deal-stage-sync';
 import {
   getDefaultWonWorkflowStore,
@@ -4866,6 +4867,33 @@ export class CrmApiRouter {
 
   private noStoreHeaders(): Record<string, string> {
     return { 'Cache-Control': 'no-store, no-cache, must-revalidate, max-age=0', Pragma: 'no-cache' };
+  }
+
+  /**
+   * Vínculos do evento EMAIL de uma proposta enviada pelo ERP (POST /api/communications/send-email).
+   * Usa o helper único resolveProposalEmailLinks (proposta -> contato por id/e-mail exato, empresa por
+   * id/CNPJ idêntico, negócio) e a MESMA carteira de rejectLinksOutsideCarteira (crmActivityRowGuard.canSee),
+   * mas descarta o vínculo fora da carteira em vez de responder 404, porque o e-mail já foi entregue.
+   * Sem sessão CRM válida (ex.: só ERP) a carteira não é verificável: fail-closed, nenhum vínculo.
+   */
+  private resolveProposalEmailEventLinks(
+    query: Record<string, string | undefined>,
+    ctx: { trustedInternal: boolean; serviceAccount?: boolean },
+    proposal: ErpCommercialProposal | null,
+    clientLinks: { contactId?: unknown; companyId?: unknown; dealId?: unknown }
+  ): { contactId: string | null; companyId: string | null; dealId: string | null } {
+    const guard = this.crmActivityRowGuard(query, ctx, {});
+    const canSee = guard.ok
+      ? (kind: 'contactId' | 'companyId' | 'dealId', id: string) => guard.canSee({ [kind]: id })
+      : () => false;
+    return resolveProposalEmailLinks({
+      proposal,
+      clientLinks,
+      contacts: this.repo.listContacts(),
+      companies: this.repo.listCompanies(),
+      deals: this.repo.listDeals(),
+      canSee,
+    }).links;
   }
 
   /**
@@ -13036,14 +13064,39 @@ export class CrmApiRouter {
         const storedSubject = redactProposalLinkTokens(subject);
         const storedPublicPdfUrl = body.publicPdfUrl ? redactProposalLinkTokens(String(body.publicPdfUrl)) : null;
 
+        // Proposta (B1): resolvida no escopo ERP do chamador, antes do evento, para completar os vínculos.
+        const proposalRefForHistory = String(body.proposalId || rawMail.proposalId || '').trim();
+        const scopedProposalForHistory = (() => {
+          if (!proposalRefForHistory) return undefined;
+          const found = this.findProposalByRef(proposalRefForHistory);
+          if (!found) return undefined;
+          const scope = this.proposalScope(query, ctx);
+          if (!CrmApiRouter.proposalVisibleIn(scope, found)) return undefined;
+          return found;
+        })();
+        // Vínculos do evento EMAIL e da tarefa de follow-up. CISO CSR-8: o corpo do cliente NUNCA é
+        // gravado como veio, em nenhum docType nem sem proposalId: todo contactId/companyId/dealId
+        // precisa existir e estar na carteira da sessão CRM (fora dela é descartado em silêncio, o
+        // envio já saiu). Só PROPOSAL com proposta visível completa os vínculos pelo servidor.
+        const emailLinks = this.resolveProposalEmailEventLinks(
+          query,
+          ctx,
+          docType === 'PROPOSAL' ? scopedProposalForHistory || null : null,
+          {
+            contactId: body.contactId ?? rawMail.contactId,
+            companyId: body.companyId ?? rawMail.companyId,
+            dealId: body.dealId ?? rawMail.dealId,
+          }
+        );
+
         // Record in CRM Timeline
         const evt = this.repo.createTimelineEvent({
           type: 'EMAIL',
           title: `[${docType}] ${storedSubject}`,
           body: `Para: ${to}${ccJoined ? ` | CC: ${ccJoined}` : ''} • Protocolo: ${protocol}\n\n${storedEmailBody.slice(0, 600)}`,
-          contactId: body.contactId ? String(body.contactId) : null,
-          companyId: body.companyId ? String(body.companyId) : null,
-          dealId: body.dealId ? String(body.dealId) : null,
+          contactId: emailLinks.contactId,
+          companyId: emailLinks.companyId,
+          dealId: emailLinks.dealId,
           actor: `${this.sessionActorName(query)} (STI-hub Mailer)`, // Pacote G: autor = sessao
           metadata: {
             protocol,
@@ -13087,6 +13140,13 @@ export class CrmApiRouter {
 
         let followUpTask = null;
         if (body.createFollowUpTask) {
+          const followUpSess = !ctx.trustedInternal && !ctx.serviceAccount && query._sessionToken
+            ? this.repo.resolveSessionFromToken(query._sessionToken)
+            : null;
+          const followUpCreator =
+            followUpSess && followUpSess.authenticated && followUpSess.user
+              ? String(followUpSess.user.email || followUpSess.user.id || '')
+              : '';
           const daysOffset = typeof body.followUpDays === 'number' && body.followUpDays > 0 ? body.followUpDays : 2;
           const dueDate =
             typeof body.followUpDueDate === 'string' && body.followUpDueDate
@@ -13098,18 +13158,20 @@ export class CrmApiRouter {
                 ? redactProposalLinkTokens(body.followUpTitle.trim())
                 : `Follow-up sobre [${docType}] ${storedSubject}`,
             notes: `Follow-up agendado automaticamente após envio de e-mail (${protocol}) para ${to}.`,
-            type: (body.followUpType as 'EMAIL' | 'CALL' | 'TODO') || 'EMAIL',
-            priority: (body.followUpPriority as 'HIGH' | 'MEDIUM' | 'LOW' | 'NONE') || 'HIGH',
+            type: (['EMAIL', 'CALL', 'TODO'] as const).find((t) => t === body.followUpType) || 'EMAIL',
+            priority: (['HIGH', 'MEDIUM', 'LOW', 'NONE'] as const).find((t) => t === body.followUpPriority) || 'HIGH',
             status: 'NOT_STARTED',
             queueName: typeof body.followUpQueueName === 'string' ? body.followUpQueueName : 'Follow-up Comercial',
             dueDate,
             dueTime: typeof body.followUpDueTime === 'string' ? body.followUpDueTime : '09:30',
             reminderMinutesBefore: 15,
             assignedTo: typeof body.followUpAssignedTo === 'string' ? body.followUpAssignedTo : this.sessionActorName(query), // Pacote G
-            contactId: body.contactId ? String(body.contactId) : null,
-            companyId: body.companyId ? String(body.companyId) : null,
-            dealId: body.dealId ? String(body.dealId) : null,
+            contactId: emailLinks.contactId,
+            companyId: emailLinks.companyId,
+            dealId: emailLinks.dealId,
             createdByEmailSend: true,
+            // CISO CSR-8: criador sempre da sessão (tarefa sem vínculo continua visível a quem a criou).
+            ...(followUpCreator ? { createdBy: followUpCreator } : {}),
           });
         }
 
@@ -13127,15 +13189,6 @@ export class CrmApiRouter {
         };
         // B1: só grava histórico na proposta visível no escopo (mesmo critério do PUT).
         // Fora do escopo, ignora em silêncio — o envio já foi feito.
-        const proposalRefForHistory = String(body.proposalId || rawMail.proposalId || '').trim();
-        const scopedProposalForHistory = (() => {
-          if (!proposalRefForHistory) return undefined;
-          const found = this.findProposalByRef(proposalRefForHistory);
-          if (!found) return undefined;
-          const scope = this.proposalScope(query, ctx);
-          if (!CrmApiRouter.proposalVisibleIn(scope, found)) return undefined;
-          return found;
-        })();
         if (scopedProposalForHistory) {
           try {
             this.repo.appendProposalEmailHistory(scopedProposalForHistory.id, {
