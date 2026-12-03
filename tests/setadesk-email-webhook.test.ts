@@ -715,10 +715,10 @@ describe('rota interna de renovacao (OIDC) e liberacoes', () => {
 });
 
 describe('migracao 0007 e segredo fora do banco/logs', () => {
-  it('0008_email_webhook e aditiva e idempotente: so CREATE ... IF NOT EXISTS, sem DROP/ALTER/DELETE e sem clientState', () => {
-    const m = SETADESK_MIGRATIONS.find((x) => x.id === '0008_email_webhook');
+  it('0009_email_webhook e aditiva e idempotente: so CREATE ... IF NOT EXISTS, sem DROP/ALTER/DELETE e sem clientState', () => {
+    const m = SETADESK_MIGRATIONS.find((x) => x.id === '0009_email_webhook');
     assert.ok(m);
-    assert.equal(SETADESK_MIGRATIONS[SETADESK_MIGRATIONS.length - 1].id, '0008_email_webhook');
+    assert.equal(SETADESK_MIGRATIONS[SETADESK_MIGRATIONS.length - 1].id, '0009_email_webhook');
     for (const stmt of m!.sql.split(';').map((s) => s.trim()).filter(Boolean)) {
       assert.match(stmt, /^CREATE (UNIQUE )?(TABLE|INDEX) IF NOT EXISTS /i);
     }
@@ -736,7 +736,7 @@ describe('migracao 0007 e segredo fora do banco/logs', () => {
   });
 });
 
-describe('CISO 01/12: endurecimento do webhook e migracao 0008', () => {
+describe('CISO 01/12: endurecimento do webhook e migracao 0009', () => {
   it('clientState trivial (poucos caracteres distintos) e recusado (fail-closed)', () => {
     assert.equal(resolveWebhookClientState({ SETADESK_EMAIL_WEBHOOK_CLIENT_STATE: 'a'.repeat(64) }), null);
     assert.equal(resolveWebhookClientState({ SETADESK_EMAIL_WEBHOOK_CLIENT_STATE: 'ab'.repeat(32) }), null);
@@ -786,14 +786,14 @@ describe('CISO 01/12: endurecimento do webhook e migracao 0008', () => {
     assert.deepEqual(renewed, []);
   });
 
-  it('0007_ticket_trash e 0008_email_webhook: ids distintos, em ordem, e o .sql da 0008 bate com a constante', () => {
+  it('0007_ticket_trash e 0009_email_webhook: ids distintos, em ordem, e o .sql da 0009 bate com a constante', () => {
     const ids = SETADESK_MIGRATIONS.map((m) => m.id);
     assert.equal(new Set(ids).size, ids.length);
     assert.equal(new Set(ids.map((i) => i.slice(0, 4))).size, ids.length, 'numero de migracao repetido');
-    assert.ok(ids.indexOf('0007_ticket_trash') >= 0 && ids.indexOf('0007_ticket_trash') + 1 === ids.indexOf('0008_email_webhook'));
-    const sqlFile = readFileSync(path.join(__dirname, '..', '..', 'src', 'db', 'migrations', '0008_setadesk_email_webhook.sql'), 'utf8');
+    assert.ok(ids.indexOf('0007_ticket_trash') >= 0 && ids.indexOf('0007_ticket_trash') + 1 === ids.indexOf('0009_email_webhook'));
+    const sqlFile = readFileSync(path.join(__dirname, '..', '..', 'src', 'db', 'migrations', '0009_setadesk_email_webhook.sql'), 'utf8');
     const stripped = sqlFile.split('\n').filter((l) => !l.startsWith('--')).join('\n').trim();
-    const m = SETADESK_MIGRATIONS.find((x) => x.id === '0008_email_webhook')!;
+    const m = SETADESK_MIGRATIONS.find((x) => x.id === '0009_email_webhook')!;
     assert.equal(stripped, m.sql.trim());
   });
 });
