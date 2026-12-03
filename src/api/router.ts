@@ -13074,21 +13074,20 @@ export class CrmApiRouter {
           if (!CrmApiRouter.proposalVisibleIn(scope, found)) return undefined;
           return found;
         })();
-        // E-mail de proposta: contato/empresa/negócio completados no servidor a partir da proposta
-        // e filtrados pela carteira do chamador (vínculo fora dela é descartado, o envio já saiu).
-        // Sem proposalId (ou outro docType) os vínculos seguem exatamente como o cliente mandou.
-        let emailLinks: { contactId: string | null; companyId: string | null; dealId: string | null } = {
-          contactId: body.contactId ? String(body.contactId) : null,
-          companyId: body.companyId ? String(body.companyId) : null,
-          dealId: body.dealId ? String(body.dealId) : null,
-        };
-        if (docType === 'PROPOSAL' && proposalRefForHistory) {
-          emailLinks = this.resolveProposalEmailEventLinks(query, ctx, scopedProposalForHistory || null, {
+        // Vínculos do evento EMAIL e da tarefa de follow-up. CISO CSR-8: o corpo do cliente NUNCA é
+        // gravado como veio, em nenhum docType nem sem proposalId: todo contactId/companyId/dealId
+        // precisa existir e estar na carteira da sessão CRM (fora dela é descartado em silêncio, o
+        // envio já saiu). Só PROPOSAL com proposta visível completa os vínculos pelo servidor.
+        const emailLinks = this.resolveProposalEmailEventLinks(
+          query,
+          ctx,
+          docType === 'PROPOSAL' ? scopedProposalForHistory || null : null,
+          {
             contactId: body.contactId ?? rawMail.contactId,
             companyId: body.companyId ?? rawMail.companyId,
             dealId: body.dealId ?? rawMail.dealId,
-          });
-        }
+          }
+        );
 
         // Record in CRM Timeline
         const evt = this.repo.createTimelineEvent({
@@ -13141,6 +13140,13 @@ export class CrmApiRouter {
 
         let followUpTask = null;
         if (body.createFollowUpTask) {
+          const followUpSess = !ctx.trustedInternal && !ctx.serviceAccount && query._sessionToken
+            ? this.repo.resolveSessionFromToken(query._sessionToken)
+            : null;
+          const followUpCreator =
+            followUpSess && followUpSess.authenticated && followUpSess.user
+              ? String(followUpSess.user.email || followUpSess.user.id || '')
+              : '';
           const daysOffset = typeof body.followUpDays === 'number' && body.followUpDays > 0 ? body.followUpDays : 2;
           const dueDate =
             typeof body.followUpDueDate === 'string' && body.followUpDueDate
@@ -13152,8 +13158,8 @@ export class CrmApiRouter {
                 ? redactProposalLinkTokens(body.followUpTitle.trim())
                 : `Follow-up sobre [${docType}] ${storedSubject}`,
             notes: `Follow-up agendado automaticamente após envio de e-mail (${protocol}) para ${to}.`,
-            type: (body.followUpType as 'EMAIL' | 'CALL' | 'TODO') || 'EMAIL',
-            priority: (body.followUpPriority as 'HIGH' | 'MEDIUM' | 'LOW' | 'NONE') || 'HIGH',
+            type: (['EMAIL', 'CALL', 'TODO'] as const).find((t) => t === body.followUpType) || 'EMAIL',
+            priority: (['HIGH', 'MEDIUM', 'LOW', 'NONE'] as const).find((t) => t === body.followUpPriority) || 'HIGH',
             status: 'NOT_STARTED',
             queueName: typeof body.followUpQueueName === 'string' ? body.followUpQueueName : 'Follow-up Comercial',
             dueDate,
@@ -13164,6 +13170,8 @@ export class CrmApiRouter {
             companyId: emailLinks.companyId,
             dealId: emailLinks.dealId,
             createdByEmailSend: true,
+            // CISO CSR-8: criador sempre da sessão (tarefa sem vínculo continua visível a quem a criou).
+            ...(followUpCreator ? { createdBy: followUpCreator } : {}),
           });
         }
 
