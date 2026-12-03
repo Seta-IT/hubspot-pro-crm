@@ -4,18 +4,16 @@ import { describe, it, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import { buildEmbedRuntimeJs } from '../src/modules/web-forms/embed-runtime';
-import {
-  buildLeadEvent,
-  normalizeLeadEmail,
-  normalizePhoneBR,
-  pickLeadFieldNames,
-} from '../src/modules/web-forms/lead-conversion';
+import { buildLeadEvent } from '../src/modules/web-forms/lead-conversion';
 import { publicFormDefinition, publicTurnstileSiteKey } from '../src/modules/web-forms/form-fields';
 import { handlePublicFormsRequest } from '../src/modules/web-forms/public-form-routes';
 import {
+  captchaConfigIssue,
+  resetCaptchaConfigWarn,
   resetPublicFormRateLimit,
   TURNSTILE_DEFAULT_VERIFY_URL,
   verifyPublicFormCaptcha,
+  warnCaptchaConfigOnce,
 } from '../src/modules/web-forms/public-form-security';
 import { buildSiteContactWebForm } from '../src/modules/web-forms/site-contact-form';
 
@@ -225,55 +223,23 @@ function postedBody(h: Harness): any {
 const siteDef = (env: NodeJS.ProcessEnv = {}) => publicFormDefinition(buildSiteContactWebForm(NOW), env);
 
 // ---------------------------------------------------------------- testes
-describe('normalizePhoneBR (implementacao unica do embed)', () => {
-  it('remove nao-digitos, remove 0 inicial e prefixa 55', () => {
-    assert.equal(normalizePhoneBR('(11) 98765-4321'), '+5511987654321');
-    assert.equal(normalizePhoneBR('11 3333-4444'), '+551133334444');
-    assert.equal(normalizePhoneBR('011 98765-4321'), '+5511987654321');
-    assert.equal(normalizePhoneBR('0 (21) 2222-3333'), '+552122223333');
-    assert.equal(normalizePhoneBR('+55 11 98765-4321'), '+5511987654321');
-    assert.equal(normalizePhoneBR('5511987654321'), '+5511987654321');
-    assert.equal(normalizePhoneBR('55 11 3333-4444'), '+551133334444');
-  });
-  it('DDD 55 (RS) sem codigo do pais ganha o prefixo; vazio continua vazio', () => {
-    assert.equal(normalizePhoneBR('(55) 99999-1234'), '+5555999991234');
-    assert.equal(normalizePhoneBR('55 3222-1234'), '+555532221234');
-    assert.equal(normalizePhoneBR(''), '');
-    assert.equal(normalizePhoneBR(null), '');
-    assert.equal(normalizePhoneBR(undefined), '');
-    assert.equal(normalizePhoneBR('abc'), '');
-  });
-  it('e-mail: trim e minusculas', () => {
-    assert.equal(normalizeLeadEmail('  Maria.Souza@Empresa.COM.br '), 'maria.souza@empresa.com.br');
-    assert.equal(normalizeLeadEmail(undefined), '');
-  });
-});
-
-describe('campos reais do formulario e deteccao por tipo/nome', () => {
-  it('o formulario do site usa email (EMAIL) e phone (PHONE)', () => {
-    const def = siteDef();
-    assert.deepEqual(pickLeadFieldNames(def.fields), { email: 'email', phone: 'phone' });
-  });
-  it('detecta por tipo mesmo com nome diferente, e por nome quando o tipo e TEXT', () => {
-    assert.deepEqual(
-      pickLeadFieldNames([{ name: 'contato_mail', type: 'EMAIL' }, { name: 'whats', type: 'PHONE' }]),
-      { email: 'contato_mail', phone: 'whats' }
-    );
-    assert.deepEqual(
-      pickLeadFieldNames([{ name: 'E-mail', type: 'TEXT' }, { name: 'Telefone', type: 'TEXT' }]),
-      { email: 'E-mail', phone: 'Telefone' }
-    );
-    assert.deepEqual(pickLeadFieldNames([{ name: 'tel' }, { name: 'celular' }]), { email: '', phone: 'tel' });
-    assert.deepEqual(pickLeadFieldNames(undefined), { email: '', phone: '' });
-  });
-  it('buildLeadEvent monta o payload exato', () => {
-    const evt = buildLeadEvent(siteDef().fields, { email: ' A@B.Com ', phone: '(11) 98765-4321', message: 'x' }, '/contato');
+describe('evento seta_lead_form: sem dado pessoal (LGPD)', () => {
+  it('buildLeadEvent leva so id, nome do formulario, status e caminho', () => {
+    const evt = buildLeadEvent({ id: 'form-site-contato', title: 'Fale com a Seta' }, '/contato');
     assert.deepEqual({ ...evt }, {
       event: 'seta_lead_form',
-      lead_email: 'a@b.com',
-      lead_phone: '+5511987654321',
+      form_id: 'form-site-contato',
+      form_name: 'Fale com a Seta',
+      lead_status: 'submitted',
       lead_page: '/contato',
     });
+  });
+  it('limita o tamanho dos campos e tolera entrada vazia', () => {
+    const evt = buildLeadEvent({ id: 'x'.repeat(500), title: 'y'.repeat(500) }, 'z'.repeat(500));
+    assert.equal(evt.form_id.length, 100);
+    assert.equal(evt.form_name.length, 120);
+    assert.equal(evt.lead_page.length, 200);
+    assert.deepEqual({ ...buildLeadEvent(undefined) }, { event: 'seta_lead_form', form_id: '', form_name: '', lead_status: 'submitted', lead_page: '' });
   });
 });
 
@@ -307,27 +273,159 @@ describe('servidor: sitekey publica e verify URL padrao', () => {
     let endpoint = '';
     const fakeFetch = (async (url: string) => {
       endpoint = url;
-      return { json: async () => ({ success: true }) };
+      return { json: async () => ({ success: true, hostname: 'setatelecom.com.br' }) };
     }) as unknown as typeof fetch;
     const r = await verifyPublicFormCaptcha({ token: 'tok', env: { STI_HUB_FORMS_CAPTCHA_SECRET: 's' } as NodeJS.ProcessEnv, fetch: fakeFetch });
     assert.equal(r.ok, true);
     assert.equal(endpoint, TURNSTILE_DEFAULT_VERIFY_URL);
     assert.equal(TURNSTILE_DEFAULT_VERIFY_URL, 'https://challenges.cloudflare.com/turnstile/v0/siteverify');
   });
-  it('verify URL configurada continua valendo; sem segredo o captcha segue pulado', async () => {
-    let endpoint = '';
-    const fakeFetch = (async (url: string) => {
-      endpoint = url;
-      return { json: async () => ({ success: false }) };
-    }) as unknown as typeof fetch;
-    const r = await verifyPublicFormCaptcha({
-      token: 'tok',
-      env: { STI_HUB_FORMS_CAPTCHA_SECRET: 's', STI_HUB_FORMS_CAPTCHA_VERIFY_URL: 'https://verify.example.test/x' } as NodeJS.ProcessEnv,
-      fetch: fakeFetch,
-    });
-    assert.equal(r.ok, false);
-    assert.equal(endpoint, 'https://verify.example.test/x');
+  it('sem segredo o captcha segue pulado', async () => {
     assert.deepEqual(await verifyPublicFormCaptcha({ env: {} as NodeJS.ProcessEnv }), { ok: true, skipped: true });
+  });
+});
+
+describe('servidor: siteverify fechado (CISO 03/12)', () => {
+  const env = (extra: Record<string, string> = {}) => ({ STI_HUB_FORMS_CAPTCHA_SECRET: 'seg-secreto', ...extra }) as NodeJS.ProcessEnv;
+  const fetchOf = (payload: unknown, calls: Array<{ url: string; init: any }> = []) =>
+    (async (url: string, init: any) => {
+      calls.push({ url, init });
+      return { json: async () => payload };
+    }) as unknown as typeof fetch;
+
+  it('verify URL por env so vale para https no host da Cloudflare (sem SSRF, segredo nao sai)', async () => {
+    for (const bad of [
+      'https://verify.example.test/x',
+      'http://challenges.cloudflare.com/turnstile/v0/siteverify',
+      'https://challenges.cloudflare.com.evil.test/x',
+      'https://user:pw@challenges.cloudflare.com/x',
+      'http://169.254.169.254/latest/meta-data',
+      'file:///etc/passwd',
+      'not a url',
+    ]) {
+      const calls: Array<{ url: string; init: any }> = [];
+      const r = await verifyPublicFormCaptcha({
+        token: 'tok',
+        env: env({ STI_HUB_FORMS_CAPTCHA_VERIFY_URL: bad }),
+        fetch: fetchOf({ success: true, hostname: 'setatelecom.com.br' }, calls),
+      });
+      assert.equal(r.ok, false, bad);
+      assert.equal(r.error, 'CAPTCHA_NOT_CONFIGURED', bad);
+      assert.equal(calls.length, 0, `nenhuma chamada para ${bad}`);
+    }
+    const calls: Array<{ url: string; init: any }> = [];
+    const ok = await verifyPublicFormCaptcha({
+      token: 'tok',
+      env: env({ STI_HUB_FORMS_CAPTCHA_VERIFY_URL: 'https://challenges.cloudflare.com/turnstile/v0/siteverify' }),
+      fetch: fetchOf({ success: true, hostname: 'www.setatelecom.com.br' }, calls),
+    });
+    assert.equal(ok.ok, true);
+    assert.equal(calls[0].init.redirect, 'error');
+    assert.ok(calls[0].init.signal, 'timeout via AbortSignal');
+  });
+
+  it('token ausente, nao-string ou acima de 2048 caracteres: recusa sem chamar a Cloudflare', async () => {
+    const calls: Array<{ url: string; init: any }> = [];
+    const f = fetchOf({ success: true, hostname: 'setatelecom.com.br' }, calls);
+    assert.equal((await verifyPublicFormCaptcha({ token: '', env: env(), fetch: f })).error, 'CAPTCHA_REQUIRED');
+    assert.equal((await verifyPublicFormCaptcha({ token: { a: 1 } as unknown as string, env: env(), fetch: f })).error, 'CAPTCHA_REQUIRED');
+    assert.equal((await verifyPublicFormCaptcha({ token: 'a'.repeat(2049), env: env(), fetch: f })).ok, false);
+    assert.equal(calls.length, 0);
+    assert.equal((await verifyPublicFormCaptcha({ token: 'a'.repeat(2048), env: env(), fetch: f })).ok, true);
+  });
+
+  it('confere o hostname do token: ausente ou fora da lista recusa', async () => {
+    const run = (payload: unknown) => verifyPublicFormCaptcha({ token: 't', env: env(), fetch: fetchOf(payload) });
+    assert.equal((await run({ success: true, hostname: 'setatelecom.com.br' })).ok, true);
+    assert.equal((await run({ success: true, hostname: 'SETATELECOM.com.br' })).ok, true);
+    assert.equal((await run({ success: true, hostname: 'evil.example' })).error, 'CAPTCHA_HOSTNAME_MISMATCH');
+    assert.equal((await run({ success: true })).error, 'CAPTCHA_HOSTNAME_MISMATCH');
+    assert.equal((await run({ success: false, hostname: 'setatelecom.com.br' })).error, 'CAPTCHA_FAILED');
+    assert.equal((await run(null)).error, 'CAPTCHA_FAILED');
+  });
+
+  it('falha fechada: erro de rede, JSON invalido e timeout', async () => {
+    const boom = (async () => { throw new Error('net'); }) as unknown as typeof fetch;
+    assert.equal((await verifyPublicFormCaptcha({ token: 't', env: env(), fetch: boom })).error, 'CAPTCHA_VERIFY_FAILED');
+    const badJson = (async () => ({ json: async () => { throw new Error('json'); } })) as unknown as typeof fetch;
+    assert.equal((await verifyPublicFormCaptcha({ token: 't', env: env(), fetch: badJson })).error, 'CAPTCHA_VERIFY_FAILED');
+  });
+
+  it('timeout: fetch que nunca responde e abortado e recusa (5 s)', async () => {
+    const realSetTimeout = global.setTimeout;
+    let aborted = false;
+    (global as any).setTimeout = (fn: () => void, _ms: number) => realSetTimeout(fn, 5);
+    try {
+      const hang = ((_u: string, init: any) => {
+        init.signal.addEventListener('abort', () => { aborted = true; });
+        return new Promise(() => {});
+      }) as unknown as typeof fetch;
+      const r = await verifyPublicFormCaptcha({ token: 't', env: env(), fetch: hang });
+      assert.equal(r.ok, false);
+      assert.equal(r.error, 'CAPTCHA_VERIFY_FAILED');
+      assert.equal(aborted, true);
+    } finally {
+      global.setTimeout = realSetTimeout;
+    }
+  });
+
+  it('o segredo nunca vai ao cliente: nem na definicao, nem no erro, nem no embed.js', async () => {
+    const form = buildSiteContactWebForm(NOW);
+    const e = env({ STI_HUB_FORMS_TURNSTILE_SITEKEY: SITEKEY });
+    const calls: Array<{ url: string; init: any }> = [];
+    const r = await handlePublicFormsRequest(
+      { method: 'POST', pathname: '/api/public/forms/submit', ip: '203.0.113.9', bodyText: JSON.stringify({ formId: form.id, captchaToken: 'tok', values: { email: 'a@b.com' } }) },
+      { getForm: () => form, env: e, fetch: fetchOf({ success: false }, calls), submit: async () => ({ status: 201, body: {} }) }
+    );
+    assert.equal(r.status, 400);
+    assert.ok(!r.body.includes('seg-secreto'));
+    assert.ok(!buildEmbedRuntimeJs().includes('seg-secreto'));
+    assert.ok(String(calls[0].init.body).includes('seg-secreto'), 'o segredo so vai no corpo do POST ao siteverify');
+  });
+});
+
+describe('servidor: config inconsistente detectada e logada, sem valores', () => {
+  beforeEach(() => resetCaptchaConfigWarn());
+  it('classifica as combinacoes', () => {
+    assert.equal(captchaConfigIssue({} as NodeJS.ProcessEnv), null);
+    assert.equal(captchaConfigIssue({ STI_HUB_FORMS_CAPTCHA_SECRET: 's' } as NodeJS.ProcessEnv), 'SECRET_WITHOUT_SITEKEY');
+    assert.equal(captchaConfigIssue({ STI_HUB_FORMS_TURNSTILE_SITEKEY: SITEKEY } as NodeJS.ProcessEnv), 'SITEKEY_WITHOUT_SECRET');
+    assert.equal(
+      captchaConfigIssue({ STI_HUB_FORMS_CAPTCHA_SECRET: 's', STI_HUB_FORMS_TURNSTILE_SITEKEY: SITEKEY } as NodeJS.ProcessEnv),
+      null
+    );
+    assert.equal(
+      captchaConfigIssue({ STI_HUB_FORMS_CAPTCHA_SECRET: 's', STI_HUB_FORMS_TURNSTILE_SITEKEY: SITEKEY, STI_HUB_FORMS_CAPTCHA_VERIFY_URL: 'https://x.test/' } as NodeJS.ProcessEnv),
+      'VERIFY_URL_NOT_ALLOWED'
+    );
+  });
+  it('loga no maximo 1x a cada 10 min e nunca o valor do segredo', () => {
+    const logs: string[] = [];
+    const orig = console.warn;
+    console.warn = (...a: unknown[]) => { logs.push(a.join(' ')); };
+    try {
+      const e = { STI_HUB_FORMS_CAPTCHA_SECRET: 'seg-secreto-xyz' } as NodeJS.ProcessEnv;
+      warnCaptchaConfigOnce(e, 1_000_000);
+      warnCaptchaConfigOnce(e, 1_000_500);
+      warnCaptchaConfigOnce(e, 1_000_000 + 11 * 60 * 1000);
+      warnCaptchaConfigOnce({} as NodeJS.ProcessEnv, 9_000_000_000);
+    } finally {
+      console.warn = orig;
+    }
+    assert.equal(logs.length, 2);
+    assert.match(logs[0], /SECRET_WITHOUT_SITEKEY/);
+    assert.ok(!logs.join('').includes('seg-secreto-xyz'));
+  });
+  it('sem nenhuma env (producao hoje): nada e logado e o captcha e pulado', async () => {
+    const logs: string[] = [];
+    const orig = console.warn;
+    console.warn = (...a: unknown[]) => { logs.push(a.join(' ')); };
+    try {
+      warnCaptchaConfigOnce({} as NodeJS.ProcessEnv);
+    } finally {
+      console.warn = orig;
+    }
+    assert.equal(logs.length, 0);
   });
 });
 
@@ -337,7 +435,10 @@ describe('embed.js: texto servido', () => {
     assert.doesNotThrow(() => new vm.Script(js));
     assert.ok(js.includes('https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit'));
     assert.ok(js.includes("'seta_lead_form'"));
-    assert.equal(js.split('function normalizePhoneBR').length - 1, 1, 'uma unica definicao da normalizacao');
+    assert.equal(js.split('function buildLeadEvent').length - 1, 1, 'uma unica definicao do evento');
+    assert.ok(!/lead_email|lead_phone|normalizePhone|normalizeEmail/.test(js), 'nenhum dado pessoal no evento');
+    const srcs = js.match(/https?:\/\/[a-z0-9.-]+/gi) || [];
+    assert.deepEqual([...new Set(srcs)], ['https://challenges.cloudflare.com'], 'unico host externo no embed');
     assert.ok(!js.includes('gtag('), 'dados pessoais so vao ao dataLayer');
   });
 });
@@ -359,12 +460,12 @@ describe('embed.js sem sitekey (comportamento atual)', () => {
     await h.tick();
     await h.tick();
     assert.equal(h.win.dataLayer.length, 1);
-    assert.deepEqual({ ...h.win.dataLayer[0] }, {
-      event: 'seta_lead_form',
-      lead_email: 'maria.souza@empresa.com.br',
-      lead_phone: '+5511987654321',
-      lead_page: '/solicitar-orcamento',
-    });
+    const evt = { ...h.win.dataLayer[0] };
+    assert.deepEqual(Object.keys(evt).sort(), ['event', 'form_id', 'form_name', 'lead_page', 'lead_status']);
+    assert.equal(evt.event, 'seta_lead_form');
+    assert.equal(evt.lead_page, '/solicitar-orcamento');
+    const dump = JSON.stringify(h.win.dataLayer);
+    assert.ok(!/maria|empresa\.com|98765|4321/i.test(dump), 'nenhum dado pessoal no dataLayer');
     // O formulario do site tem redirectUrl: depois do push o embed navega (com a folga do GTM).
     assert.equal(h.win.location.href, 'https://setatelecom.com.br/blog/');
   });

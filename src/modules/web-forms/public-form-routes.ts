@@ -13,6 +13,7 @@ import {
   publicFormCorsOrigin,
   publicFormRateLimitAllow,
   verifyPublicFormCaptcha,
+  warnCaptchaConfigOnce,
 } from './public-form-security';
 
 /** Chaves que o router aceita fora do schema, mas que o visitante anonimo nao pode definir. */
@@ -192,6 +193,7 @@ export async function handlePublicFormsRequest(
       return json(404, { error: 'Formulário não encontrado.', code: 'FORM_NOT_FOUND' }, input.origin, env);
     }
     deps.incrementViews?.(form.id);
+    warnCaptchaConfigOnce(env);
     return json(200, { data: publicFormDefinition(form, env) }, input.origin, env);
   }
 
@@ -214,6 +216,7 @@ export async function handlePublicFormsRequest(
     return json(201, { data: { accepted: true } }, input.origin, env);
   }
 
+  warnCaptchaConfigOnce(env);
   const captcha = await verifyPublicFormCaptcha({
     token: parsed.captchaToken || (parsed.values.captchaToken as string | undefined),
     remoteIp: input.ip,

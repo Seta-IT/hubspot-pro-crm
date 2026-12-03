@@ -213,7 +213,7 @@ ${LEAD_CONVERSION_RUNTIME_JS}
           // Honeypot preenchido (bot): o servidor responde 2xx de proposito, mas nao conta como lead.
           var converted = false;
           if (!String(data[HP] || '').trim()) {
-            try { converted = !!pushLeadEvent(root, def.fields, data); } catch (e) {}
+            try { converted = !!pushLeadEvent(root, def); } catch (e) {}
           }
           var next = (out.json && out.json.data && out.json.data.redirectUrl) || def.redirectUrl;
           if (next && /^https:\\/\\//i.test(String(next))) {

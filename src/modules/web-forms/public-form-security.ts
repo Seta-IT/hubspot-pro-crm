@@ -87,11 +87,78 @@ export function isPublicFormHoneypotTripped(values: Record<string, unknown> | un
 }
 
 export const TURNSTILE_DEFAULT_VERIFY_URL = 'https://challenges.cloudflare.com/turnstile/v0/siteverify';
+/** O segredo so pode ser enviado a este host (anti-SSRF / vazamento por env errada). */
+export const TURNSTILE_VERIFY_ALLOWED_HOSTS = ['challenges.cloudflare.com'] as const;
+/** Tamanho maximo documentado do token do Turnstile. */
+export const TURNSTILE_TOKEN_MAX_LENGTH = 2048;
+export const TURNSTILE_VERIFY_TIMEOUT_MS = 5000;
+
+function captchaSecret(env: NodeJS.ProcessEnv): string {
+  return String(env.STI_HUB_FORMS_CAPTCHA_SECRET || env.TURNSTILE_SECRET_KEY || '').trim();
+}
+
+/** Hostnames de pagina aceitos no token (os mesmos hosts do CORS do embed, sem porta). */
+export function allowedCaptchaHostnames(env: NodeJS.ProcessEnv = process.env): Set<string> {
+  const set = new Set<string>();
+  for (const o of publicFormAllowedOrigins(env)) {
+    try {
+      set.add(new URL(o).hostname.toLowerCase());
+    } catch {
+      // origem invalida: ignora
+    }
+  }
+  return set;
+}
+
+/** So https para o host fixo da Cloudflare, sem credencial na URL. Qualquer outra coisa e recusada. */
+export function isAllowedCaptchaVerifyUrl(raw: string): boolean {
+  try {
+    const u = new URL(raw);
+    return (
+      u.protocol === 'https:' &&
+      !u.username &&
+      !u.password &&
+      (TURNSTILE_VERIFY_ALLOWED_HOSTS as readonly string[]).includes(u.hostname.toLowerCase())
+    );
+  } catch {
+    return false;
+  }
+}
 
 /**
- * Ponto de integração para captcha (Turnstile / reCAPTCHA).
- * Sem segredo configurado, o captcha é pulado (o honeypot e o rate limit continuam ativos).
- * Com segredo e sem token, recusa.
+ * Config inconsistente (sem expor valores): segredo sem sitekey recusa todos os envios (nao ha widget
+ * para gerar token); sitekey sem segredo exibe o widget mas o servidor nao verifica nada.
+ */
+export function captchaConfigIssue(
+  env: NodeJS.ProcessEnv = process.env
+): 'SECRET_WITHOUT_SITEKEY' | 'SITEKEY_WITHOUT_SECRET' | 'VERIFY_URL_NOT_ALLOWED' | null {
+  const hasSecret = Boolean(captchaSecret(env));
+  const hasSiteKey = /^[0-9A-Za-z_-]{1,100}$/.test(String(env.STI_HUB_FORMS_TURNSTILE_SITEKEY || '').trim());
+  if (hasSecret && !hasSiteKey) return 'SECRET_WITHOUT_SITEKEY';
+  if (!hasSecret && hasSiteKey) return 'SITEKEY_WITHOUT_SECRET';
+  const url = String(env.STI_HUB_FORMS_CAPTCHA_VERIFY_URL || '').trim();
+  if (hasSecret && url && !isAllowedCaptchaVerifyUrl(url)) return 'VERIFY_URL_NOT_ALLOWED';
+  return null;
+}
+
+let lastConfigWarn = 0;
+/** Registra (no maximo a cada 10 min) a config inconsistente. Nunca registra valores. */
+export function warnCaptchaConfigOnce(env: NodeJS.ProcessEnv = process.env, now = Date.now()): void {
+  const issue = captchaConfigIssue(env);
+  if (!issue || now - lastConfigWarn < 10 * 60 * 1000) return;
+  lastConfigWarn = now;
+  console.warn(`[STI-hub formularios] CAPTCHA config inconsistente: ${issue}`);
+}
+export function resetCaptchaConfigWarn(): void {
+  lastConfigWarn = 0;
+}
+
+/**
+ * Verificacao do Turnstile (siteverify da Cloudflare).
+ * Sem segredo configurado, o captcha e pulado (honeypot e rate limit continuam ativos).
+ * Com segredo: falha fechada (sem token, token grande, URL fora do host da Cloudflare, timeout,
+ * resposta invalida, success != true ou hostname fora da lista => recusa). O token e de uso unico
+ * (a Cloudflare recusa a reutilizacao). Nunca registra o segredo nem o token.
  */
 export async function verifyPublicFormCaptcha(input: {
   token?: string | null;
@@ -100,27 +167,50 @@ export async function verifyPublicFormCaptcha(input: {
   fetch?: typeof fetch;
 }): Promise<{ ok: boolean; skipped: boolean; error?: string }> {
   const env = input.env || process.env;
-  const secret = String(env.STI_HUB_FORMS_CAPTCHA_SECRET || env.TURNSTILE_SECRET_KEY || '').trim();
+  const secret = captchaSecret(env);
   if (!secret) return { ok: true, skipped: true };
-  const token = String(input.token || '').trim();
+  const token = typeof input.token === 'string' ? input.token.trim() : '';
   if (!token) return { ok: false, skipped: false, error: 'CAPTCHA_REQUIRED' };
+  if (token.length > TURNSTILE_TOKEN_MAX_LENGTH) return { ok: false, skipped: false, error: 'CAPTCHA_FAILED' };
   // Sem STI_HUB_FORMS_CAPTCHA_VERIFY_URL, usa o siteverify oficial do Turnstile (Cloudflare).
   const endpoint = String(env.STI_HUB_FORMS_CAPTCHA_VERIFY_URL || '').trim() || TURNSTILE_DEFAULT_VERIFY_URL;
+  if (!isAllowedCaptchaVerifyUrl(endpoint)) return { ok: false, skipped: false, error: 'CAPTCHA_NOT_CONFIGURED' };
   if (typeof input.fetch !== 'function' && env.NODE_ENV === 'test') {
     return { ok: false, skipped: false, error: 'CAPTCHA_VERIFY_UNAVAILABLE' };
   }
   const fetchFn = input.fetch || fetch;
+  const ctrl = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     const body = new URLSearchParams({ secret, response: token });
     if (input.remoteIp) body.set('remoteip', input.remoteIp);
-    const res = await fetchFn(endpoint, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-      body,
+    const timeout = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        ctrl.abort();
+        reject(new Error('timeout'));
+      }, TURNSTILE_VERIFY_TIMEOUT_MS);
     });
-    const json = (await res.json()) as { success?: boolean };
-    return json && json.success === true ? { ok: true, skipped: false } : { ok: false, skipped: false, error: 'CAPTCHA_FAILED' };
+    const run = (async () => {
+      const res = await fetchFn(endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body,
+        redirect: 'error',
+        signal: ctrl.signal,
+      });
+      return (await res.json()) as { success?: boolean; hostname?: string };
+    })();
+    run.catch(() => undefined);
+    const json = await Promise.race([run, timeout]);
+    if (!json || json.success !== true) return { ok: false, skipped: false, error: 'CAPTCHA_FAILED' };
+    const hostname = typeof json.hostname === 'string' ? json.hostname.toLowerCase() : '';
+    if (!hostname || !allowedCaptchaHostnames(env).has(hostname)) {
+      return { ok: false, skipped: false, error: 'CAPTCHA_HOSTNAME_MISMATCH' };
+    }
+    return { ok: true, skipped: false };
   } catch {
     return { ok: false, skipped: false, error: 'CAPTCHA_VERIFY_FAILED' };
+  } finally {
+    if (timer) clearTimeout(timer);
   }
 }
