@@ -1,3 +1,5 @@
+import { LEAD_CONVERSION_RUNTIME_JS } from './lead-conversion';
+
 export const STI_HUB_FORMS_GLOBAL = 'StiHubForms';
 
 export function defaultPublicFormsOrigin(env: NodeJS.ProcessEnv = process.env): string {
@@ -28,6 +30,27 @@ export function buildEmbedRuntimeJs(): string {
   return `(function (root) {
   var GLOBAL = 'StiHubForms';
   var HP = 'company_website';
+  var TURNSTILE_SRC = 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit';
+  var turnstileLoading = null;
+${LEAD_CONVERSION_RUNTIME_JS}
+  // Carrega o api.js do Turnstile uma unica vez (render explicito). Resolve com o objeto turnstile.
+  function loadTurnstile() {
+    if (root.turnstile && typeof root.turnstile.render === 'function') return Promise.resolve(root.turnstile);
+    if (turnstileLoading) return turnstileLoading;
+    turnstileLoading = new Promise(function (resolve, reject) {
+      var s = document.createElement('script');
+      s.src = TURNSTILE_SRC;
+      s.async = true;
+      s.defer = true;
+      s.onload = function () {
+        if (root.turnstile && typeof root.turnstile.render === 'function') resolve(root.turnstile);
+        else { turnstileLoading = null; reject(new Error('turnstile')); }
+      };
+      s.onerror = function () { turnstileLoading = null; reject(new Error('turnstile')); };
+      (document.head || document.documentElement).appendChild(s);
+    });
+    return turnstileLoading;
+  }
   function qs(sel, el) { return (el || document).querySelector(sel); }
   function attr(el, name, val) { el.setAttribute(name, val); }
   function el(tag, attrs, children) {
@@ -119,12 +142,48 @@ export function buildEmbedRuntimeJs(): string {
     hp.style.height = '0';
     form.appendChild(hp);
     var err = el('div', { class: 'stihub-error', style: { display: 'none', color: '#b91c1c', fontSize: '13px', margin: '0 0 10px' } });
+    function showError(msg) { err.textContent = msg; err.style.display = 'block'; }
     form.appendChild(err);
+    // Turnstile (so quando o servidor publica a sitekey na definicao do formulario).
+    var siteKey = def.turnstileSiteKey ? String(def.turnstileSiteKey) : '';
+    var captchaToken = '';
+    var captchaWidget = null;
+    var captchaFailed = false;
+    function captchaReset() {
+      captchaToken = '';
+      try { if (captchaWidget !== null && root.turnstile) root.turnstile.reset(captchaWidget); } catch (e) {}
+    }
+    if (siteKey) {
+      var captchaBox = el('div', { class: 'stihub-captcha', style: { margin: '0 0 14px' } });
+      form.appendChild(captchaBox);
+      loadTurnstile().then(function (ts) {
+        captchaWidget = ts.render(captchaBox, {
+          sitekey: siteKey,
+          callback: function (token) { captchaToken = String(token || ''); captchaFailed = false; err.style.display = 'none'; },
+          'expired-callback': function () { captchaToken = ''; },
+          'timeout-callback': function () { captchaToken = ''; },
+          'error-callback': function () {
+            captchaToken = '';
+            captchaFailed = true;
+            showError('Não foi possível concluir a verificação anti-spam. Atualize a página e tente de novo.');
+          }
+        });
+      }).catch(function () {
+        captchaFailed = true;
+        showError('Não foi possível carregar a verificação anti-spam. Atualize a página e tente de novo.');
+      });
+    }
     var btn = el('button', { type: 'submit', text: def.submitButtonText || 'Enviar', style: { background: '#37761D', color: '#fff', border: 0, borderRadius: '6px', padding: '12px 24px', fontSize: '14px', fontWeight: '700', cursor: 'pointer' } });
     form.appendChild(btn);
     form.addEventListener('submit', function (ev) {
       ev.preventDefault();
       err.style.display = 'none';
+      if (siteKey && !captchaToken) {
+        showError(captchaFailed
+          ? 'Verificação anti-spam indisponível. Atualize a página e tente de novo.'
+          : 'Confirme a verificação anti-spam antes de enviar.');
+        return;
+      }
       var data = {};
       var fd = new FormData(form);
       fd.forEach(function (v, k) { data[k] = String(v); });
@@ -134,6 +193,7 @@ export function buildEmbedRuntimeJs(): string {
       btn.disabled = true;
       var url = origin + '/api/public/forms/submit';
       var payload = { formId: def.id, values: data };
+      if (siteKey) payload.captchaToken = captchaToken;
       fetch(url, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -143,19 +203,31 @@ export function buildEmbedRuntimeJs(): string {
       }).then(function (res) { return res.json().then(function (j) { return { ok: res.ok, status: res.status, json: j }; }); })
         .then(function (out) {
           if (!out.ok) {
-            err.textContent = (out.json && out.json.error) || 'Não foi possível enviar. Tente de novo.';
-            err.style.display = 'block';
+            // O token do Turnstile e de uso unico: depois de qualquer recusa, pede outro.
+            if (siteKey) captchaReset();
+            showError((out.json && out.json.error) || 'Não foi possível enviar. Tente de novo.');
             btn.disabled = false;
             return;
           }
+          // Sucesso confirmado pelo backend (2xx): unico ponto onde o evento de conversao dispara.
+          // Honeypot preenchido (bot): o servidor responde 2xx de proposito, mas nao conta como lead.
+          var converted = false;
+          if (!String(data[HP] || '').trim()) {
+            try { converted = !!pushLeadEvent(root, def.fields, data); } catch (e) {}
+          }
           var next = (out.json && out.json.data && out.json.data.redirectUrl) || def.redirectUrl;
-          if (next && /^https:\\/\\//i.test(String(next))) { root.location.href = String(next); return; }
+          if (next && /^https:\\/\\//i.test(String(next))) {
+            // Pequena folga para o GTM despachar a tag antes de sair da pagina.
+            if (converted) setTimeout(function () { root.location.href = String(next); }, 400);
+            else root.location.href = String(next);
+            return;
+          }
           form.innerHTML = '';
           form.appendChild(el('p', { text: 'Recebemos o seu pedido. A equipe comercial entra em contato em breve.', style: { fontSize: '15px' } }));
         })
         .catch(function () {
-          err.textContent = 'Não foi possível enviar. Tente de novo.';
-          err.style.display = 'block';
+          if (siteKey) captchaReset();
+          showError('Não foi possível enviar. Tente de novo.');
           btn.disabled = false;
         });
     });

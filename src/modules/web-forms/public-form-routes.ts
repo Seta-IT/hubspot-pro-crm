@@ -192,7 +192,7 @@ export async function handlePublicFormsRequest(
       return json(404, { error: 'Formulário não encontrado.', code: 'FORM_NOT_FOUND' }, input.origin, env);
     }
     deps.incrementViews?.(form.id);
-    return json(200, { data: publicFormDefinition(form) }, input.origin, env);
+    return json(200, { data: publicFormDefinition(form, env) }, input.origin, env);
   }
 
   // submit

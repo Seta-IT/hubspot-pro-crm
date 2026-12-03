@@ -86,6 +86,8 @@ export function isPublicFormHoneypotTripped(values: Record<string, unknown> | un
   return String(raw ?? '').trim().length > 0;
 }
 
+export const TURNSTILE_DEFAULT_VERIFY_URL = 'https://challenges.cloudflare.com/turnstile/v0/siteverify';
+
 /**
  * Ponto de integração para captcha (Turnstile / reCAPTCHA).
  * Sem segredo configurado, o captcha é pulado (o honeypot e o rate limit continuam ativos).
@@ -102,11 +104,8 @@ export async function verifyPublicFormCaptcha(input: {
   if (!secret) return { ok: true, skipped: true };
   const token = String(input.token || '').trim();
   if (!token) return { ok: false, skipped: false, error: 'CAPTCHA_REQUIRED' };
-  const endpoint = String(env.STI_HUB_FORMS_CAPTCHA_VERIFY_URL || '').trim();
-  if (!endpoint) {
-    // Segredo presente mas sem URL de verificação: não inventa sucesso.
-    return { ok: false, skipped: false, error: 'CAPTCHA_NOT_CONFIGURED' };
-  }
+  // Sem STI_HUB_FORMS_CAPTCHA_VERIFY_URL, usa o siteverify oficial do Turnstile (Cloudflare).
+  const endpoint = String(env.STI_HUB_FORMS_CAPTCHA_VERIFY_URL || '').trim() || TURNSTILE_DEFAULT_VERIFY_URL;
   if (typeof input.fetch !== 'function' && env.NODE_ENV === 'test') {
     return { ok: false, skipped: false, error: 'CAPTCHA_VERIFY_UNAVAILABLE' };
   }
