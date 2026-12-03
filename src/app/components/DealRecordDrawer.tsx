@@ -2,6 +2,8 @@
 
 import { contactEmailForRead } from '../../modules/data-health/invented-contact-email';
 import AssocRecordCard from './AssocRecordCard';
+import DealWonWorkflowPanel from './DealWonWorkflowPanel';
+import DealChatPanel from './DealChatPanel';
 import {
   collectAssociatedCompanies,
   collectAssociatedContacts,
@@ -336,7 +338,7 @@ export default function DealRecordDrawer({
   canViewCompanies = false,
   canViewDeals = false,
 }: DealRecordDrawerProps) {
-  const [centerTab, setCenterTab] = useState<'OVERVIEW' | 'ACTIVITIES'>('ACTIVITIES');
+  const [centerTab, setCenterTab] = useState<'OVERVIEW' | 'ACTIVITIES' | 'FLOW' | 'CHAT'>('ACTIVITIES');
   const [activityFilter, setActivityFilter] = useState<'ALL' | 'NOTE' | 'EMAIL' | 'CALL' | 'TASK' | 'MEETING'>('ALL');
   const [activitySearch, setActivitySearch] = useState('');
   const [aboutOpen, setAboutOpen] = useState(true);
@@ -1388,6 +1390,8 @@ export default function DealRecordDrawer({
                   [
                     { id: 'OVERVIEW', label: 'Visão geral' },
                     { id: 'ACTIVITIES', label: 'Atividades' },
+                    { id: 'FLOW', label: 'Fluxo de ganho' },
+                    { id: 'CHAT', label: 'Chat' },
                   ] as const
                 ).map((tab) => (
                   <button
@@ -1405,7 +1409,11 @@ export default function DealRecordDrawer({
                 ))}
               </div>
 
-              {centerTab === 'OVERVIEW' ? (
+              {centerTab === 'FLOW' ? (
+                <DealWonWorkflowPanel dealId={deal.id} canEdit={canEdit} onShowToast={onShowToast} />
+              ) : centerTab === 'CHAT' ? (
+                <DealChatPanel dealId={deal.id} canEdit={canEdit} onShowToast={onShowToast} />
+              ) : centerTab === 'OVERVIEW' ? (
                 <div className="p-4 space-y-3 text-xs">
                   <div className="rounded-lg border border-slate-200 p-3">
                     <div className="font-semibold text-slate-800 mb-1">Resumo</div>
