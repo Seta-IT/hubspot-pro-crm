@@ -314,25 +314,65 @@ describe('POST /api/communications/send-email (PROPOSAL + proposalId) completa v
     assert.equal(ev.dealId, null);
   });
 
-  it('sem proposalId o comportamento é o de antes: vínculos do corpo gravados como vieram', async () => {
+  it('sem proposalId (CISO CSR-8): vínculos do corpo só valem se existem e estão na carteira', async () => {
     const s = setup();
+    // da própria carteira: gravados
     const r = await s.send(s.tokA, { contactId: s.cA.id, companyId: s.coA.id, dealId: s.dA.id });
     assert.equal(r.status, 200, JSON.stringify(r.body));
     const ev = s.emailEvents(sentData(r).protocol)[0];
     assert.equal(ev.contactId, s.cA.id);
     assert.equal(ev.companyId, s.coA.id);
     assert.equal(ev.dealId, s.dA.id);
-    // sem completar nada a partir de proposta
+    // omitir o proposalId não contorna a carteira (IDOR): registros do B são descartados
+    const rb = await s.send(s.tokA, { contactId: s.cB.id, companyId: s.coB.id, dealId: s.dB.id, createFollowUpTask: true });
+    assert.equal(rb.status, 200, JSON.stringify(rb.body));
+    const evb = s.emailEvents(sentData(rb).protocol)[0];
+    assert.equal(evb.contactId, null);
+    assert.equal(evb.companyId, null);
+    assert.equal(evb.dealId, null);
+    const task = (rb.body as { data: { followUpTask: { contactId: string | null; companyId: string | null; dealId: string | null; createdBy?: string } } }).data.followUpTask;
+    assert.equal(task.contactId, null);
+    assert.equal(task.companyId, null);
+    assert.equal(task.dealId, null);
+    assert.equal(String(task.createdBy || '').toLowerCase(), s.a.email.toLowerCase());
+    // id inexistente também não é gravado
+    const rx = await s.send(s.tokA, { contactId: 'ct-que-nao-existe' });
+    assert.equal(s.emailEvents(sentData(rx).protocol)[0].contactId, null);
+    // outro docType (com ou sem proposalId) passa pela mesma carteira e não completa nada
+    const p = s.proposal({ companyId: s.coA.id, contactId: s.cA.id });
+    const r3 = await s.send(s.tokA, { docType: 'BOLETO', proposalId: p.id, contactId: s.cB.id });
+    const ev3 = s.emailEvents(sentData(r3).protocol)[0];
+    assert.equal(ev3.contactId, null);
+    assert.equal(ev3.companyId, null);
+    // sem vínculo nenhum: nada
     const r2 = await s.send(s.tokA, {});
     const ev2 = s.emailEvents(sentData(r2).protocol)[0];
     assert.equal(ev2.contactId, null);
     assert.equal(ev2.companyId, null);
     assert.equal(ev2.dealId, null);
-    // outro docType com proposalId também não passa pelo novo passo
-    const p = s.proposal({ companyId: s.coA.id, contactId: s.cA.id });
-    const r3 = await s.send(s.tokA, { docType: 'BOLETO', proposalId: p.id });
-    const ev3 = s.emailEvents(sentData(r3).protocol)[0];
-    assert.equal(ev3.contactId, null);
-    assert.equal(ev3.companyId, null);
+  });
+
+  it('usuário só ERP sem proposalId: vínculos do corpo descartados (antes gravava qualquer id)', async () => {
+    const s = setup();
+    const erp = s.mk('erp.only2@setatelecom.com.br', 'ERP Only2', 'VENDEDOR_SALES', {
+      enabledModules: ['ERP'], moduleAccess: { crm: false, erp: true, chamados: false },
+    });
+    const tok = tokenFor(erp.id, erp.email, 'ERP Only2', 'VENDEDOR_SALES', 'TODOS', false);
+    const r = await s.send(tok, { contactId: s.cB.id, companyId: s.coB.id, dealId: s.dB.id });
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+    const ev = s.emailEvents(sentData(r).protocol)[0];
+    assert.equal(ev.contactId, null);
+    assert.equal(ev.companyId, null);
+    assert.equal(ev.dealId, null);
+  });
+
+  it('follow-up: type/priority fora da lista voltam ao padrão e o criador vem da sessão', async () => {
+    const s = setup();
+    const r = await s.send(s.tokA, { contactId: s.cA.id, createFollowUpTask: true, followUpType: '<img src=x onerror=1>', followUpPriority: 'URGENTE', createdBy: 'outro@x.com' });
+    const t = (r.body as { data: { followUpTask: { type: string; priority: string; createdBy?: string; contactId: string | null } } }).data.followUpTask;
+    assert.equal(t.type, 'EMAIL');
+    assert.equal(t.priority, 'HIGH');
+    assert.equal(String(t.createdBy || '').toLowerCase(), s.a.email.toLowerCase());
+    assert.equal(t.contactId, s.cA.id);
   });
 });
