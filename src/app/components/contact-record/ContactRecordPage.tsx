@@ -592,7 +592,7 @@ export default function ContactRecordPage(props: ContactRecordPageProps) {
                 <HubSpotRecordTasksSection
                   contactId={data.id}
                   companyId={data.companyId}
-                  defaultAssignee={data.ownerName || currentUserName || 'Marcelo Lopes Mira'}
+                  defaultAssignee={data.ownerName || currentUserName || undefined}
                   initialTasks={data.tasks}
                   onTasksChanged={() => void reload()}
                 />

@@ -2341,6 +2341,8 @@ export interface CrmTask {
   dueTime: string; // HH:mm
   reminderMinutesBefore: number | null; // 0, 15, 30, 60, 1440 or null
   assignedTo: string;
+  /** Quem criou (e-mail da sessão). Tarefa avulsa fica visível ao criador mesmo reatribuída. */
+  createdBy?: string;
   contactId: string | null;
   companyId: string | null;
   dealId: string | null;

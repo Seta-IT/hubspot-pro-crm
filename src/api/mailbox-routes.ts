@@ -188,7 +188,7 @@ export function isMailboxScopeRestricted(actor: Pick<MailboxActor, 'isAdmin' | '
   return !actor.isAdmin && String(actor.scope || 'PROPRIOS') !== 'TODOS';
 }
 
-function ownedBy(ownerId: unknown, actor: Pick<MailboxActor, 'id' | 'email'>): boolean {
+export function isOwnedBy(ownerId: unknown, actor: Pick<MailboxActor, 'id' | 'email'>): boolean {
   const o = String(ownerId || '').trim().toLowerCase();
   if (!o) return false;
   return o === String(actor.id || '').trim().toLowerCase() || o === String(actor.email || '').trim().toLowerCase();
@@ -196,14 +196,14 @@ function ownedBy(ownerId: unknown, actor: Pick<MailboxActor, 'id' | 'email'>): b
 
 export function canSeeRecordInScope(repo: CrmRepository, actor: MailboxActor, ref: { contactId?: string | null; companyId?: string | null; dealId?: string | null }): boolean {
   if (!isMailboxScopeRestricted(actor)) return true;
-  if (ref.contactId) return ownedBy(repo.getContactById(ref.contactId)?.ownerId, actor);
-  if (ref.dealId) return ownedBy(repo.getDealById(ref.dealId)?.ownerId, actor);
+  if (ref.contactId) return isOwnedBy(repo.getContactById(ref.contactId)?.ownerId, actor);
+  if (ref.dealId) return isOwnedBy(repo.getDealById(ref.dealId)?.ownerId, actor);
   if (ref.companyId) {
     const cid = ref.companyId;
     const contacts = repo.listContacts() as Array<{ ownerId?: string | null; companyId?: string | null }>;
-    if (contacts.some((c) => c.companyId === cid && ownedBy(c.ownerId, actor))) return true;
+    if (contacts.some((c) => c.companyId === cid && isOwnedBy(c.ownerId, actor))) return true;
     const deals = (repo as unknown as { listDeals?: () => Array<{ ownerId?: string | null; companyId?: string | null }> }).listDeals?.() || [];
-    return deals.some((d) => d.companyId === cid && ownedBy(d.ownerId, actor));
+    return deals.some((d) => d.companyId === cid && isOwnedBy(d.ownerId, actor));
   }
   return false;
 }
@@ -215,10 +215,10 @@ export function canSeeRecordInScope(repo: CrmRepository, actor: MailboxActor, re
 export function companyIdsOwnedBy(repo: CrmRepository, actor: Pick<MailboxActor, 'id' | 'email'>): Set<string> {
   const out = new Set<string>();
   for (const c of repo.listContacts() as Array<{ ownerId?: string | null; companyId?: string | null }>) {
-    if (c.companyId && ownedBy(c.ownerId, actor)) out.add(c.companyId);
+    if (c.companyId && isOwnedBy(c.ownerId, actor)) out.add(c.companyId);
   }
   const deals = (repo as unknown as { listDeals?: () => Array<{ ownerId?: string | null; companyId?: string | null }> }).listDeals?.() || [];
-  for (const d of deals) if (d.companyId && ownedBy(d.ownerId, actor)) out.add(d.companyId);
+  for (const d of deals) if (d.companyId && isOwnedBy(d.ownerId, actor)) out.add(d.companyId);
   return out;
 }
 
