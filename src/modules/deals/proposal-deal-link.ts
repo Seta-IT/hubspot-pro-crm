@@ -211,3 +211,164 @@ export function funnelLabelForBudgetType(
       : preferredDealPlacementForBudgetType(budgetType);
   return `Funil: ${placement.pipelineName}`;
 }
+
+// ---------------------------------------------------------------------------
+// Vínculos do e-mail de proposta (ERP -> timeline do CRM)
+// ---------------------------------------------------------------------------
+
+export type ProposalEmailLinkKind = 'contactId' | 'companyId' | 'dealId';
+
+export interface ProposalEmailLinks {
+  contactId: string | null;
+  companyId: string | null;
+  dealId: string | null;
+}
+
+export type ProposalEmailLinkDropReason =
+  | 'NOT_FOUND'
+  | 'OUTSIDE_CARTEIRA'
+  | 'CNPJ_CONFLICT'
+  | 'COMPANY_MISMATCH'
+  | 'DEAL_PROPOSAL_MISMATCH';
+
+export interface ResolveProposalEmailLinksInput {
+  /** Proposta já validada no escopo do chamador; null = só valida os vínculos enviados pelo cliente. */
+  proposal: ErpCommercialProposal | null;
+  /** Vínculos que o cliente mandou no corpo (nunca confiáveis). */
+  clientLinks?: { contactId?: unknown; companyId?: unknown; dealId?: unknown } | null;
+  contacts: readonly Contact[];
+  companies: readonly Company[];
+  deals: readonly Deal[];
+  /** Carteira: devolve false para o que o chamador não enxerga. Sem função, tudo visível (interno / TODOS). */
+  canSee?: (kind: ProposalEmailLinkKind, id: string) => boolean;
+}
+
+export interface ResolveProposalEmailLinksResult {
+  links: ProposalEmailLinks;
+  /** Candidatos descartados (só para teste/auditoria interna; nunca vai ao usuário). */
+  dropped: Array<{ kind: ProposalEmailLinkKind; reason: ProposalEmailLinkDropReason }>;
+}
+
+const PLACEHOLDER_PROPOSAL_CNPJ = documentDigits('18.236.120/0001-58');
+
+/** CNPJ/CPF comparável: só dígitos, 11 ou 14, e nunca o CNPJ de preenchimento do orçamento. */
+function comparableDocument(value: unknown): string {
+  const digits = documentDigits(value);
+  if ((digits.length === 11 || digits.length === 14) && digits !== PLACEHOLDER_PROPOSAL_CNPJ) return digits;
+  return '';
+}
+
+function cleanId(value: unknown): string {
+  return typeof value === 'string' || typeof value === 'number' ? String(value).trim() : '';
+}
+
+/**
+ * Resolve contato, empresa e negócio do CRM para o e-mail de uma proposta enviada pelo ERP.
+ * Função única e pura (sem repositório), para o ERP e o CRM usarem a mesma regra.
+ *
+ * Ordem de cada tipo: id enviado pelo cliente -> id gravado na proposta -> correspondência exata.
+ *  - Empresa: só por id ou por CNPJ/CPF IDÊNTICO (dígitos completos, correspondência única).
+ *    NUNCA por nome. Se o CNPJ da proposta e o da empresa são ambos válidos e diferem, a
+ *    empresa é descartada (nunca une CNPJs distintos).
+ *  - Contato: por id ou por e-mail exato (sem diferença de caixa), só se a correspondência for única.
+ *    Contato de outra empresa que a escolhida é descartado.
+ *  - Negócio: por id, pelo dealId da proposta ou pelo negócio que aponta para a proposta.
+ *    Negócio de outra empresa ou de outra proposta é descartado.
+ * Cada candidato precisa existir e estar na carteira (canSee); o que não está é descartado em
+ * silêncio, passando ao próximo candidato, e nunca derruba o envio.
+ */
+export function resolveProposalEmailLinks(input: ResolveProposalEmailLinksInput): ResolveProposalEmailLinksResult {
+  const { proposal, contacts, companies, deals } = input;
+  const client = input.clientLinks || {};
+  const canSee = input.canSee || (() => true);
+  const dropped: ResolveProposalEmailLinksResult['dropped'] = [];
+  const links: ProposalEmailLinks = { contactId: null, companyId: null, dealId: null };
+  const drop = (kind: ProposalEmailLinkKind, reason: ProposalEmailLinkDropReason) => dropped.push({ kind, reason });
+
+  const proposalDoc = proposal ? comparableDocument(proposal.companyCnpj) : '';
+
+  // ---- Empresa
+  const companyById = (id: string) => companies.find((c) => c.id === id);
+  const companyIds: string[] = [cleanId(client.companyId), cleanId(proposal?.companyId)].filter(Boolean);
+  if (proposalDoc) {
+    const sameDoc = companies.filter((c) => comparableDocument(c.cnpj) === proposalDoc);
+    if (sameDoc.length === 1) companyIds.push(sameDoc[0].id);
+  }
+  let company: Company | undefined;
+  for (const id of [...new Set(companyIds)]) {
+    const c = companyById(id);
+    if (!c) {
+      drop('companyId', 'NOT_FOUND');
+      continue;
+    }
+    const doc = comparableDocument(c.cnpj);
+    if (proposalDoc && doc && doc !== proposalDoc) {
+      drop('companyId', 'CNPJ_CONFLICT');
+      continue;
+    }
+    if (!canSee('companyId', c.id)) {
+      drop('companyId', 'OUTSIDE_CARTEIRA');
+      continue;
+    }
+    company = c;
+    break;
+  }
+  links.companyId = company?.id ?? null;
+
+  // ---- Contato
+  const contactFits = (c: Contact): boolean => !company || !c.companyId || c.companyId === company.id;
+  const contactIds: string[] = [cleanId(client.contactId), cleanId(proposal?.contactId)].filter(Boolean);
+  const email = String(proposal?.contactEmail || '').trim().toLowerCase();
+  if (email && email.includes('@')) {
+    const sameEmail = contacts.filter((c) => String(c.email || '').trim().toLowerCase() === email && contactFits(c));
+    if (sameEmail.length === 1) contactIds.push(sameEmail[0].id);
+  }
+  for (const id of [...new Set(contactIds)]) {
+    const c = contacts.find((x) => x.id === id);
+    if (!c) {
+      drop('contactId', 'NOT_FOUND');
+      continue;
+    }
+    if (!contactFits(c)) {
+      drop('contactId', 'COMPANY_MISMATCH');
+      continue;
+    }
+    if (!canSee('contactId', c.id)) {
+      drop('contactId', 'OUTSIDE_CARTEIRA');
+      continue;
+    }
+    links.contactId = c.id;
+    break;
+  }
+
+  // ---- Negócio
+  const dealIds: string[] = [cleanId(client.dealId), cleanId(proposal?.dealId)].filter(Boolean);
+  if (proposal) {
+    const pointing = deals.filter((d) => dealLinkedProposalId(d) === proposal.id);
+    if (pointing.length === 1) dealIds.push(pointing[0].id);
+  }
+  for (const id of [...new Set(dealIds)]) {
+    const d = deals.find((x) => x.id === id);
+    if (!d) {
+      drop('dealId', 'NOT_FOUND');
+      continue;
+    }
+    const linked = dealLinkedProposalId(d);
+    if (proposal && linked && linked !== proposal.id && linked !== proposal.code) {
+      drop('dealId', 'DEAL_PROPOSAL_MISMATCH');
+      continue;
+    }
+    if (company && d.companyId && d.companyId !== company.id) {
+      drop('dealId', 'COMPANY_MISMATCH');
+      continue;
+    }
+    if (!canSee('dealId', d.id)) {
+      drop('dealId', 'OUTSIDE_CARTEIRA');
+      continue;
+    }
+    links.dealId = d.id;
+    break;
+  }
+
+  return { links, dropped };
+}
