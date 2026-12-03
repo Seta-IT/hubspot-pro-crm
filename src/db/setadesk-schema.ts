@@ -8,7 +8,7 @@
 
 import type { Pool, PoolClient } from 'pg';
 import { SETADESK_MIGRATION_0007_TICKET_TRASH_SQL } from './setadesk-migration-0007';
-import { SETADESK_MIGRATION_0008_EMAIL_WEBHOOK_SQL } from './setadesk-migration-0008';
+import { SETADESK_MIGRATION_0009_EMAIL_WEBHOOK_SQL } from './setadesk-migration-0009';
 
 export const SETADESK_TICKET_SEQUENCE = 'setadesk_ticket_seq';
 /** Prefixo padrao (fila Suporte Tecnico). O prefixo SD- saiu em 11/11/2026. */
@@ -540,10 +540,10 @@ ALTER TABLE IF EXISTS setadesk_mail_sync_state
     sql: SETADESK_MIGRATION_0007_TICKET_TRASH_SQL,
   },
   {
-    id: '0008_email_webhook',
+    id: '0009_email_webhook',
     description:
       'Webhook de e-mail (Graph change notifications): tabela nova setadesk_mail_subscriptions (uma assinatura por caixa: id, validade, ultimo aviso, debounce). Aditiva; sem clientState no banco.',
-    sql: SETADESK_MIGRATION_0008_EMAIL_WEBHOOK_SQL,
+    sql: SETADESK_MIGRATION_0009_EMAIL_WEBHOOK_SQL,
   },
 ];
 

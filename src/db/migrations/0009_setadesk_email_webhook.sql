@@ -1,9 +1,9 @@
 -- ============================================================================
--- SetaDesk 0008 - Webhook de e-mail do Microsoft Graph (change notifications)
+-- SetaDesk 0009 - Webhook de e-mail do Microsoft Graph (change notifications)
 -- ADITIVA e IDEMPOTENTE: so cria uma tabela nova e um indice unico (IF NOT EXISTS).
 -- Nao altera nem apaga dados. Nunca guarda o clientState. Reexecutar e seguro.
 -- O app aplica esta migracao sozinho no primeiro uso do Postgres (setadesk-schema.ts, id
--- 0008_email_webhook), mesmo com SETADESK_EMAIL_WEBHOOK_ENABLED desligada.
+-- 0009_email_webhook), mesmo com SETADESK_EMAIL_WEBHOOK_ENABLED desligada.
 -- ============================================================================
 CREATE TABLE IF NOT EXISTS setadesk_mail_subscriptions (
   mailbox TEXT PRIMARY KEY,
