@@ -10,7 +10,7 @@ import {
 } from '../lib/assoc-record-card';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import type { FollowupStatusView } from '../../modules/deals/proposal-followup-service';
-import { resolveDealLinkedProposal } from '../../modules/deals/proposal-deal-link';
+import { dealLinkedProposalId, resolveDealLinkedProposal } from '../../modules/deals/proposal-deal-link';
 import {
   CalendarDays,
   CheckCircle2,
@@ -439,9 +439,12 @@ export default function DealRecordDrawer({
     return Array.from(map.entries());
   }, [filteredTimeline]);
 
+  // Número/Link da Proposta são somente leitura e vêm só da proposta do ERP vinculada a ESTE negócio
+  // (`proposals` também traz propostas da mesma empresa: nunca tratar a primeira da lista como se fosse do negócio).
+  const linkedProposal = resolveDealLinkedProposal(deal, proposals);
   const proposalLinkRaw =
     firstProp(deal, ['link_da_proposta', 'proposalLink', 'link_proposta']) ||
-    (proposals[0] ? buildInternalProposalUrl(proposals[0]) : null);
+    (linkedProposal ? buildInternalProposalUrl(linkedProposal) : null);
   const proposalLink = proposalLinkRaw ? String(proposalLinkRaw) : null;
 
   const lastMeetingFromTimeline = timeline
@@ -464,7 +467,7 @@ export default function DealRecordDrawer({
       label: 'Número da Proposta',
       value: dash(
         firstProp(deal, ['proposalNumber', 'proposalCode', 'numero_da_proposta', 'numero_proposta']) ||
-          proposals[0]?.code
+          linkedProposal?.code
       ),
     },
     {
@@ -1064,13 +1067,14 @@ export default function DealRecordDrawer({
                 <span className="font-semibold text-slate-900">{formatDateBR(deal.expectedCloseDate)}</span>
               </div>
               <div className="flex items-center justify-between gap-2">
-                <span className="text-slate-500 font-semibold">Pipeline</span>
+                <span className="text-slate-500 font-semibold shrink-0">Pipeline</span>
                 {canEdit && pipelines.length > 0 ? (
                   <select
                     data-testid="deal-pipeline-select"
                     value={deal.pipelineId}
+                    title={dash(resolvedPipelineName)}
                     onChange={(e) => void savePipeline(e.target.value)}
-                    className="max-w-[55%] px-2 py-1 rounded-md border border-slate-200 bg-white text-slate-800 text-[11px]"
+                    className="min-w-0 max-w-[70%] truncate px-2 py-1 rounded-md border border-slate-200 bg-white text-slate-800 text-[11px]"
                   >
                     {pipelines.map((pipe) => (
                       <option key={pipe.id} value={pipe.id}>
@@ -1079,17 +1083,18 @@ export default function DealRecordDrawer({
                     ))}
                   </select>
                 ) : (
-                  <span className="font-semibold text-slate-900 truncate">{dash(resolvedPipelineName)}</span>
+                  <span className="min-w-0 font-semibold text-slate-900 truncate" title={dash(resolvedPipelineName)}>{dash(resolvedPipelineName)}</span>
                 )}
               </div>
               <div className="flex items-center justify-between gap-2">
-                <span className="text-slate-500 font-semibold">Etapa do negócio</span>
+                <span className="text-slate-500 font-semibold shrink-0">Etapa do negócio</span>
                 {canEdit ? (
                   <select
                     data-testid="deal-stage-select"
                     value={deal.stageId}
+                    title={dash(stageName)}
                     onChange={(e) => void saveStage(e.target.value)}
-                    className="max-w-[55%] px-2 py-1 rounded-md border border-slate-200 bg-white text-slate-800 text-[11px]"
+                    className="min-w-0 max-w-[60%] truncate px-2 py-1 rounded-md border border-slate-200 bg-white text-slate-800 text-[11px]"
                   >
                     {stageOptions.map((st) => (
                       <option key={st.id} value={st.id}>
@@ -1098,7 +1103,7 @@ export default function DealRecordDrawer({
                     ))}
                   </select>
                 ) : (
-                  <span className="font-semibold text-slate-900 truncate">{dash(stageName)}</span>
+                  <span className="min-w-0 font-semibold text-slate-900 truncate" title={dash(stageName)}>{dash(stageName)}</span>
                 )}
               </div>
             </div>
@@ -1154,7 +1159,6 @@ export default function DealRecordDrawer({
               ))}
             </div>
             {(() => {
-              const linkedProposal = resolveDealLinkedProposal(deal, proposals);
               if (!linkedProposal || !onOpenProposalEmail) return null;
               return (
                 <button
@@ -1415,7 +1419,13 @@ export default function DealRecordDrawer({
               </div>
 
               {centerTab === 'FLOW' ? (
-                <DealWonWorkflowPanel dealId={deal.id} canEdit={canEdit} onShowToast={onShowToast} />
+                <DealWonWorkflowPanel
+                  dealId={deal.id}
+                  canEdit={canEdit}
+                  hasLinkedProposal={Boolean(linkedProposal || dealLinkedProposalId(deal))}
+                  dealWon={Boolean(currentStage?.isWon) || deal.status === 'WON'}
+                  onShowToast={onShowToast}
+                />
               ) : centerTab === 'CHAT' ? (
                 <DealChatPanel dealId={deal.id} canEdit={canEdit} onShowToast={onShowToast} />
               ) : centerTab === 'OVERVIEW' ? (
