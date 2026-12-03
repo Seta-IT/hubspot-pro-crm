@@ -526,6 +526,7 @@ import {
 import { isProposalFollowupEnabled } from '../modules/deals/proposal-followup-config';
 import { dealLinkedProposalId, linkProposalToCrmDeal, wantsCreateCrmDeal } from '../modules/deals/create-deal-from-proposal';
 import { resolveProposalEmailLinks } from '../modules/deals/proposal-deal-link';
+import { sanitizeDealWriteBody } from '../modules/deals/deal-proposal-fields';
 import { proposalOutcomeForStatus, syncDealStageForProposalStatus } from '../modules/deals/proposal-deal-stage-sync';
 import {
   getDefaultWonWorkflowStore,
@@ -4744,7 +4745,11 @@ export class CrmApiRouter {
         if (!sub && method === 'POST') {
           // Abertura manual (negócio ganho antes da regra 5 ou aprovação fora do sistema).
           const proposalId = String((deal.customProperties || {}).proposalId || deal.proposalId || '');
-          const proposal = proposalId ? this.repo.listProposals().find((p) => p.id === proposalId) : undefined;
+          // Vínculo nos dois sentidos (mesma regra da tela): o negócio aponta para a proposta (proposalId)
+          // OU a proposta aponta para o negócio (dealId). Número/link exibidos NÃO são vínculo.
+          const proposal = proposalId
+            ? this.repo.listProposals().find((p) => p.id === proposalId)
+            : this.repo.listProposals().find((p) => p.dealId === deal.id);
           // CISO 02/12: a proposta também precisa estar na carteira de propostas da sessão e ser deste negócio
           // (o vínculo do negócio pode ter sido editado pelo usuário: nunca abre fluxo com proposta alheia).
           const pScope = this.proposalScope(query, ctx);
@@ -8309,12 +8314,14 @@ export class CrmApiRouter {
           if (!body.title) {
             return { status: 400, body: { error: 'O campo "title" é obrigatório.' } };
           }
+          // Número e Link da Proposta só vêm do vínculo com a proposta do ERP: ignorados se vierem do usuário.
+          const safeCreate = sanitizeDealWriteBody(body as Record<string, unknown>);
           const deal = this.repo.createDeal({
-            ...(body as Record<string, unknown>),
+            ...safeCreate.body,
             title: String(body.title),
             value: Number(body.value ?? 0),
           });
-          return { status: 201, body: { data: deal } };
+          return { status: 201, body: { data: deal, ...(safeCreate.ignored.length ? { ignoredFields: safeCreate.ignored } : {}) } };
         }
       }
 
@@ -8426,7 +8433,9 @@ export class CrmApiRouter {
           if (!existing) return { status: 404, body: { error: 'Negócio não encontrado.' } };
 
           const stageChanging = body.stageId && body.stageId !== existing.stageId;
-          const updated = this.repo.updateDeal(id, body);
+          // Número e Link da Proposta são somente leitura: o valor do servidor é preservado.
+          const safePatch = sanitizeDealWriteBody(body as Record<string, unknown>, existing);
+          const updated = this.repo.updateDeal(id, safePatch.body);
           let workflowExecutions: WorkflowExecution[] = [];
 
           if (updated && stageChanging) {
@@ -8444,7 +8453,7 @@ export class CrmApiRouter {
 
           return {
             status: 200,
-            body: { data: updated, workflowExecutions },
+            body: { data: updated, workflowExecutions, ...(safePatch.ignored.length ? { ignoredFields: safePatch.ignored } : {}) },
           };
         }
 
