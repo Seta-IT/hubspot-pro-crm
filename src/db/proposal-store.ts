@@ -457,6 +457,27 @@ export async function listDashboardProposalRows(
   }));
 }
 
+/**
+ * Insights Comerciais (somente leitura): propostas SEM os campos pesados (versionHistory, textos longos,
+ * assinatura), com statusHistory/emailHistory/items, no escopo da sessao (owner). A janela de 6 meses
+ * e aplicada no servico (a data real da proposta pode diferir de created_at nas importadas do GestaoClick).
+ */
+export async function listProposalsForInsights(
+  db: PgQ,
+  owner: { id: string; email: string } | null,
+  limit = 5000
+): Promise<Array<Record<string, unknown>>> {
+  const params: unknown[] = [];
+  const where = owner ? buildWhere({ owner }, params) : '';
+  const omit = PROPOSAL_SUMMARY_OMIT.filter((k) => k !== 'statusHistory').map((k) => `'${k}'`).join(' - ');
+  params.push(Math.min(10000, Math.max(1, Math.floor(limit))));
+  const r = await db.query(
+    `SELECT (data - ${omit}) AS data FROM erp_proposals ${where} ORDER BY created_at DESC, id LIMIT $${params.length}`,
+    params
+  );
+  return (r.rows || []).map((x: any) => (typeof x.data === 'string' ? JSON.parse(x.data) : x.data));
+}
+
 export async function countProposals(db: PgQ): Promise<{ total: number; open: number }> {
   const r = await db.query(`SELECT count(*)::int AS n, count(*) FILTER (WHERE status IN ('ENVIADA','EM_NEGOCIACAO','APROVADA'))::int AS o FROM erp_proposals`);
   return { total: Number(r.rows?.[0]?.n) || 0, open: Number(r.rows?.[0]?.o) || 0 };

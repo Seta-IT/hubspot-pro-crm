@@ -73,6 +73,7 @@ export type CrmModuleId =
   | 'MARKETING_FORMS'
   | 'AUTOMATIONS'
   | 'DATA_HEALTH'
+  | 'COMMERCIAL_INSIGHTS'
   | 'ADMIN_RBAC';
 
 export const CRM_CORPORATE_BLOCKS = [

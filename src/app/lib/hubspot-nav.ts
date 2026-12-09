@@ -87,6 +87,7 @@ export type CrmModuleId =
   | 'MARKETING_FORMS'
   | 'AUTOMATIONS'
   | 'DATA_HEALTH'
+  | 'COMMERCIAL_INSIGHTS'
   | 'ADMIN_RBAC';
 
 export type NavTarget =
@@ -411,6 +412,16 @@ export const HUBSPOT_NAV_ITEMS: HubspotNavItem[] = [
     permissionKey: 'erp.orcamentos_propostas',
     target: { type: 'erp', section: 'ORCAMENTOS', subId: 'ORC_TODOS' },
     screenKey: 'erp:ORCAMENTOS:ORC_TODOS',
+  },
+  {
+    id: 'commercial-insights',
+    label: 'Insights Comerciais',
+    category: 'RECEITA',
+    icon: 'dashboard',
+    module: 'erp',
+    permissionKey: 'erp.orcamentos_propostas',
+    target: { type: 'crm', module: 'COMMERCIAL_INSIGHTS' },
+    screenKey: 'crm:COMMERCIAL_INSIGHTS',
   },
   {
     id: 'quotes-products',

@@ -91,6 +91,7 @@ const EXTRA_APP_TELAS = new Set<string>([
   'CRM_MARKETING',
   'CRM_AUTOMATIONS',
   'CRM_DATA_HEALTH',
+  'CRM_COMMERCIAL_INSIGHTS',
   'CHAMADOS_DATA_HEALTH',
   'SETTINGS',
 ]);
@@ -256,6 +257,7 @@ export function locationFromNav(nav: AppNavSnapshot): AppLocationRoute | null {
     return route;
   }
   if (nav.module === 'AUTOMATIONS') return { tela: 'CRM_AUTOMATIONS' };
+  if (nav.module === 'COMMERCIAL_INSIGHTS') return { tela: 'CRM_COMMERCIAL_INSIGHTS' };
   if (nav.module === 'DATA_HEALTH') {
     const route: AppLocationRoute = { tela: 'CRM_DATA_HEALTH' };
     if (nav.dataHealthScope === 'ERP') route.sub = 'ERP';
@@ -286,6 +288,7 @@ export function appliedNavFromLocation(route: AppLocationRoute): AppliedAppNav |
     return { kind: 'crm', module: 'MARKETING_FORMS', marketingSub: route.sub };
   }
   if (tela === 'CRM_AUTOMATIONS') return { kind: 'crm', module: 'AUTOMATIONS' };
+  if (tela === 'CRM_COMMERCIAL_INSIGHTS') return { kind: 'crm', module: 'COMMERCIAL_INSIGHTS' };
   if (tela === 'CRM_DATA_HEALTH') {
     return {
       kind: 'crm',

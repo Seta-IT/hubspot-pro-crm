@@ -101,6 +101,7 @@ import {
   isEmptyDiff,
   isProposalsTableState,
   listDashboardProposalRows,
+  listProposalsForInsights,
   listProposalsPage,
   maxProposalCodeNumber,
   PROPOSAL_SUMMARY_MARKER,
@@ -596,6 +597,7 @@ import {
   toLocalYmd,
   type DashboardProposalRow,
 } from '../modules/erp/dashboard-metrics';
+import { computeCommercialInsights } from '../modules/insights/commercial-insights-service';
 
 type StiHubUserRecordLike = { id: string; email: string };
 
@@ -2858,6 +2860,46 @@ export class CrmApiRouter {
       includeFinance,
       includeImportedSales: scope.kind !== 'denied' && !restricted,
     });
+    return { status: 200, body: { data } };
+  }
+
+  /**
+   * GET /api/insights/commercial — Insights Comerciais (SOMENTE LEITURA): classifica as propostas do ERP
+   * dos ultimos 6 meses (inclui as prop-gc-*) e lista o que esta parado. Dados do proprio banco do
+   * STI-hub (erp.proposals / erp_proposals + historico de envio na timeline). Nunca envia nada ao
+   * cliente, nunca altera proposta, nunca cria Deal. Mesmo controle de acesso do painel ERP.
+   */
+  private async commercialInsights(
+    query: Record<string, string | undefined>,
+    ctx: { trustedInternal: boolean; serviceAccount?: boolean }
+  ): Promise<ApiResponse> {
+    const isInternal = ctx.trustedInternal || ctx.serviceAccount || (query._fromHttpBridge !== '1' && !query._sessionToken);
+    if (!isInternal) {
+      const sess = query._sessionToken ? this.repo.resolveSessionFromToken(query._sessionToken) : null;
+      if (!sess || !sess.authenticated || !sess.user) {
+        return { status: 401, body: { error: 'Sessão expirada. Entre de novo.', code: 'SESSION_REQUIRED' } };
+      }
+      const moduleAccess = (sess.user as { moduleAccess?: { erp?: boolean } }).moduleAccess;
+      if (!moduleAccess || moduleAccess.erp !== true) {
+        return { status: 403, body: { error: 'Seu usuário não tem acesso ao ERP.', code: 'ERP_MODULE_FORBIDDEN' } };
+      }
+    }
+    const scope = this.proposalScope(query, ctx);
+    let proposals: ErpCommercialProposal[] = [];
+    if (scope.kind !== 'denied') {
+      if (this.proposalTableCtx) {
+        const owner = scope.kind === 'session' && scope.restricted ? { id: String(scope.access.user.id || ''), email: String(scope.access.user.email || '') } : null;
+        try {
+          proposals = (await listProposalsForInsights(this.proposalsDb(), owner)) as unknown as ErpCommercialProposal[];
+        } catch {
+          return { status: 503, body: { error: 'Insights comerciais temporariamente indisponíveis. Tente de novo em instantes.', code: 'INSIGHTS_UNAVAILABLE' } };
+        }
+      } else {
+        proposals = this.filterProposalsByScope(this.repo.listProposals(), query, ctx);
+      }
+    }
+    const timeline = this.repo.listTimelineEvents({ type: 'EMAIL' });
+    const data = computeCommercialInsights({ proposals, timeline });
     return { status: 200, body: { data } };
   }
 
@@ -10399,6 +10441,10 @@ export class CrmApiRouter {
       // ======================================================================
       if (cleanPath === '/api/erp/dashboard' && method === 'GET') {
         return await this.erpLiveDashboard(query, ctx);
+      }
+
+      if (cleanPath === '/api/insights/commercial' && method === 'GET') {
+        return await this.commercialInsights(query, ctx);
       }
 
       if (cleanPath === '/api/erp/overview' && method === 'GET') {

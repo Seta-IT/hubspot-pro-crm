@@ -38,6 +38,7 @@ import {
   recordUsageTotal,
 } from '../modules/erp/record-in-use';
 import DataHealthTab, { DuplicatesPayload } from './components/DataHealthTab';
+import CommercialInsightsTab from './components/CommercialInsightsTab';
 import AutomationsSequencesTab from './components/AutomationsSequencesTab';
 import FormsBuilderTab, { FormsSummary, HubSpotMigrationReport } from './components/FormsBuilderTab';
 import ServiceDeskTab, { EnrichedServiceTicket, ServiceDeskKpis } from './components/ServiceDeskTab';
@@ -147,6 +148,7 @@ type ActiveModule =
   | 'MARKETING_FORMS'
   | 'ERP_GESTAOCLICK'
   | 'DATA_HEALTH'
+  | 'COMMERCIAL_INSIGHTS'
   | 'AUTOMATIONS'
   | 'ADMIN_RBAC'
   | 'SETTINGS_HUB';
@@ -1343,6 +1345,7 @@ export default function HubSpotProCrmApp() {
     activeModule === 'MARKETING_FORMS' ||
     activeModule === 'AUTOMATIONS' ||
     activeModule === 'DATA_HEALTH' ||
+    activeModule === 'COMMERCIAL_INSIGHTS' ||
     activeModule === 'ADMIN_RBAC';
 
   // Cabecalho por sistema: CRM laranja, Chamados verde, ERP azul-marinho (tokens em globals.css).
@@ -1849,7 +1852,9 @@ export default function HubSpotProCrmApp() {
                   ? 'Fluxos de Automação'
                   : activeModule === 'DATA_HEALTH'
                     ? 'Data Health (CRM)'
-                    : 'Políticas IAM & Perfis';
+                    : activeModule === 'COMMERCIAL_INSIGHTS'
+                      ? 'Insights Comerciais'
+                      : 'Políticas IAM & Perfis';
 
   const recordUsageSources = {
     contracts: erpData?.rentalContracts || [],
@@ -2719,7 +2724,9 @@ export default function HubSpotProCrmApp() {
                               ? 'Automações'
                               : activeModule === 'DATA_HEALTH'
                                 ? 'Data Health'
-                                : 'Administração & Config.'}
+                                : activeModule === 'COMMERCIAL_INSIGHTS'
+                                  ? 'Insights Comerciais'
+                                  : 'Administração & Config.'}
                   </span>
                 </div>
                 <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
@@ -2790,6 +2797,15 @@ export default function HubSpotProCrmApp() {
                       },
                     },
                     {
+                      id: 'COMMERCIAL_INSIGHTS',
+                      label: 'Insights Comerciais',
+                      active: activeModule === 'COMMERCIAL_INSIGHTS',
+                      onClick: () => {
+                        setLastCrmSubModule('COMMERCIAL_INSIGHTS');
+                        setActiveModule('COMMERCIAL_INSIGHTS');
+                      },
+                    },
+                    {
                       id: 'ADMIN_RBAC',
                       label: 'Admin & Config.',
                       active: activeModule === 'ADMIN_RBAC',
@@ -2797,7 +2813,7 @@ export default function HubSpotProCrmApp() {
                         openSettingsHub('account-users');
                       },
                     },
-                  ].filter((pill) => pill.id !== 'ADMIN_RBAC' || canOpenAdminCentralUi).filter(() => isCrmActive && Boolean(userModuleAccess.crm)).map((pill) => (
+                  ].filter((pill) => pill.id !== 'ADMIN_RBAC' || canOpenAdminCentralUi).filter((pill) => pill.id !== 'COMMERCIAL_INSIGHTS' || Boolean(userModuleAccess.erp)).filter(() => isCrmActive && Boolean(userModuleAccess.crm)).map((pill) => (
                     <button
                       key={pill.id}
                       type="button"
@@ -3129,6 +3145,8 @@ export default function HubSpotProCrmApp() {
                     onSequencesChanged={() => fetchAllCrmData()}
                   />
                 )}
+
+                {activeModule === 'COMMERCIAL_INSIGHTS' && <CommercialInsightsTab />}
 
                 {activeModule === 'DATA_HEALTH' && (
                   <DataHealthTab
