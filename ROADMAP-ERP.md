@@ -322,3 +322,42 @@ Itens remanescentes da revisão dos orçamentos importados do GestãoClick e de 
 - [ ] **Esvaziar o JSON das OS após o período dual.** Exige OK explícito do Marcéllo antes de qualquer apagamento.
 - [ ] **Conferir o dual das OS após a próxima edição** (se a OS editada no STI-hub continua coerente com o período em que GC e STI-hub convivem).
 - [ ] **Histórico com “Locação Pura” preservado de propósito.** Não reescrever registros históricos que usam essa denominação; a preservação foi intencional.
+
+---
+
+## 7. Módulo Estoque — fichas por unidade, workflow de compra e LI (R-01..R-22)
+
+Origem: diagnóstico de 09/12/2026 (`/workspace/estoque-tecnico/diagnostico-inicial.md`, só leitura). Decisões do Marcéllo em 09/12/2026: **área dentro do ERP com módulo separado** (pasta `src/modules/estoque/`, API `/api/estoque/*`, para promover a área própria depois); nome visível **"Estoque"**; **cotação antes da aprovação dele**; fotos/anexos no **Cloudflare R2**; GestãoClick pode ser reconectado só para leitura.
+
+**Lote 1 (branch `feat/estoque-lote1`, aguardando revisão do CISO; nada aplicado em banco, nada publicado):** migração `0010_estoque_inventario_e_compras.sql` (aditiva, idempotente, **não aplicada**), parser Cisco em regex com testes sintéticos, máquinas de estado (compra e unidade), LI com alertas, abstração R2 por env (desligada), rotas `/api/estoque/*` e painel mínimo em ERP › Estoque › Painel (vazio sem dados).
+
+Legenda: `[x]` coberto no lote 1 · `[~]` parcial no lote 1 · `[ ]` pendente.
+
+| ID | Item | Status | Observação |
+|---|---|---|---|
+| R-01 | `gestaoclick-client.ts` grava saldo inventado (`Math.max(2, …)`, `stockRentedInClients: 6`, `slice(0,12)`) | [ ] | **Não alterado** neste lote, de propósito. Item separado para o Marcéllo decidir (dono: ERP - Vendas, OS & Estoque). |
+| R-02 | Normalizar grupos (401 SKUs sem grupo) e criar SKUs de RAID, NIC, trilho, licença iDRAC/iLO | [ ] | Cadastro: ERP - Vendas, OS & Estoque. |
+| R-03 | Auditar saldos negativos antes de qualquer compra | [ ] | Marcéllo + Estoque. |
+| R-04 | Tabelas `inv_units`, `inv_unit_components`, `inv_status_log` + fluxo de status da unidade | [x] | Migração 0010 + máquina de estados (RECEBIDO → EM_INSPECAO → EM_TESTE → PRONTO → LOCADO → devolução; EM_REPARO; BAIXADO) com trilha. Preencher `inv_unit_components` a partir do show inventory fica para o lote 2. |
+| R-05 | Checklist de inspeção + fotos (`inv_inspections`, `inv_attachments`) | [~] | Checklist (pintura, avarias, rack mount, cabos de força, cabo console) e anexos de texto prontos. Upload de foto responde 503 até o bucket R2 existir. |
+| R-06 | Storage privado de fotos/anexos | [~] | Decidido: Cloudflare R2 (09/12). Lote 1: só abstração + envs `ESTOQUE_R2_*` (sem credencial, sem bucket). Provisionar bucket: Marcéllo/CISO. |
+| R-07 | Parser `show inventory/version/license` + corpus + reconciliação de PID | [~] | Parser em regex (IOS, IOS-XE, NX-OS, ASA; Smart e RTU), testes com amostras **sintéticas**; serial/versão/licença só pelo parser; PID divergente do SKU vira alerta. Falta corpus real anonimizado (3850, 3650, 9300, 2960X). |
+| R-08 | Kit padrão `inv_kit_rules` (evolução de `assistente_regras_acessorios`) | [~] | Só a tabela. Carga das regras e cálculo de completude: lote 2. |
+| R-09 | Pedido de compra com status e prazos + LI + alertas | [x] | Workflow `inv_purchase_*` + `inv_import_licenses` (alerta 30/15/7 dias e vencida). Prazos dependem de R-22. |
+| R-10 | Dashboard do Estoque | [~] | Painel mínimo só leitura (fichas por status, quadro de compras por etapa, LIs, alertas). Completude por família e "peças a comprar": próximos lotes. |
+| R-11 | Cruzar completude com propostas em andamento e LPU | [ ] | Com ERP - Orçamentos & Propostas e ERP - LPU & Precificação. |
+| R-12 | Tabela EoL/EoS por modelo | [ ] | |
+| R-13 | Giro, ponto de reposição, itens parados | [ ] | Exige movimentação por item. |
+| R-14 | Reconciliar `stockRentedInClients` x contratos ativos e S/N reais | [ ] | ERP - Vendas, OS & Estoque. |
+| R-15 | Reautenticar GestãoClick (somente leitura) | [ ] | Liberado pelo Marcéllo em 09/12 (só leitura); não usado neste lote. |
+| R-16 | Decisão A x B e nome visível | [x] | 09/12: dentro do ERP, módulo separado; nome "Estoque". |
+| R-17 | Módulo próprio + RBAC próprio | [~] | Módulo e API próprios prontos. RBAC reaproveita `erp.estoque_movimentacoes` (fichas) e `erp.estoque_cotacoes_compras` (compras/LI); itens próprios (`estoque.fichas`, `estoque.compras`) ficam para quando virar área. |
+| R-18 | Workflow de compra (definição + testes + store + API + tela), no padrão do won-workflow | [~] | Definição pura, testes, store (memória/Postgres), API prontos. Ordem: Rascunho → Cotação → Aprovação do Marcéllo → Emitido → LI → Embarque → Desembaraço → Recebido → Inspeção (+ Pendências/Pausado/Cancelado/Concluído); LI/Desembaraço só em importação. Agente só cria/edita Rascunho; aprovação só por usuário em `ESTOQUE_PURCHASE_APPROVER_USER_IDS`, com o texto dele. Falta tela completa (barra de etapas, chat), avisos e `scan-delays`. |
+| R-19 | Negócio ganho com `needsPurchase` → rascunho de compra vinculado | [ ] | |
+| R-20 | Lista "Peças a comprar" (regra de kit x saldo x propostas) | [ ] | |
+| R-21 | Motor genérico de workflow (won-workflow + compra) | [ ] | Depois da publicação dos dois. |
+| R-22 | Prazos (SLA) por etapa do workflow de compra e de importação | [ ] | **Marcéllo define.** Hoje todos `null`: sem prazo, sem aviso de atraso (nada inventado). |
+| R-23 | Cliente R2 real (URL assinada curta) + rota de upload de foto | [ ] | Depois do bucket (R-06) e da revisão do CISO. |
+| R-24 | Aplicar a migração 0010 no Neon SP | [ ] | Só depois da revisão do CISO **e** do "sim" do Marcéllo. Sem ela, `/api/estoque/*` responde 503 com Postgres ligado. |
+| R-25 | Configurar `ESTOQUE_PURCHASE_APPROVER_USER_IDS` no Cloud Run `sti-hub-seta` | [ ] | Sem a env ninguém aprova compra (falha fechada). |
+| R-26 | Gravações em várias tabelas sem transação única no store Postgres | [ ] | Mesmo padrão do won-workflow; avaliar transação quando o motor genérico (R-21) sair. |
