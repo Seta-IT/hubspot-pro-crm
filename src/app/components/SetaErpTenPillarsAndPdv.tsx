@@ -875,6 +875,7 @@ export function SetaErpStockAndPurchasesSubbar({
 
   // Navegação entre as subtelas de Estoque só pela sidebar (sem barra de abas com contadores).
   const subTitles: Record<string, string> = {
+    EST_PAINEL: 'Painel do Estoque',
     EST_MOVIMENTACOES: 'Movimentações',
     EST_AJUSTES: 'Ajustes',
     EST_TRANSFERENCIAS: 'Transferências',

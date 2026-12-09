@@ -792,6 +792,16 @@ export const HUBSPOT_NAV_ITEMS: HubspotNavItem[] = [
     screenKey: 'erp:ESTOQUE:EST_TRANSFERENCIAS',
   },
   {
+    id: 'erp-est-painel',
+    label: 'Painel do Estoque (fichas, compras e LI)',
+    category: 'ERP',
+    icon: 'stock',
+    module: 'erp',
+    permissionKey: 'erp.estoque_movimentacoes',
+    target: { type: 'erp', section: 'ESTOQUE', subId: 'EST_PAINEL' },
+    screenKey: 'erp:ESTOQUE:EST_PAINEL',
+  },
+  {
     id: 'erp-est-cotacoes',
     label: 'Cotações',
     category: 'ERP',

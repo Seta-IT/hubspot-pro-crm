@@ -170,6 +170,7 @@ export const GESTAO_CLICK_MENU_TREE: GestaoClickNavGroup[] = [
       { id: 'EST_TRANSFERENCIAS', label: 'Transferências' },
       { id: 'EST_COTACOES', label: 'Cotações' },
       { id: 'EST_COMPRAS', label: 'Compras', hasArrowRight: true },
+      { id: 'EST_PAINEL', label: 'Painel' },
       { id: 'EST_AUXILIARES', label: 'Opções auxiliares', hasArrowRight: true },
     ],
   },

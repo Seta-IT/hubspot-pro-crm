@@ -534,6 +534,15 @@ import {
   type WonWorkflowNotifier,
   type WonWorkflowStore,
 } from '../modules/deals/won-workflow';
+import {
+  EstoqueService,
+  getDefaultEstoqueStore,
+  handleEstoqueRoute,
+  isEstoquePath,
+  MemoryEstoqueStore,
+  type EstoqueRouteAccess,
+  type EstoqueStore,
+} from '../modules/estoque';
 
 import { isMailboxFeatureEnabled, type FetchLike } from '../modules/email/ms-graph';
 import { NEW_PASSWORD_MIN_LENGTH, NEW_PASSWORD_MIN_MESSAGE } from '../app/lib/password-policy';
@@ -1200,7 +1209,7 @@ export class CrmApiRouter {
 
   constructor(
     repo?: CrmRepository,
-    options?: { certificateStore?: CertificateStore; companyEmitterStore?: CompanyEmitterStore; sefaz?: SefazRouterOptions; mailboxStore?: MailboxStore; mailboxFetch?: FetchLike; marketing?: MarketingRouterOptions; workflows?: WorkflowsRouterOptions; signalStore?: SignalStore; enterprise?: { experiments?: ExperimentStore; ai?: AiSuggestionStore; llm?: LlmClient | null }; wonWorkflow?: { store?: WonWorkflowStore; notifier?: WonWorkflowNotifier } }
+    options?: { certificateStore?: CertificateStore; companyEmitterStore?: CompanyEmitterStore; sefaz?: SefazRouterOptions; mailboxStore?: MailboxStore; mailboxFetch?: FetchLike; marketing?: MarketingRouterOptions; workflows?: WorkflowsRouterOptions; signalStore?: SignalStore; enterprise?: { experiments?: ExperimentStore; ai?: AiSuggestionStore; llm?: LlmClient | null }; wonWorkflow?: { store?: WonWorkflowStore; notifier?: WonWorkflowNotifier }; estoque?: { store?: EstoqueStore; approverUserIds?: () => string[] } }
   ) {
     this.isSingletonRepo = !repo;
     this.repo = repo || getRepository();
@@ -1228,6 +1237,50 @@ export class CrmApiRouter {
       options?.wonWorkflow?.store || (!repo ? getDefaultWonWorkflowStore() : new MemoryWonWorkflowStore()),
       options?.wonWorkflow?.notifier || resolveWonWorkflowNotifier()
     );
+    // Módulo Estoque (lote 1, 09/12/2026): Postgres só com a migração 0010 aplicada (senão 503).
+    this.estoque = new EstoqueService(
+      options?.estoque?.store || (!repo ? getDefaultEstoqueStore() : new MemoryEstoqueStore()),
+      { approverUserIds: options?.estoque?.approverUserIds }
+    );
+  }
+
+  private readonly estoque: EstoqueService;
+
+  /**
+   * Acesso às rotas /api/estoque/*: sessão com MFA + módulo ERP + itens RBAC existentes
+   * (erp.estoque_movimentacoes = fichas; erp.estoque_cotacoes_compras = compras/LI).
+   * Conta de serviço / contexto interno = AGENTE (só cria e edita Rascunho; nunca aprova nem muda etapa).
+   */
+  private estoqueAccess(
+    query: Record<string, string | undefined>,
+    ctx: { trustedInternal: boolean; serviceAccount?: boolean }
+  ): EstoqueRouteAccess | null {
+    if (ctx.trustedInternal || ctx.serviceAccount) {
+      return {
+        units: { view: true, edit: false },
+        purchases: { view: true, edit: true },
+        actor: { kind: 'AGENTE', userId: null, name: 'Agente STI-hub (conta de serviço)' },
+      };
+    }
+    const token = query._sessionToken;
+    if (!token) return null;
+    if (!verifyStiHubSessionToken(token).valid) return null;
+    const sess = this.repo.resolveSessionFromToken(token);
+    if (!sess.authenticated || !sess.mfaVerified || !sess.user || !sess.moduleAccess?.erp) return null;
+    if (this.isSessionOlderThanPasswordChange(token)) return null;
+    const permOf = (itemId: string) => {
+      const p =
+        sess.user.erpItemPermissions?.[itemId] ||
+        sess.user.itemPermissions?.[itemId] ||
+        sess.role?.erpItemPermissions?.[itemId] ||
+        sess.role?.itemPermissions?.[itemId];
+      return { view: p?.view === true, edit: p?.edit === true };
+    };
+    return {
+      units: permOf('erp.estoque_movimentacoes'),
+      purchases: permOf('erp.estoque_cotacoes_compras'),
+      actor: { kind: 'HUMANO', userId: String(sess.user.id || '') || null, name: this.sessionActorName(query) },
+    };
   }
 
   private readonly wonWorkflow: WonWorkflowService;
@@ -7891,6 +7944,14 @@ export class CrmApiRouter {
 
       const wonWorkflowResponse = await this.handleDealWonWorkflowRoutes(method, cleanPath, body as Record<string, unknown>, query, ctx);
       if (wonWorkflowResponse) return wonWorkflowResponse;
+
+      if (isEstoquePath(cleanPath)) {
+        return handleEstoqueRoute(
+          this.estoque,
+          { method, path: cleanPath, body: (body || {}) as Record<string, unknown> },
+          this.estoqueAccess(query, ctx)
+        );
+      }
 
       const followupMatch = cleanPath.match(/^\/api\/deals\/([^/]+)\/proposal-followup$/);
       if (followupMatch) {

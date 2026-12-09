@@ -218,7 +218,10 @@ export function classifyRouteRequiredModule(
   if (
     clean === '/erp' ||
     clean.startsWith('/erp/') ||
-    clean.startsWith('/api/erp/')
+    clean.startsWith('/api/erp/') ||
+    // Módulo Estoque (dentro do ERP, API própria /api/estoque/*).
+    clean === '/api/estoque' ||
+    clean.startsWith('/api/estoque/')
   ) {
     return 'ERP';
   }

@@ -239,6 +239,7 @@ import {
 } from './GestaoClickEnrichedModals';
 
 import { formatPhoneForDisplay } from '../lib/phone-format';
+import EstoqueDashboard from './EstoqueDashboard';
 export interface ErpOverviewPayload {
   kpis: {
     monthlyRentalMrr: number;
@@ -6552,6 +6553,8 @@ export default function ErpGestaoClickTab({
                     }
                   />
                 )}
+
+                {activeSection === 'ESTOQUE' && activeSubId === 'EST_PAINEL' && <EstoqueDashboard />}
 
                 {activeSection === 'ESTOQUE' && activeSubId === 'EST_COMPRAS' && (
                   <div>
