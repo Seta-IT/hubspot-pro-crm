@@ -20,6 +20,9 @@ import {
 import type { WonWorkflowStore } from './store';
 import type { DealMessage, WonWorkflow, WonWorkflowNotification, WonWorkflowTask } from './types';
 
+/** Cron do Cloud Scheduler: GET /api/cron/won-workflow-delays dispara scanDelays (10/12/2026). */
+export const WON_WORKFLOW_DELAYS_CRON_PATH = '/api/cron/won-workflow-delays';
+
 export interface WonWorkflowView {
   workflow: WonWorkflow;
   tasks: WonWorkflowTask[];

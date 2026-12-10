@@ -533,6 +533,7 @@ import {
   WonWorkflowStoreUnavailableError,
   type WonWorkflowNotifier,
   type WonWorkflowStore,
+  WON_WORKFLOW_DELAYS_CRON_PATH,
 } from '../modules/deals/won-workflow';
 
 import { isMailboxFeatureEnabled, type FetchLike } from '../modules/email/ms-graph';
@@ -596,6 +597,19 @@ import {
   toLocalYmd,
   type DashboardProposalRow,
 } from '../modules/erp/dashboard-metrics';
+
+/**
+ * Cron dos atrasos do fluxo de negócio ganho (10/12/2026): GET /api/cron/won-workflow-delays.
+ * Mesmo padrão dos outros crons: só vale com a flag _cronAuthorized que o bridge define APENAS
+ * após conferir Authorization: Bearer <CRON_SECRET> (tempo constante) ou OIDC do Cloud Scheduler.
+ */
+export function isAuthorizedWonWorkflowDelaysCron(
+  method: string,
+  cleanPath: string,
+  query: Record<string, string | undefined>
+): boolean {
+  return method === 'GET' && cleanPath === WON_WORKFLOW_DELAYS_CRON_PATH && query._fromHttpBridge === '1' && query._cronAuthorized === '1';
+}
 
 type StiHubUserRecordLike = { id: string; email: string };
 
@@ -4524,6 +4538,25 @@ export class CrmApiRouter {
     query: Record<string, string | undefined>,
     ctx: { trustedInternal: boolean; serviceAccount?: boolean }
   ): Promise<ApiResponse | null> {
+    if (cleanPath === WON_WORKFLOW_DELAYS_CRON_PATH) {
+      // Varredura de atraso agendada (reusa scanDelays: avisa uma vez por etapa => idempotente).
+      // Só cron autenticado pelo bridge (ou contexto interno do servidor). Sessão de usuário não vale.
+      const ns = { 'Cache-Control': 'no-store, no-cache, must-revalidate, max-age=0', Pragma: 'no-cache' };
+      // Flag do cron conferida pelo bridge (vale para qualquer método: POST autenticado => 405).
+      const cronFlag = isAuthorizedWonWorkflowDelaysCron('GET', cleanPath, query);
+      if (!(ctx.trustedInternal || cronFlag)) return { status: 404, body: { error: 'Não encontrado.' }, headers: ns };
+      if (method !== 'GET') return { status: 405, body: { error: 'Método não permitido.' }, headers: { ...ns, Allow: 'GET' } };
+      try {
+        const r = await this.wonWorkflow.scanDelays();
+        // Só contagens: nenhum id, nome, empresa ou proposta na resposta.
+        return { status: 200, body: { data: { checked: Number(r.checked) || 0, notified: Number(r.notified) || 0 } }, headers: ns };
+      } catch (err) {
+        if (err instanceof WonWorkflowStoreUnavailableError) {
+          return { status: 503, body: { error: 'Fluxo de negócio ganho indisponível: migração pendente.', code: 'WON_WORKFLOW_MIGRATION_PENDING' }, headers: ns };
+        }
+        throw err;
+      }
+    }
     if (cleanPath === '/api/internal/won-workflow/scan-delays') {
       // Varredura de atraso (uma vez por etapa). Só contexto interno confiável / conta de serviço.
       const ns = { 'Cache-Control': 'no-store, no-cache, must-revalidate, max-age=0', Pragma: 'no-cache' };
