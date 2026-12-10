@@ -422,6 +422,15 @@ import {
   saveCompanyEmitterSettings,
 } from '../modules/erp/company-emitter-store';
 import { normalizeAndValidatePhone, storedPhoneFromValidation, validateCnpj, validateCpf, validateDocumentByPersonType } from '../modules/data-health/validators';
+import {
+  evaluateCredentialActionOnUser,
+  evaluateRoleDefinitionChange,
+  evaluateUserDeletion,
+  evaluateUserPrivilegeChange,
+  isSuperAdminRoleId,
+  type AdminGrantActor,
+  type AdminGrantDecision,
+} from '../app/lib/admin-grant-policy';
 import { lookupCnpjInReceitaFederal } from '../modules/erp/cnpj-lookup-service';
 import {
   analyzeAndFixSebraeTxt,
@@ -2953,6 +2962,48 @@ export class CrmApiRouter {
     } catch {
       // auditoria nunca derruba a requisicao
     }
+  }
+
+
+  /**
+   * CISO 10/12 (Marcello 14:18 ET): ator da regra "somente super admin da privilegio de admin".
+   * SUPER_ADMIN = papel SUPER_ADMIN no registro IAM do servidor (nao nas claims). Contexto interno
+   * confiavel (Symbol nao injetavel) e tratado como sistema.
+   */
+  private adminGrantActor(query: Record<string, string | undefined>, ctx: { trustedInternal: boolean }): AdminGrantActor | null {
+    if (ctx.trustedInternal) return { id: 'sistema', email: 'sistema@sti-hub.local', isSuperAdmin: true };
+    const sess = query._sessionToken ? this.repo.resolveSessionFromToken(query._sessionToken) : null;
+    if (!sess || !sess.authenticated) return null;
+    const rec = this.repo.findRbacUserRecord(sess.user.id, sess.user.email);
+    return {
+      id: rec?.id || sess.user.id,
+      email: rec?.email || sess.user.email,
+      isSuperAdmin: isSuperAdminRoleId(rec?.roleId ?? sess.user.roleId),
+    };
+  }
+
+  private adminGrantDeny(
+    decision: AdminGrantDecision,
+    actor: AdminGrantActor | null,
+    resource: string,
+    query: Record<string, string | undefined>
+  ): ApiResponse | null {
+    if (decision.ok) return null;
+    try {
+      this.repo.appendSecurityAuditLog({
+        actorEmail: actor?.email,
+        actorRole: actor?.isSuperAdmin ? 'SUPER_ADMIN' : undefined,
+        action: 'IAM_ADMIN_PRIVILEGE_CHANGE_BLOCKED',
+        module: 'IAM_RBAC',
+        resource,
+        status: 'BLOCKED',
+        ipAddress: query._clientIp,
+        details: `${decision.code}: ${decision.error}`,
+      });
+    } catch {
+      // auditoria nunca derruba a resposta
+    }
+    return { status: 403, body: { error: decision.error, code: decision.code } };
   }
 
   private async dispatchSalesAgent(
@@ -7132,7 +7183,36 @@ export class CrmApiRouter {
           (Array.isArray(rawIamOverride) || Array.isArray(rawIamDeleted)) &&
           resolvedSession.effectiveActionGuards.canManageUsersRbac
         ) {
-          this.repo.applyIamUsersOverride(rawIamOverride, rawIamDeleted);
+          // CISO 10/12 (Marcello 14:18 ET): o override IAM cru do navegador passa pela mesma regra
+          // "somente SUPER_ADMIN da privilegio de admin". Registro que viola a regra e descartado.
+          const agActor = this.adminGrantActor(query, ctx);
+          const actorForRule: AdminGrantActor = agActor || { id: '', email: '', isSuperAdmin: false };
+          const agState = this.repo.getRbacState();
+          let filteredOverride: unknown = rawIamOverride;
+          if (Array.isArray(rawIamOverride)) {
+            filteredOverride = rawIamOverride.filter((raw) => {
+              if (!raw || typeof raw !== 'object') return true;
+              // Registros selados pelo servidor sao estado autoritativo (inalteraveis pelo cliente).
+              if ((raw as Record<string, unknown>).iamSeal) return true;
+              const item = raw as Record<string, unknown>;
+              const existing = this.repo.findRbacUserRecord(String(item.id || ''), String(item.email || '')) || null;
+              const d = evaluateUserPrivilegeChange({ actor: actorForRule, existing, input: item, users: agState.users, roles: agState.roles });
+              if (!d.ok) this.adminGrantDeny(d, agActor, 'iamUsersOverride', query);
+              return d.ok;
+            });
+          }
+          let filteredDeleted: unknown = rawIamDeleted;
+          if (Array.isArray(rawIamDeleted)) {
+            filteredDeleted = rawIamDeleted.filter((rawDel) => {
+              const key = String(rawDel || '').trim();
+              if (!key) return true;
+              const target = this.repo.findRbacUserRecord(key, key) || null;
+              const d = evaluateUserDeletion({ actor: actorForRule, target, users: agState.users });
+              if (!d.ok) this.adminGrantDeny(d, agActor, 'iamDeletedUsersOverride', query);
+              return d.ok;
+            });
+          }
+          this.repo.applyIamUsersOverride(filteredOverride, filteredDeleted);
         }
 
         // PATCH/PUT :id e POST :id/restore-version de proposta: perfil ERP_ADMIN/ERP_COMMERCIAL
@@ -14375,6 +14455,19 @@ export class CrmApiRouter {
             body: { error: 'Origem publica (STI_HUB_PUBLIC_ORIGIN) nao configurada.', code: 'PUBLIC_ORIGIN_NOT_CONFIGURED' },
           };
         }
+        {
+          const agActor = this.adminGrantActor(query, ctx);
+          const denied = this.adminGrantDeny(
+            evaluateCredentialActionOnUser({
+              actor: agActor || { id: '', email: '', isSuperAdmin: false },
+              target: target ? this.repo.findRbacUserRecord(target, target) || null : null,
+            }),
+            agActor,
+            'POST convite de usuário',
+            query
+          );
+          if (denied) return denied;
+        }
         const resetTotp = body.resetTotp !== false;
         const inviteRes = this.repo.createUserInvite(target, baseOrigin, resetTotp);
         if (!inviteRes.ok || !inviteRes.user || !inviteRes.inviteUrl) {
@@ -14413,6 +14506,19 @@ export class CrmApiRouter {
       const resetMfaMatch = cleanPath.match(/^\/api\/(?:admin|rbac)\/users\/([^/]+)\/reset-mfa$/);
       if (resetMfaMatch && method === 'POST') {
         const userId = decodeURIComponent(resetMfaMatch[1]);
+        {
+          const agActor = this.adminGrantActor(query, ctx);
+          const denied = this.adminGrantDeny(
+            evaluateCredentialActionOnUser({
+              actor: agActor || { id: '', email: '', isSuperAdmin: false },
+              target: this.repo.findRbacUserRecord(userId, userId) || null,
+            }),
+            agActor,
+            'POST /api/admin/users/:id/reset-mfa',
+            query
+          );
+          if (denied) return denied;
+        }
         const mode = String(body.mode || 'RESET_QR').toUpperCase();
         if (mode === 'DISABLE_2FA') {
           const setup = this.repo.setupUserTotp(userId, true);
@@ -14771,6 +14877,19 @@ export class CrmApiRouter {
       const fullControlMatch = cleanPath.match(/^\/api\/(?:admin|rbac)\/users\/([^/]+)\/full-control$/);
       if (fullControlMatch && method === 'POST') {
         const userId = decodeURIComponent(fullControlMatch[1]);
+        {
+          const agActor = this.adminGrantActor(query, ctx);
+          const denied = this.adminGrantDeny(
+            evaluateCredentialActionOnUser({
+              actor: agActor || { id: '', email: '', isSuperAdmin: false },
+              target: this.repo.findRbacUserRecord(userId, userId) || null,
+            }),
+            agActor,
+            'POST /api/admin/users/:id/full-control',
+            query
+          );
+          if (denied) return denied;
+        }
         const modRaw = String(body.module || 'CRM').toUpperCase();
         const mod = (modRaw === 'ERP' || modRaw === 'CHAMADOS' ? modRaw : 'CRM') as 'CRM' | 'ERP' | 'CHAMADOS';
         const resFc = this.repo.applyFullControlToUserModule(userId, mod);
@@ -14793,6 +14912,20 @@ export class CrmApiRouter {
       if (deleteUserActionMatch && method === 'POST') {
         const userId = decodeURIComponent(deleteUserActionMatch[1]);
         const actorEmail = typeof body.actorEmail === 'string' ? body.actorEmail : undefined;
+        {
+          const agActor = this.adminGrantActor(query, ctx);
+          const denied = this.adminGrantDeny(
+            evaluateUserDeletion({
+              actor: agActor || { id: '', email: '', isSuperAdmin: false },
+              target: this.repo.findRbacUserRecord(userId, userId) || null,
+              users: this.repo.getRbacState().users,
+            }),
+            agActor,
+            'POST /api/admin/users/:id/delete',
+            query
+          );
+          if (denied) return denied;
+        }
         const delRes = this.repo.deleteRbacUser(userId, actorEmail);
         if (!delRes.ok) {
           return {
@@ -14934,6 +15067,26 @@ export class CrmApiRouter {
           };
         }
         {
+          // CISO 10/12 (Marcello 14:18 ET): somente SUPER_ADMIN da privilegio de admin.
+          const agActor = this.adminGrantActor(query, ctx);
+          const agEmail = String(body.email || '').trim().toLowerCase();
+          const agExisting = this.repo.findRbacUserRecord(String(body.id || ''), agEmail) || null;
+          const agState = this.repo.getRbacState();
+          const denied = this.adminGrantDeny(
+            evaluateUserPrivilegeChange({
+              actor: agActor || { id: '', email: '', isSuperAdmin: false },
+              existing: agExisting,
+              input: body as Record<string, unknown>,
+              users: agState.users,
+              roles: agState.roles,
+            }),
+            agActor,
+            'POST /api/admin/users',
+            query
+          );
+          if (denied) return denied;
+        }
+        {
           // CISO 10/12: usuario novo exige e-mail informado e corporativo (sem endereco inventado).
           const createEmailRaw = String(body.email || '').trim().toLowerCase();
           const already = this.repo.findRbacUserRecord(String(body.id || ''), createEmailRaw);
@@ -15002,6 +15155,20 @@ export class CrmApiRouter {
       const adminUserIdMatch = cleanPath.match(/^\/api\/(?:admin|rbac)\/users\/([^/]+)$/);
       if (adminUserIdMatch && method === 'DELETE') {
         const userId = decodeURIComponent(adminUserIdMatch[1]);
+        {
+          const agActor = this.adminGrantActor(query, ctx);
+          const denied = this.adminGrantDeny(
+            evaluateUserDeletion({
+              actor: agActor || { id: '', email: '', isSuperAdmin: false },
+              target: this.repo.findRbacUserRecord(userId, userId) || null,
+              users: this.repo.getRbacState().users,
+            }),
+            agActor,
+            'DELETE /api/admin/users/:id',
+            query
+          );
+          if (denied) return denied;
+        }
         const actorEmail =
           typeof query.actorEmail === 'string'
             ? query.actorEmail
@@ -15027,6 +15194,23 @@ export class CrmApiRouter {
       }
       if (adminUserIdMatch && (method === 'PUT' || method === 'PATCH')) {
         const userId = decodeURIComponent(adminUserIdMatch[1]);
+        {
+          const agActor = this.adminGrantActor(query, ctx);
+          const agState = this.repo.getRbacState();
+          const denied = this.adminGrantDeny(
+            evaluateUserPrivilegeChange({
+              actor: agActor || { id: '', email: '', isSuperAdmin: false },
+              existing: this.repo.findRbacUserRecord(userId, userId) || null,
+              input: body as Record<string, unknown>,
+              users: agState.users,
+              roles: agState.roles,
+            }),
+            agActor,
+            `${method} /api/admin/users/:id`,
+            query
+          );
+          if (denied) return denied;
+        }
         if (body.email !== undefined && body.email !== null && String(body.email).trim() !== '') {
           const curTarget = this.repo.findRbacUserRecord(userId, '');
           if (!curTarget || String(body.email).trim().toLowerCase() !== curTarget.email.toLowerCase()) {
@@ -15065,6 +15249,21 @@ export class CrmApiRouter {
       const adminRoleIdMatch = cleanPath.match(/^\/api\/(?:admin|rbac)\/roles\/([^/]+)$/);
       if (adminRoleIdMatch && (method === 'PUT' || method === 'PATCH')) {
         const roleId = decodeURIComponent(adminRoleIdMatch[1]) as StiHubRoleId;
+        {
+          const agActor = this.adminGrantActor(query, ctx);
+          const denied = this.adminGrantDeny(
+            evaluateRoleDefinitionChange({
+              actor: agActor || { id: '', email: '', isSuperAdmin: false },
+              roleId,
+              existingRole: this.repo.getRbacState().roles.find((r) => r.id === roleId) || null,
+              patch: body as Record<string, unknown>,
+            }),
+            agActor,
+            `${method} /api/admin/roles/:id`,
+            query
+          );
+          if (denied) return denied;
+        }
         const updatedRole = this.repo.updateRbacRole(roleId, body as Record<string, unknown>);
         if (!updatedRole) {
           return { status: 404, body: { error: 'Perfil RBAC não encontrado.' } };

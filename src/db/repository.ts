@@ -9491,6 +9491,15 @@ export class CrmRepository {
     };
   }
 
+  /** CISO 10/12: id de usuario novo unico (o antigo `Date.now()` em base36 repetia no mesmo milissegundo e sobrescrevia outro usuario). */
+  private uniqueRbacUserId(users: ReadonlyArray<{ id: string }>): string {
+    for (let i = 0; i < 50; i++) {
+      const cand = `usr-seta-${Date.now().toString(36)}${i ? `-${i}` : ""}${Math.random().toString(36).slice(2, 6)}`;
+      if (!users.some((u) => u.id === cand)) return cand;
+    }
+    return `usr-seta-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+  }
+
   upsertRbacUser(
     input: Partial<StiHubUserRecord> & {
       id?: string;
@@ -9680,7 +9689,7 @@ export class CrmRepository {
     };
 
     const created: StiHubUserRecord = {
-      id: id || `usr-seta-${Date.now().toString(36)}`,
+      id: id || this.uniqueRbacUserId(rbac.users),
       gestaoClickId: input.gestaoClickId || `GC-${Math.floor(100000 + Math.random() * 900000)}`,
       hubspotOwnerId: input.hubspotOwnerId || `owner-${Date.now().toString(36)}`,
       name: String(input.name || "Novo Colaborador Seta Telecom").trim(),

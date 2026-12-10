@@ -1,6 +1,7 @@
 'use client';
 
 import { NEW_PASSWORD_MIN_LENGTH, NEW_PASSWORD_MIN_MESSAGE, NEW_PASSWORD_PLACEHOLDER } from '../lib/password-policy';
+import { roleIsAdministrative } from '../lib/admin-grant-policy';
 import { CLIENT_IAM_CREDENTIAL_KEYS } from '../lib/auth';
 
 /** Pacote E: remove hash/segredo TOTP/campos de senha auxiliares; `password` so se nao vazio. */
@@ -2575,7 +2576,9 @@ export default function StiHubAdminRbacPanel({
                       }}
                       className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white"
                     >
-                      {roles.map((r) => (
+                      {roles
+                        .filter((r) => actorIsSuperAdmin || !roleIsAdministrative(r.id, roles) || r.id === editingUser.roleId)
+                        .map((r) => (
                         <option key={r.id} value={r.id}>
                           {r.id} — {r.name.slice(0, 26)}
                         </option>
@@ -3336,7 +3339,9 @@ export default function StiHubAdminRbacPanel({
                     }}
                     className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white"
                   >
-                    {roles.map((r) => (
+                    {roles
+                      .filter((r) => actorIsSuperAdmin || !roleIsAdministrative(r.id, roles))
+                      .map((r) => (
                       <option key={r.id} value={r.id}>
                         {r.id}
                       </option>
