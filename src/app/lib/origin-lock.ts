@@ -34,7 +34,7 @@ export function resolveOriginSharedSecret(env: NodeJS.ProcessEnv = process.env):
 }
 
 /**
- * Os 6 GETs do Cloud Scheduler (tres deles nao vivem sob /api/cron/*, mas sao
+ * Os GETs do Cloud Scheduler (6 existentes + atrasos do fluxo de negocio ganho; tres deles nao vivem sob /api/cron/*, mas sao
  * o mesmo conjunto autenticado por OIDC). Qualquer outro caminho exige o cabecalho.
  */
 export function isOriginLockCronPath(pathname: string, method = 'GET'): boolean {
@@ -46,7 +46,8 @@ export function isOriginLockCronPath(pathname: string, method = 'GET'): boolean 
     p === '/api/tickets/email-intake/poll' ||
     p === '/api/cron/sequences' ||
     p === '/api/cron/marketing' ||
-    p === '/api/cron/workflows'
+    p === '/api/cron/workflows' ||
+    p === '/api/cron/won-workflow-delays'
   );
 }
 

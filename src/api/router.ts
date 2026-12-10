@@ -4542,10 +4542,14 @@ export class CrmApiRouter {
       // Varredura de atraso agendada (reusa scanDelays: avisa uma vez por etapa => idempotente).
       // Só cron autenticado pelo bridge (ou contexto interno do servidor). Sessão de usuário não vale.
       const ns = { 'Cache-Control': 'no-store, no-cache, must-revalidate, max-age=0', Pragma: 'no-cache' };
-      // Flag do cron conferida pelo bridge (vale para qualquer método: POST autenticado => 405).
-      const cronFlag = isAuthorizedWonWorkflowDelaysCron('GET', cleanPath, query);
+      // CISO 10/12: método REAL conferido (antes passava 'GET' fixo). POST/HEAD/PUT/DELETE nunca
+      // contam como cron; com contexto interno do servidor => 405, por HTTP => 401 no gate (sem sessão) ou 404 aqui.
+      const cronFlag = isAuthorizedWonWorkflowDelaysCron(method, cleanPath, query);
+      if (method !== 'GET') {
+        if (ctx.trustedInternal) return { status: 405, body: { error: 'Método não permitido.' }, headers: { ...ns, Allow: 'GET' } };
+        return { status: 404, body: { error: 'Não encontrado.' }, headers: ns };
+      }
       if (!(ctx.trustedInternal || cronFlag)) return { status: 404, body: { error: 'Não encontrado.' }, headers: ns };
-      if (method !== 'GET') return { status: 405, body: { error: 'Método não permitido.' }, headers: { ...ns, Allow: 'GET' } };
       try {
         const r = await this.wonWorkflow.scanDelays();
         // Só contagens: nenhum id, nome, empresa ou proposta na resposta.
@@ -7033,7 +7037,7 @@ export class CrmApiRouter {
         isHttpRequest &&
         query._cronAuthorized === "1" &&
         method === "GET" &&
-        (cleanPath === "/api/erp/daily-sync" || cleanPath === "/api/crm/proposal-followup" || cleanPath === SETADESK_EMAIL_POLL_PATH || cleanPath === SEQUENCE_CRON_PATH || cleanPath === MARKETING_CRON_PATH || cleanPath === WORKFLOW_CRON_PATH);
+        (cleanPath === "/api/erp/daily-sync" || cleanPath === "/api/crm/proposal-followup" || cleanPath === SETADESK_EMAIL_POLL_PATH || cleanPath === SEQUENCE_CRON_PATH || cleanPath === MARKETING_CRON_PATH || cleanPath === WORKFLOW_CRON_PATH || cleanPath === WON_WORKFLOW_DELAYS_CRON_PATH);
       const requestSessionToken =
         query._sessionToken;
 

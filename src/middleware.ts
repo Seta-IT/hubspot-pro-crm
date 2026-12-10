@@ -503,7 +503,8 @@ export function middleware(req: NextRequest) {
       pathname === '/api/tickets/email-intake/poll' ||
       pathname === '/api/cron/sequences' ||
       pathname === '/api/cron/marketing' ||
-      pathname === '/api/cron/workflows');
+      pathname === '/api/cron/workflows' ||
+      pathname === '/api/cron/won-workflow-delays');
   const authz = req.headers.get('authorization') || '';
   const cronSecretOk =
     Boolean(cronSecret && cronSecret.length >= 16 && constantTimeEqual(authz, `Bearer ${cronSecret}`));

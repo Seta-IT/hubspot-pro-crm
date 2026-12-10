@@ -126,7 +126,8 @@ export async function forwardToCrmRouter(
       cronPath === '/api/tickets/email-intake/poll' ||
       cronPath === '/api/cron/sequences' ||
       cronPath === '/api/cron/marketing' ||
-      cronPath === '/api/cron/workflows');
+      cronPath === '/api/cron/workflows' ||
+      cronPath === '/api/cron/won-workflow-delays');
   if (isCronGet) {
     const authorization = req.headers.get('authorization');
     const secretOk = isValidCronBearer(authorization, resolveCronSecret());
