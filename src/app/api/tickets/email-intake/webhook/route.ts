@@ -4,6 +4,7 @@
 // Rota propria (e nao o bridge) porque a validacao do Graph exige resposta text/plain.
 import { NextRequest, NextResponse } from 'next/server';
 import { readBodyWithCap } from '../../../../lib/bridge-body-limit';
+import { isSetaDeskEmailWebhookEnabled } from '../../../../../modules/setadesk-email/webhook-config';
 import { handleSetaDeskEmailWebhook } from '../../../../../modules/setadesk-email/webhook';
 import { buildSetaDeskWebhookDeps } from '../../../../../modules/setadesk-email/webhook-runtime';
 
@@ -16,6 +17,10 @@ export const runtime = 'nodejs';
 export const WEBHOOK_MAX_BODY_BYTES = 256 * 1024;
 
 export async function POST(req: NextRequest) {
+  // Flag desligada: 404 sem corpo antes de ler o corpo da requisicao (nada e processado).
+  if (!isSetaDeskEmailWebhookEnabled()) {
+    return new NextResponse(null, { status: 404, headers: { 'Cache-Control': 'no-store' } });
+  }
   const validationToken = new URL(req.url).searchParams.get('validationToken');
   let rawBody = '';
   if (validationToken === null) {

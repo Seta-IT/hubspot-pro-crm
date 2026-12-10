@@ -30,8 +30,9 @@ segue exatamente como antes. O poll **continua como reserva** mesmo com o webhoo
 
 ## Migração (aditiva e idempotente)
 
-`0009_email_webhook` (renumerada pelo CISO: a `0007` é a lixeira, `0007_ticket_trash`, e a `0008` é do CRM, `0008_crm_won_workflow_and_deal_chat`; SQL em `src/db/migrations/0009_setadesk_email_webhook.sql`): `CREATE TABLE IF NOT EXISTS setadesk_mail_subscriptions` + um índice único. Roda no primeiro
-acesso ao SetaDesk depois do deploy (mesmo mecanismo da 0006), mesmo com a flag desligada. Não altera nem apaga nada.
+`0009_email_webhook` (renumerada pelo CISO: a `0007` é a lixeira, `0007_ticket_trash`, e a `0008` é do CRM, `0008_crm_won_workflow_and_deal_chat`; SQL em `src/db/migrations/0009_setadesk_email_webhook.sql`): `CREATE TABLE IF NOT EXISTS setadesk_mail_subscriptions` + um índice único. **CISO 10/12:
+atrás de flag.** O runner automático (primeiro acesso ao SetaDesk) só aplica a 0009 com `SETADESK_EMAIL_WEBHOOK_ENABLED` e a entrada de e-mail ligadas; com a flag desligada o app não toca na
+tabela e a migração fica pendente, sem registro. Para aplicar antes de ligar: `npm run db:migrate:setadesk` (aplica também as migrações atrás de flag), com aprovação separada. Não altera nem apaga nada.
 
 ## O que o CISO precisa fazer (em ordem)
 
