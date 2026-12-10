@@ -2077,12 +2077,12 @@ export default function ServiceDeskTab({
                 recordLabel={displayTicketSubject(activeTicket.subject) || activeTicket.key}
                 initialAssoc={{ dealId: activeTicket.dealId, contactId: activeTicket.contactId, companyId: activeTicket.companyId }}
                 candidates={[
-                  ...(ticketContact ? [{ kind: 'contact' as const, id: ticketContact.id, label: `${ticketContact.firstName || ''} ${ticketContact.lastName || ''}`.trim() || ticketContact.email || ticketContact.id }] : []),
+                  ...(ticketContact ? [{ kind: 'contact' as const, id: ticketContact.id, label: `${ticketContact.firstName || ''} ${ticketContact.lastName || ''}`.trim() || contactEmailForRead(ticketContact.email) || ticketContact.id }] : []),
                   ...(ticketCompany ? [{ kind: 'company' as const, id: ticketCompany.id, label: ticketCompany.name }] : []),
                   ...(ticketDeal ? [{ kind: 'deal' as const, id: ticketDeal.id, label: ticketDeal.title }] : []),
                 ]}
-                defaultTo={ticketContact?.email || ''}
-                suggestions={ticketContact?.email ? [ticketContact.email] : []}
+                defaultTo={contactEmailForRead(ticketContact?.email)}
+                suggestions={contactEmailForRead(ticketContact?.email) ? [contactEmailForRead(ticketContact?.email)] : []}
                 contact={ticketContact ? { id: ticketContact.id, email: ticketContact.email, firstName: ticketContact.firstName, lastName: ticketContact.lastName, companyId: ticketContact.companyId } : null}
                 company={ticketCompany ? { id: ticketCompany.id, name: ticketCompany.name, domain: ticketCompany.domain } : null}
                 deal={ticketDeal ? { id: ticketDeal.id, title: ticketDeal.title, value: ticketDeal.value } : null}

@@ -5,6 +5,7 @@ import React, { useState } from 'react';
 import AssociationSidePanel from './AssociationSidePanel';
 import type { AssociationKind } from '../lib/association-panel';
 import type { Company, Contact, Deal, ServiceTicket } from '../../db/types';
+import { contactEmailForRead, displayContactEmail } from '../../modules/data-health/invented-contact-email';
 
 export type AssocLists = {
   contacts?: Contact[];
@@ -42,7 +43,7 @@ const KIND_HINT: Record<AssociationKind, string> = {
 function labelOf(kind: AssociationKind, rec: Contact | Company | Deal | ServiceTicket): string {
   if (kind === 'contacts') {
     const c = rec as Contact;
-    return `${c.firstName || ''} ${c.lastName || ''}`.trim() || c.email || c.id;
+    return `${c.firstName || ''} ${c.lastName || ''}`.trim() || contactEmailForRead(c.email) || c.id;
   }
   if (kind === 'companies') return (rec as Company).name || rec.id;
   if (kind === 'deals') return (rec as Deal).title || rec.id;
@@ -97,8 +98,8 @@ export default function RecordAssociationCards({
                 {list.slice(0, limit).map((rec) => (
                   <div key={rec.id} className="text-xs text-slate-800 font-semibold truncate">
                     {labelOf(kind, rec)}
-                    {kind === 'contacts' && (rec as Contact).email ? (
-                      <div className="text-slate-500 font-normal break-all">{(rec as Contact).email}</div>
+                    {kind === 'contacts' ? (
+                      <div className="text-slate-500 font-normal break-all">{displayContactEmail((rec as Contact).email)}</div>
                     ) : null}
                   </div>
                 ))}

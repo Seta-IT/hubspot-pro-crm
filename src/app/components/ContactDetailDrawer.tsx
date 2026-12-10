@@ -261,15 +261,15 @@ export default function ContactDetailDrawer({
               <RecordActivityDock
                 recordKind="contact"
                 recordId={contactDetail.id}
-                recordLabel={`${contactDetail.firstName || ''} ${contactDetail.lastName || ''}`.trim() || contactDetail.email || contactDetail.id}
+                recordLabel={`${contactDetail.firstName || ''} ${contactDetail.lastName || ''}`.trim() || contactEmailForRead(contactDetail.email) || contactDetail.id}
                 initialAssoc={{ dealId: associatedDeals[0]?.id || null, contactId: contactDetail.id, companyId: contactDetail.companyId || null }}
                 candidates={[
-                  { kind: 'contact', id: contactDetail.id, label: `${contactDetail.firstName || ''} ${contactDetail.lastName || ''}`.trim() || contactDetail.email || contactDetail.id },
+                  { kind: 'contact', id: contactDetail.id, label: `${contactDetail.firstName || ''} ${contactDetail.lastName || ''}`.trim() || contactEmailForRead(contactDetail.email) || contactDetail.id },
                   ...associatedCompanies.map((c) => ({ kind: 'company' as const, id: c.id, label: c.name })),
                   ...associatedDeals.map((d) => ({ kind: 'deal' as const, id: d.id, label: d.title })),
                 ]}
-                defaultTo={contactDetail.email || ''}
-                suggestions={[contactDetail.email].filter(Boolean) as string[]}
+                defaultTo={contactEmailForRead(contactDetail.email)}
+                suggestions={[contactEmailForRead(contactDetail.email)].filter(Boolean) as string[]}
                 contact={{ id: contactDetail.id, email: contactDetail.email, firstName: contactDetail.firstName, lastName: contactDetail.lastName, companyId: contactDetail.companyId }}
                 company={contactDetail.company ? { id: contactDetail.company.id, name: contactDetail.company.name, domain: contactDetail.company.domain } : associatedCompanies[0] ? { id: associatedCompanies[0].id, name: associatedCompanies[0].name, domain: associatedCompanies[0].domain } : null}
                 deal={associatedDeals[0] ? { id: associatedDeals[0].id, title: associatedDeals[0].title, value: associatedDeals[0].value } : null}

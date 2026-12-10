@@ -1507,11 +1507,11 @@ export default function ContactsCompaniesTab({
                     initialAssoc={{ dealId: companyAssociatedDeals[0]?.id || null, contactId: companyAssociatedContacts[0]?.id || null, companyId: companyDetail.id }}
                     candidates={[
                       { kind: 'company', id: companyDetail.id, label: companyDetail.name },
-                      ...companyAssociatedContacts.map((c) => ({ kind: 'contact' as const, id: c.id, label: `${c.firstName || ''} ${c.lastName || ''}`.trim() || c.email || c.id })),
+                      ...companyAssociatedContacts.map((c) => ({ kind: 'contact' as const, id: c.id, label: `${c.firstName || ''} ${c.lastName || ''}`.trim() || contactEmailForRead(c.email) || c.id })),
                       ...companyAssociatedDeals.map((d) => ({ kind: 'deal' as const, id: d.id, label: d.title })),
                     ]}
-                    defaultTo={companyAssociatedContacts[0]?.email || ''}
-                    suggestions={companyAssociatedContacts.map((c) => c.email).filter(Boolean) as string[]}
+                    defaultTo={contactEmailForRead(companyAssociatedContacts[0]?.email)}
+                    suggestions={companyAssociatedContacts.map((c) => contactEmailForRead(c.email)).filter(Boolean) as string[]}
                     contact={companyAssociatedContacts[0] ? { id: companyAssociatedContacts[0].id, email: companyAssociatedContacts[0].email, firstName: companyAssociatedContacts[0].firstName, lastName: companyAssociatedContacts[0].lastName, companyId: companyAssociatedContacts[0].companyId } : null}
                     company={{ id: companyDetail.id, name: companyDetail.name, domain: companyDetail.domain }}
                     deal={companyAssociatedDeals[0] ? { id: companyAssociatedDeals[0].id, title: companyAssociatedDeals[0].title, value: companyAssociatedDeals[0].value } : null}
