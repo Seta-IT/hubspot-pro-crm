@@ -263,6 +263,8 @@ import {
 import {
   normalizeProfilePreferences,
   parseProfilePreferencesPatch,
+  PROFILE_FULL_NAME_MAX,
+  PROFILE_FULL_NAME_MIN,
 } from '../app/lib/profile-preferences';
 import {
   classifyRouteRequiredModule,
@@ -419,7 +421,7 @@ import {
   PostgresCompanyEmitterStore,
   saveCompanyEmitterSettings,
 } from '../modules/erp/company-emitter-store';
-import { validateCnpj, validateCpf, validateDocumentByPersonType } from '../modules/data-health/validators';
+import { normalizeAndValidatePhone, storedPhoneFromValidation, validateCnpj, validateCpf, validateDocumentByPersonType } from '../modules/data-health/validators';
 import { lookupCnpjInReceitaFederal } from '../modules/erp/cnpj-lookup-service';
 import {
   analyzeAndFixSebraeTxt,
@@ -983,6 +985,24 @@ export function stripClientTotpSecretFields(body: unknown): Record<string, unkno
  * - menos de 12 caracteres => 400 (verificado ANTES de comparar com a atual; Pacote G);
  * - igual a senha atual do usuario (ex.: formulario reenvia o registro) => campo ignorado. Senhas existentes nunca sao invalidadas.
  */
+/**
+ * CISO 10/12: e-mail de usuario do IAM. Novo usuario exige e-mail informado, valido e do dominio
+ * corporativo (nunca um endereco inventado pelo servidor); troca de e-mail de usuario existente
+ * segue o mesmo dominio. Convite so vai para endereco informado pelo admin.
+ */
+export const IAM_USER_EMAIL_DOMAIN = 'setatelecom.com.br';
+export function validateIamUserEmail(raw: unknown): { ok: true; email: string } | { ok: false; error: string } {
+  const email = String(raw ?? '').trim().toLowerCase();
+  if (!email) return { ok: false, error: 'Informe o e-mail corporativo do colaborador.' };
+  if (email.length > 254 || !/^[a-z0-9][a-z0-9._%+-]{0,63}@[a-z0-9.-]+$/.test(email)) {
+    return { ok: false, error: 'E-mail corporativo inválido.' };
+  }
+  if (!email.endsWith(`@${IAM_USER_EMAIL_DOMAIN}`)) {
+    return { ok: false, error: `Use um e-mail corporativo @${IAM_USER_EMAIL_DOMAIN}.` };
+  }
+  return { ok: true, email };
+}
+
 function checkAdminNewPassword(
   body: Record<string, unknown>,
   existing: { passwordHash?: string } | undefined
@@ -2901,6 +2921,9 @@ export class CrmApiRouter {
   private readonly selfProfileMinuteLimiter = new SlidingWindowRateLimiter(10, 60 * 1000);
   private readonly selfProfileDayLimiter = new SlidingWindowRateLimiter(50, 24 * 3600 * 1000);
   private readonly selfPasswordChangeLimiter = new SlidingWindowRateLimiter(5, 3600 * 1000);
+  /** CISO 10/12: PATCH /api/me/activity-button-order e /api/me/profile-preferences (por usuario). */
+  private readonly mePrefsMinuteLimiter = new SlidingWindowRateLimiter(20, 60 * 1000);
+  private readonly mePrefsDayLimiter = new SlidingWindowRateLimiter(300, 24 * 3600 * 1000);
   private readonly svcMinuteLimiter = new SlidingWindowRateLimiter(SERVICE_RATE_PER_MINUTE, 60 * 1000);
   private readonly svcDailyCreateLimiter = new SlidingWindowRateLimiter(SERVICE_CREATES_PER_DAY, 24 * 3600 * 1000);
   /** Limita a auditoria de tentativas NAO autenticadas por IP (evita inundar a trilha). */
@@ -12544,6 +12567,7 @@ export class CrmApiRouter {
           }
         }
         const cfg = await this.repo.syncLiveGestaoClick({ forceRefresh: true });
+        const gcSessForTomb = query._sessionToken ? this.repo.resolveSessionFromToken(query._sessionToken) : null;
         // CISO 30/10 (item 1): o overview devolvido passa pelo mesmo escopo PROPRIOS/EQUIPE do
         // bootstrap; a visao da config GestaoClick (pacote I) e aplicada sobre o erp ja filtrado.
         const syncOv = this.scopeBootstrapProposals({ erp: this.repo.getErpOverview() }, query, ctx).erp;
@@ -12552,7 +12576,11 @@ export class CrmApiRouter {
           body: {
             data: toGestaoClickConfigView(cfg, true),
             erp: { ...syncOv, gestaoClickConfig: toGestaoClickConfigView(syncOv.gestaoClickConfig, true) },
-            tombstoneDecisionsPending: this.repo.listErpSyncTombstoneDecisions({ status: 'PENDING' }),
+            // CISO 10/12: pendencias (nomes de registros) so para admin IAM; ERP FULL sem admin nao as recebe.
+            tombstoneDecisionsPending:
+              ctx.trustedInternal || (gcSessForTomb && gcSessForTomb.authenticated && gcSessForTomb.effectiveActionGuards.canManageUsersRbac)
+                ? this.repo.listErpSyncTombstoneDecisions({ status: 'PENDING' })
+                : [],
           },
         };
       }
@@ -14507,6 +14535,9 @@ export class CrmApiRouter {
         if (method !== 'PATCH') {
           return { status: 405, body: { error: 'Método não permitido.', code: 'METHOD_NOT_ALLOWED' } };
         }
+        if (!this.mePrefsMinuteLimiter.hit(actor.id.toLowerCase()) || !this.mePrefsDayLimiter.hit(actor.id.toLowerCase())) {
+          return { status: 429, headers: this.noStoreHeaders(), body: { error: 'Muitas alterações. Aguarde e tente novamente.', code: 'ME_PREFERENCES_RATE_LIMITED' } };
+        }
         const prefBody = { ...(body as Record<string, unknown>) };
         delete prefBody._sessionToken;
         delete prefBody._reconcileJournal;
@@ -14563,12 +14594,33 @@ export class CrmApiRouter {
         if (method !== 'PATCH') {
           return { status: 405, body: { error: 'Método não permitido.', code: 'METHOD_NOT_ALLOWED' } };
         }
+        if (!this.mePrefsMinuteLimiter.hit(actor.id.toLowerCase()) || !this.mePrefsDayLimiter.hit(actor.id.toLowerCase())) {
+          return { status: 429, headers: this.noStoreHeaders(), body: { error: 'Muitas alterações. Aguarde e tente novamente.', code: 'ME_PREFERENCES_RATE_LIMITED' } };
+        }
         const prefBody = { ...(body as Record<string, unknown>) };
         delete prefBody._sessionToken;
         delete prefBody._reconcileJournal;
         const parsed = parseProfilePreferencesPatch(prefBody);
         if (!parsed.ok) {
           return { status: 400, body: { error: parsed.error, code: parsed.code } };
+        }
+        // CISO 10/12: mesma validacao de nome completo e telefone do PATCH /api/auth/me.
+        if (parsed.patch.firstName !== undefined || parsed.patch.lastName !== undefined) {
+          const cur = (actor.profilePreferences || {}) as Record<string, unknown>;
+          const curNames = normalizeProfilePreferences(cur, { name: actor.name, phone: actor.phone });
+          const first = parsed.patch.firstName !== undefined ? parsed.patch.firstName : curNames.firstName;
+          const last = parsed.patch.lastName !== undefined ? parsed.patch.lastName : curNames.lastName;
+          const full = [first, last].map((x) => String(x || '').trim()).filter(Boolean).join(' ');
+          if (full.length < PROFILE_FULL_NAME_MIN || full.length > PROFILE_FULL_NAME_MAX) {
+            return { status: 400, body: { error: `O nome deve ter de ${PROFILE_FULL_NAME_MIN} a ${PROFILE_FULL_NAME_MAX} caracteres.`, code: 'INVALID_PROFILE_PREFERENCES' } };
+          }
+        }
+        if (parsed.patch.phone) {
+          const ph = normalizeAndValidatePhone(parsed.patch.phone);
+          if (!ph.isValid) {
+            return { status: 400, body: { error: 'Telefone inválido.', code: 'INVALID_PROFILE_PREFERENCES' } };
+          }
+          parsed.patch.phone = (storedPhoneFromValidation(ph) || ph.formatted || parsed.patch.phone).slice(0, 32);
         }
         const res = this.repo.setUserProfilePreferences(actor.id, parsed.patch);
         if (!res.ok || !res.user) {
@@ -14881,6 +14933,15 @@ export class CrmApiRouter {
             body: { error: 'Informe ao menos "name" ou "email" do colaborador.' },
           };
         }
+        {
+          // CISO 10/12: usuario novo exige e-mail informado e corporativo (sem endereco inventado).
+          const createEmailRaw = String(body.email || '').trim().toLowerCase();
+          const already = this.repo.findRbacUserRecord(String(body.id || ''), createEmailRaw);
+          if (!already || (createEmailRaw && createEmailRaw !== already.email.toLowerCase())) {
+            const ev = validateIamUserEmail(body.email);
+            if (!ev.ok) return { status: 400, body: { error: ev.error, code: 'IAM_USER_EMAIL_INVALID' } };
+          }
+        }
         const pwCheckCreate = checkAdminNewPassword(
           body,
           this.repo.findRbacUserRecord(String(body.id || ''), String(body.email || '').trim().toLowerCase())
@@ -14966,6 +15027,13 @@ export class CrmApiRouter {
       }
       if (adminUserIdMatch && (method === 'PUT' || method === 'PATCH')) {
         const userId = decodeURIComponent(adminUserIdMatch[1]);
+        if (body.email !== undefined && body.email !== null && String(body.email).trim() !== '') {
+          const curTarget = this.repo.findRbacUserRecord(userId, '');
+          if (!curTarget || String(body.email).trim().toLowerCase() !== curTarget.email.toLowerCase()) {
+            const ev = validateIamUserEmail(body.email);
+            if (!ev.ok) return { status: 400, body: { error: ev.error, code: 'IAM_USER_EMAIL_INVALID' } };
+          }
+        }
         const pwCheckUpdate = checkAdminNewPassword(body, this.repo.findRbacUserRecord(userId, ''));
         if (!pwCheckUpdate.ok) {
           return { status: 400, body: { error: pwCheckUpdate.error, code: 'PASSWORD_TOO_SHORT' } };

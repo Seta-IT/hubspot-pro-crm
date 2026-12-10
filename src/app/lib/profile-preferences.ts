@@ -85,6 +85,17 @@ function asBool(value: unknown, fallback: boolean): boolean {
   return typeof value === 'boolean' ? value : fallback;
 }
 
+// CISO 10/12: mesmas regras de nome do PATCH /api/auth/me (sem controle/invisiveis nem HTML).
+// eslint-disable-next-line no-control-regex
+const NAME_CONTROL_CHARS = /[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028\u2029\u202a-\u202e]/;
+const NAME_HTML_CHARS = /[<>&"`]/;
+export const PROFILE_FULL_NAME_MIN = 2;
+export const PROFILE_FULL_NAME_MAX = 120;
+
+export function isSafePersonNamePart(value: string): boolean {
+  return !NAME_CONTROL_CHARS.test(value) && !NAME_HTML_CHARS.test(value);
+}
+
 function cleanNamePart(value: unknown, max = 80): string {
   return String(value || '')
     .trim()
@@ -168,6 +179,17 @@ export function parseProfilePreferencesPatch(body: unknown):
   }
   if (rec.firstName !== undefined && cleanNamePart(rec.firstName).length < 1) {
     return { ok: false, error: 'Informe o nome.', code: 'INVALID_PROFILE_PREFERENCES' };
+  }
+  for (const key of ['firstName', 'lastName'] as const) {
+    if (rec[key] !== undefined && typeof rec[key] !== 'string') {
+      return { ok: false, error: 'Nome inválido.', code: 'INVALID_PROFILE_PREFERENCES' };
+    }
+    if (typeof rec[key] === 'string' && !isSafePersonNamePart(cleanNamePart(rec[key]))) {
+      return { ok: false, error: 'O nome não pode ter caracteres de controle nem HTML.', code: 'INVALID_PROFILE_PREFERENCES' };
+    }
+  }
+  if (rec.phone !== undefined && typeof rec.phone !== 'string') {
+    return { ok: false, error: 'Telefone inválido.', code: 'INVALID_PROFILE_PREFERENCES' };
   }
   if (rec.language !== undefined && !PROFILE_LANGUAGES.includes(rec.language as ProfileLanguage)) {
     return { ok: false, error: 'Idioma não permitido. O STI HUB usa Português (Brasil).', code: 'INVALID_PROFILE_PREFERENCES' };

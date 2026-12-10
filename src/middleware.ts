@@ -10,6 +10,7 @@ import { claimsMayManageIam, isIamAdminRoute, isSelfProfileRoute } from './app/l
 import { isSensitiveProposalPath, SENSITIVE_PROPOSAL_HEADERS } from './app/lib/sensitive-paths';
 import { isCronOidcConfigured, looksLikeBearerJwt } from './app/lib/cron-oidc-config';
 import { evaluateOriginLock } from './app/lib/origin-lock';
+import { evaluateSameOriginWrite } from './app/lib/same-origin-writes';
 
 const PUBLIC_PATH_PREFIXES = [
   '/login',
@@ -415,6 +416,23 @@ export function middleware(req: NextRequest) {
         { status: 403 }
       ),
       originLock.code
+    );
+  }
+
+  // CISO 10/12: escritas de sessao em caminhos exatos (/api/me/*, decisao de tombstone) so do proprio
+  // site: Sec-Fetch-Site cross-site/same-site => 403 (CSRF, inclusive de outro subdominio).
+  const sameOrigin = evaluateSameOriginWrite({
+    pathname,
+    method: req.method,
+    secFetchSite: req.headers.get('sec-fetch-site'),
+  });
+  if (!sameOrigin.allowed) {
+    return applySecurityHeaders(
+      NextResponse.json(
+        { error: 'Requisição de escrita recusada: origem diferente do STI-hub.', code: sameOrigin.code },
+        { status: 403 }
+      ),
+      sameOrigin.code || 'CROSS_SITE_WRITE_BLOCKED'
     );
   }
 
