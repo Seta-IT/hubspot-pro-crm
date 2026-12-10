@@ -145,8 +145,35 @@ export function proposalListTotal(p: AnyP): number {
 export function gcIdOf(p: AnyP): string | null {
   const src = (p as any).gcSource;
   if (src && src.id) return String(src.id);
+  const exported = (p as any).gestaoClickOrcamentoId || (p as any).gestaoClickExport?.orcamentoId;
+  if (exported) return String(exported);
   const m = String(p.id || '').match(/^prop-gc-(\d+)$/);
   return m ? m[1] : null;
+}
+
+/**
+ * Grava só o id e o log da exportação STI-hub → GC no JSON já existente.
+ * Não substitui o restante da proposta (edição comercial concorrente permanece).
+ * Sem coluna nova: gc_id e data jsonb já existem.
+ */
+export async function persistProposalGcExportMarker(db: PgQ, proposal: AnyP): Promise<void> {
+  const id = String(proposal?.id || '').trim();
+  if (!id) return;
+  const gcId = gcIdOf(proposal);
+  const orcamentoId = (proposal as any).gestaoClickOrcamentoId ?? (proposal as any).gestaoClickExport?.orcamentoId ?? null;
+  const exp = (proposal as any).gestaoClickExport ?? null;
+  await db.query(
+    `UPDATE erp_proposals
+        SET gc_id = $2,
+            data = jsonb_set(
+              jsonb_set(COALESCE(data, '{}'::jsonb), '{gestaoClickOrcamentoId}', $3::jsonb, true),
+              '{gestaoClickExport}', $4::jsonb, true
+            ),
+            updated_at = NOW(),
+            row_version = row_version + 1
+      WHERE id = $1`,
+    [id, gcId, JSON.stringify(orcamentoId), JSON.stringify(exp)]
+  );
 }
 
 export function hashProposal(p: unknown): string {

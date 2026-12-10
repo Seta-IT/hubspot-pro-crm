@@ -1,0 +1,334 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import type { ErpCommercialProposal } from '../src/db/types';
+import { gcIdOf, persistProposalGcExportMarker } from '../src/db/proposal-store';
+import { postOrPutGestaoClickOrcamento } from '../src/modules/erp/gestaoclick-orcamento-write';
+import {
+  GC_EXPORT_EMITTER,
+  buildGcOrcamentoPayload,
+  flushProposalGcExportQueue,
+  gcExportBackoffMs,
+  mapProposalStatusToGcSituacao,
+  mergeImportedGcProposals,
+  planInitialGcExport,
+  proposalCameFromGestaoClick,
+  reprocessProposalGcExports,
+  runProposalGcExport,
+  runProposalGcExportCli,
+  sanitizeGcExportMessage,
+  setProposalGcExportAutoFlush,
+  type ProposalGcExportStore,
+} from '../src/modules/erp/proposal-gc-export';
+import { buildProposalCopyDraft } from '../src/app/lib/proposal-copy';
+import { createInMemoryRepository } from './helpers/legacy-proposal-fixtures';
+
+const SECRET = 'nota-interna-nao-vai-na-observacao-publica';
+
+function proposal(partial: Partial<ErpCommercialProposal> & { id: string }): ErpCommercialProposal {
+  return {
+    id: partial.id,
+    code: partial.code || '4745',
+    title: partial.title || 'Proposta 4745',
+    companyId: partial.companyId ?? 'comp-gc-55',
+    companyName: partial.companyName || 'Cliente Exemplo LTDA',
+    companyCnpj: partial.companyCnpj || '00.000.000/0001-91',
+    contactId: null,
+    contactName: partial.contactName || 'Ana',
+    careOf: partial.careOf || 'Ana',
+    dealId: null,
+    sellerName: partial.sellerName || 'Marcelo Mira',
+    status: partial.status || 'RASCUNHO',
+    contractMonths: partial.contractMonths ?? 12,
+    paymentCondition: partial.paymentCondition || '28 dias',
+    proposalDate: partial.proposalDate || '2026-12-10',
+    validUntil: partial.validUntil || '2026-12-20',
+    deliveryLeadTime: partial.deliveryLeadTime || '10 dias',
+    deliveryForecast: partial.deliveryForecast || '2026-12-18',
+    introductionText: partial.introductionText || 'Introdução comercial',
+    commercialNotes: partial.commercialNotes || 'Observação ao cliente',
+    technicalClauses: partial.technicalClauses || 'Cláusula técnica',
+    internalNotes: partial.internalNotes ?? SECRET,
+    shippingCost: partial.shippingCost ?? 80,
+    discountAmount: partial.discountAmount ?? 15,
+    discountPercentGlobal: partial.discountPercentGlobal ?? 2,
+    items: partial.items || [
+      {
+        id: 'it-1',
+        sku: '101',
+        description: 'Switch',
+        itemType: 'PRODUCT',
+        fiscalNature: 'VENDA_EQUIPAMENTO',
+        ncmOrServiceCode: '8517.62.59',
+        lineDetails: 'porta 24',
+        quantity: 2,
+        unitPrice: 100,
+        discountPercent: 10,
+        discountAmount: 5,
+        unit: 'UN',
+        isRecurring: false,
+        totalMonthly: 175,
+      },
+      {
+        id: 'it-2',
+        sku: 'srv-9',
+        description: 'Instalação',
+        itemType: 'SERVICE',
+        fiscalNature: 'SERVICO_TECNICO_TI_TELECOM',
+        ncmOrServiceCode: '01.07',
+        details: 'no térreo',
+        quantity: 1,
+        unitPrice: 200,
+        discountPercent: 0,
+        unit: 'SV',
+        isRecurring: false,
+        totalMonthly: 200,
+      },
+    ],
+    installments: partial.installments || [
+      { number: 1, dueDate: '2026-12-28', amount: 227.5, paymentMethod: 'Boleto' },
+      { number: 2, dueDate: '2027-01-27', amount: 227.5, paymentMethod: 'Boleto', notes: 'segunda' },
+    ],
+    monthlyRecurringTotal: 0,
+    oneTimeSetupTotal: 375,
+    totalContractValue: 455,
+    createdAt: partial.createdAt || '2026-12-10T12:00:00.000Z',
+    updatedAt: partial.updatedAt || '2026-12-10T12:00:00.000Z',
+    createdByServiceAccount: partial.createdByServiceAccount,
+    gestaoClickOrcamentoId: partial.gestaoClickOrcamentoId,
+    gestaoClickExport: partial.gestaoClickExport,
+    gcSource: partial.gcSource,
+  };
+}
+
+test('mapeamento STI-hub → orçamento GC, com nota interna só em observacoes_interna', () => {
+  const payload = buildGcOrcamentoPayload(
+    proposal({ id: 'prop-sti-4745', status: 'RASCUNHO', createdByServiceAccount: true }),
+    {
+      clienteId: '55',
+      catalog: [{ id: 'cat-1', gestaoClickId: '900', gestaoClickCode: 'srv-9' }],
+    }
+  );
+  assert.equal(payload.cliente_id, '55');
+  assert.equal(payload.nome_cliente, 'Cliente Exemplo LTDA');
+  assert.equal(payload.nome_vendedor, 'Marcelo Mira');
+  assert.equal(payload.nome_situacao, 'Em aberto');
+  assert.equal(payload.validade, '10 dias');
+  assert.equal(payload.previsao_entrega, '2026-12-18');
+  assert.equal(payload.data, '2026-12-10');
+  assert.equal(payload.valor_frete, 80);
+  assert.equal(payload.desconto_valor, 15);
+  assert.equal(payload.desconto_porcentagem, 2);
+  assert.equal(payload.numero_parcelas, 2);
+  assert.equal(payload.intervalo_dias, 30);
+  assert.equal(payload.loja_id, GC_EXPORT_EMITTER.lojaId);
+  assert.equal(payload.nome_loja, 'Matriz');
+  assert.equal(GC_EXPORT_EMITTER.cnpj, '14.806.925/0001-32');
+  assert.equal(payload.observacoes_interna, SECRET);
+  assert.equal(payload.introducao, 'Introdução comercial');
+  assert.match(String(payload.observacoes), /Observação ao cliente/);
+  assert.match(String(payload.observacoes), /Cláusula técnica/);
+  assert.equal(String(payload.observacoes).includes(SECRET), false);
+  assert.equal(String(payload.introducao).includes(SECRET), false);
+  const produtos = payload.produtos as Array<{ produto: Record<string, unknown> }>;
+  const servicos = payload.servicos as Array<{ servico: Record<string, unknown> }>;
+  assert.equal(produtos[0].produto.produto_id, '101');
+  assert.equal(produtos[0].produto.detalhes, 'porta 24');
+  assert.equal(produtos[0].produto.nome_produto, 'Switch');
+  assert.equal(servicos[0].servico.servico_id, '900');
+  assert.equal(servicos[0].servico.detalhes, 'no térreo');
+  assert.equal(JSON.stringify(payload).includes('dealId'), false);
+  assert.equal(mapProposalStatusToGcSituacao('CONCRETIZADA'), 'Concretizado');
+  assert.equal(mapProposalStatusToGcSituacao('RECUSADA'), 'Cancelado');
+  assert.equal(mapProposalStatusToGcSituacao('ENVIADA'), 'Em andamento');
+});
+
+test('não reexporta origem GC e a importação casa pelo id do GC', () => {
+  const imported = proposal({ id: 'prop-gc-4740', gcSource: { id: '4740' } });
+  const exported = proposal({ id: 'prop-sti-1', gestaoClickOrcamentoId: '4746' });
+  assert.equal(proposalCameFromGestaoClick(imported), true);
+  assert.equal(proposalCameFromGestaoClick(exported), false);
+  assert.equal(gcIdOf(exported), '4746');
+  assert.equal(gcIdOf(imported), '4740');
+  const incoming = proposal({ id: 'prop-gc-4746' });
+  const added = mergeImportedGcProposals([exported, imported], [incoming, proposal({ id: 'prop-gc-9999' })]);
+  assert.deepEqual(added.map((p) => p.id), ['prop-gc-9999']);
+  const plan = planInitialGcExport([
+    imported,
+    exported,
+    proposal({ id: 'prop-sti-2', code: '4747', createdByServiceAccount: true, internalNotes: '' }),
+    proposal({ id: 'prop-sti-3', gestaoClickOrcamentoId: '4746' }),
+  ]);
+  assert.deepEqual(plan.exportable.map((p) => p.id), ['prop-sti-1', 'prop-sti-2']);
+  assert.equal(plan.exportable[0].action, 'UPDATE');
+  assert.equal(plan.exportable[1].action, 'CREATE');
+  assert.ok(plan.skipped.some((s) => s.id === 'prop-gc-4740'));
+  assert.ok(plan.skipped.some((s) => s.reason.includes('já visto')));
+});
+
+test('criar e salvar enfileira, grava o id e o segundo envio é PUT; falha não derruba o save', async () => {
+  setProposalGcExportAutoFlush(false);
+  const repo = createInMemoryRepository();
+  const created = repo.createProposal({
+    title: 'Rascunho do assistente',
+    companyName: 'Cliente Novo',
+    companyId: 'comp-gc-77',
+    status: 'RASCUNHO',
+    createdByServiceAccount: true,
+    internalNotes: SECRET,
+    sellerName: 'Evelyn',
+    items: [],
+  } as never);
+  assert.equal(created.createdByServiceAccount, true);
+  assert.equal(created.status, 'RASCUNHO');
+  assert.equal(created.gestaoClickExport?.status, 'PENDING');
+  assert.equal(created.gestaoClickExport?.origin, 'STI_HUB');
+
+  const calls: Array<{ method: string; path: string }> = [];
+  const store: ProposalGcExportStore = {
+    getProposal: (id) => repo.listProposals().find((p) => p.id === id) || null,
+    listProposals: () => repo.listProposals(),
+    lookupsFor: () => ({ clienteId: '77', catalog: [] }),
+    recordProposalGcExport: (id, state, orcamentoId) => repo.recordProposalGcExport(id, state, orcamentoId),
+  };
+  const transport = async (req: { method: 'POST' | 'PUT'; path: string; body: Record<string, unknown> }) => {
+    calls.push({ method: req.method, path: req.path });
+    assert.equal(req.body.observacoes_interna, SECRET);
+    assert.equal(String(req.body.observacoes || '').includes(SECRET), false);
+    if (req.method === 'POST') return { ok: true, status: 201, id: '88001', message: 'criado' };
+    return { ok: true, status: 200, id: '88001', message: 'atualizado' };
+  };
+  const first = await runProposalGcExport(store, created.id, { transport, force: true });
+  assert.equal(first.action, 'SYNCED');
+  assert.equal(calls[0].method, 'POST');
+  assert.equal(calls[0].path, '/orcamentos');
+  const saved = repo.listProposals().find((p) => p.id === created.id)!;
+  assert.equal(saved.gestaoClickOrcamentoId, '88001');
+  assert.equal(saved.gestaoClickExport?.status, 'SYNCED');
+  assert.match(saved.gestaoClickExport?.log.at(-1)?.message || '', /88001/);
+
+  repo.updateProposal(created.id, { title: 'Rascunho revisado', internalNotes: SECRET });
+  const second = await runProposalGcExport(store, created.id, { transport, force: true });
+  assert.equal(second.action, 'SYNCED');
+  assert.equal(calls[1].method, 'PUT');
+  assert.equal(calls[1].path, '/orcamentos/88001');
+  assert.equal(repo.listProposals().filter((p) => p.gestaoClickOrcamentoId === '88001').length, 1);
+
+  const thrown = repo.createProposal({ title: 'Nao pode falhar', companyName: 'Outra', items: [] } as never);
+  const boom = await runProposalGcExport(store, thrown.id, {
+    force: true,
+    transport: async () => {
+      throw new Error('access-token=segredo-super-longo-de-teste');
+    },
+  });
+  assert.equal(boom.action, 'FAILED');
+  assert.equal(repo.listProposals().some((p) => p.id === thrown.id), true);
+  const failed = repo.listProposals().find((p) => p.id === thrown.id)!;
+  assert.equal(failed.gestaoClickExport?.status, 'FAILED');
+  assert.equal(JSON.stringify(failed.gestaoClickExport).includes('segredo'), false);
+  assert.ok(failed.gestaoClickExport?.nextRetryAt);
+  assert.equal(gcExportBackoffMs(1), 5_000);
+
+  const early = await runProposalGcExport(store, thrown.id, {
+    transport: async () => {
+      throw new Error('nao deveria');
+    },
+    now: new Date(Date.parse(failed.gestaoClickExport!.nextRetryAt!) - 1000),
+  });
+  assert.equal(early.action, 'WAIT');
+  const retryStore: ProposalGcExportStore = {
+    ...store,
+    listProposals: () => repo.listProposals().filter((p) => p.id === thrown.id),
+  };
+  const again = await reprocessProposalGcExports(retryStore, {
+    force: true,
+    transport: async () => ({ ok: true, status: 201, id: '88002', message: 'ok' }),
+  });
+  assert.ok(again.some((r) => r.action === 'SYNCED'));
+  assert.equal(sanitizeGcExportMessage('secret-access-token=abc123'), 'secret-access-token=[redacted]');
+});
+
+test('proposta vinda do GC não entra na fila e o cliente não troca o id', () => {
+  const repo = createInMemoryRepository();
+  const gc = repo.listProposals().find((p) => String(p.id).startsWith('prop-gc-'));
+  assert.ok(gc);
+  const updated = repo.updateProposal(gc!.id, { title: 'Editada', gestaoClickOrcamentoId: 'hack', internalNotes: 'sigilo' } as never)!;
+  assert.equal(updated.gestaoClickExport?.status, 'SKIPPED');
+  assert.equal(updated.gestaoClickExport?.origin, 'GESTAOCLICK');
+  assert.notEqual(updated.gestaoClickOrcamentoId, 'hack');
+  const copy = buildProposalCopyDraft(updated, { nextCode: '5000', newId: 'prop-copia' });
+  assert.equal(copy.gestaoClickOrcamentoId, undefined);
+  assert.equal((copy as unknown as { gcSource?: unknown }).gcSource, undefined);
+  assert.equal(copy.gestaoClickExport, undefined);
+});
+
+test('dry-run não chama transporte nem a rede', async () => {
+  let fetchCalls = 0;
+  const original = globalThis.fetch;
+  globalThis.fetch = (async () => {
+    fetchCalls += 1;
+    return new Response('{}', { status: 200 });
+  }) as typeof fetch;
+  try {
+    const blocked = await postOrPutGestaoClickOrcamento({ method: 'POST', path: '/orcamentos', body: { a: 1 } });
+    assert.equal(blocked.ok, false);
+    assert.equal(fetchCalls, 0);
+    const repo = createInMemoryRepository();
+    const created = repo.createProposal({ title: 'Dry', companyName: 'C', items: [] } as never);
+    const store: ProposalGcExportStore = {
+      getProposal: (id) => repo.listProposals().find((p) => p.id === id) || null,
+      listProposals: () => repo.listProposals(),
+      lookupsFor: () => ({}),
+      recordProposalGcExport: () => {
+        throw new Error('dry-run não grava');
+      },
+    };
+    const dry = await runProposalGcExport(store, created.id, {
+      dryRun: true,
+      force: true,
+      transport: async () => {
+        throw new Error('dry-run não envia');
+      },
+    });
+    assert.equal(dry.action, 'DRY_RUN');
+    assert.equal(dry.payload?.nome_loja, 'Matriz');
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gc-export-'));
+    const file = path.join(dir, 'propostas.json');
+    fs.writeFileSync(file, JSON.stringify([proposal({ id: 'prop-file-1', code: '4745' }), proposal({ id: 'prop-gc-1' })]));
+    const code = await runProposalGcExportCli(['--dry-run', '--file', file]);
+    assert.equal(code, 0);
+    assert.equal(fetchCalls, 0);
+    await flushProposalGcExportQueue();
+  } finally {
+    globalThis.fetch = original;
+    setProposalGcExportAutoFlush(null);
+  }
+});
+
+test('marcador na tabela só atualiza o JSON da exportação', async () => {
+  const calls: Array<{ sql: string; params: unknown[] }> = [];
+  const db = {
+    query: async (sql: string, params?: unknown[]) => {
+      calls.push({ sql, params: params || [] });
+      return { rows: [] };
+    },
+  };
+  await persistProposalGcExportMarker(db, proposal({
+    id: 'prop-sti-4745',
+    gestaoClickOrcamentoId: '88001',
+    gestaoClickExport: {
+      origin: 'STI_HUB',
+      status: 'SYNCED',
+      orcamentoId: '88001',
+      attempts: 0,
+      log: [{ at: '2026-12-10T12:00:00.000Z', ok: true, action: 'CREATE', message: 'ok' }],
+    },
+  }));
+  assert.match(calls[0].sql, /UPDATE erp_proposals/);
+  assert.match(calls[0].sql, /gestaoClickOrcamentoId/);
+  assert.equal(calls[0].params[0], 'prop-sti-4745');
+  assert.equal(calls[0].params[1], '88001');
+  assert.equal(calls[0].sql.includes('DELETE'), false);
+});

@@ -1060,6 +1060,40 @@ export interface ErpProposalVersionEntry {
   snapshot: ErpProposalVersionSnapshot;
 }
 
+/** Fila da exportação STI-hub → GestãoClick, gravada no JSON da proposta. */
+export interface ErpProposalGcExportState {
+  /** STI_HUB = criada aqui. GESTAOCLICK = importada; não volta para o GC. */
+  origin: 'STI_HUB' | 'GESTAOCLICK';
+  status: 'PENDING' | 'SYNCED' | 'FAILED' | 'SKIPPED';
+  /** Id do orçamento no GestãoClick. Ausente até o primeiro POST. */
+  orcamentoId?: string | null;
+  attempts: number;
+  nextRetryAt?: string | null;
+  lastAttemptAt?: string | null;
+  lastSuccessAt?: string | null;
+  lastError?: string | null;
+  log: ErpProposalGcExportLogEntry[];
+}
+
+export interface ErpProposalGcExportLogEntry {
+  at: string;
+  ok: boolean;
+  action: 'CREATE' | 'UPDATE' | 'SKIP' | 'DRY_RUN';
+  httpStatus?: number;
+  message: string;
+}
+
+/** Origem GestãoClick, preenchida só na importação. Não usar para propostas criadas no STI-hub. */
+export interface ErpProposalGcSource {
+  id: string;
+  codigo?: string;
+  clienteId?: string | null;
+  hash?: string | null;
+  situacao?: string;
+  valor_total?: number;
+  importadoEm?: string;
+}
+
 export interface ErpCommercialProposal {
   id: string;
   code: string;
@@ -1142,6 +1176,12 @@ export interface ErpCommercialProposal {
   sellerUserId?: string;
   /** Gravado só pelo servidor quando a conta de serviço cria a proposta. */
   createdByServiceAccount?: boolean;
+  /** Id do orçamento no GestãoClick depois da exportação. Não indica origem. */
+  gestaoClickOrcamentoId?: string | null;
+  /** Fila, log e retry da exportação para o GestãoClick. O cliente não grava este campo. */
+  gestaoClickExport?: ErpProposalGcExportState;
+  /** Presente só quando a proposta veio do GestãoClick. */
+  gcSource?: ErpProposalGcSource;
   /** Aberturas do link público pelo cliente (não conta sessão interna nem pré-visualização). */
   firstViewedAt?: string | null;
   lastViewedAt?: string | null;
