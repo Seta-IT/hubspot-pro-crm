@@ -1693,7 +1693,18 @@ export class CrmRepository {
         })
       : incomingCompanies;
     upsertCollection(this.state.companies, companiesForUpsert, deletedCompanies);
-    upsertCollection(this.state.contacts, this.canonicalizeJournalIds(this.state.contacts, journal.upsertedContacts), deletedContacts);
+    // Carteira lote 2 (CISO 10/12): as rotas devolvem customProperties do contato só com a
+    // allowlist; o eco do navegador faz merge (nunca apaga chave que o cliente não recebeu).
+    const incomingContacts = this.canonicalizeJournalIds(this.state.contacts, journal.upsertedContacts);
+    const contactsForUpsert = Array.isArray(incomingContacts)
+      ? incomingContacts.map((c) => {
+          if (!c || !c.id) return c;
+          const existing = this.state.contacts.find((x) => x.id === c.id);
+          if (!existing) return c;
+          return { ...c, customProperties: { ...(existing.customProperties || {}), ...(c.customProperties || {}) } };
+        })
+      : incomingContacts;
+    upsertCollection(this.state.contacts, contactsForUpsert, deletedContacts);
     upsertCollection(this.state.pipelines, journal.upsertedPipelines);
     upsertCollection(this.state.deals, this.canonicalizeJournalIds(this.state.deals, journal.upsertedDeals), deletedDeals);
     if (!this.state.serviceTickets) this.state.serviceTickets = [];

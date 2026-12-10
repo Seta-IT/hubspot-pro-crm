@@ -47,7 +47,7 @@ export function parseContactRecordDeepLink(search: string): string | null {
 // (customProperties.additionalEmails; também lê hs_additional_emails do HubSpot).
 // ----------------------------------------------------------------------------
 export const ADDITIONAL_EMAILS_KEY = 'additionalEmails';
-const LEGACY_EMAIL_KEYS = ['hs_additional_emails', 'additional_emails', 'emails', 'email2', 'workEmail', 'work_email'] as const;
+export const LEGACY_EMAIL_KEYS = ['hs_additional_emails', 'additional_emails', 'emails', 'email2', 'workEmail', 'work_email'] as const;
 
 type EmailContactLike = { email?: string | null; customProperties?: Record<string, unknown> | null };
 

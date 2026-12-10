@@ -31,7 +31,7 @@ export type AssocDealLike = {
   stageId?: string | null;
 };
 
-const PHONE_PROP_KEYS = ['phone', 'telefone', 'mobile', 'mobilePhone', 'whatsappPhone'] as const;
+export const PHONE_PROP_KEYS = ['phone', 'telefone', 'mobile', 'mobilePhone', 'whatsappPhone'] as const;
 
 function firstNonEmpty(...values: Array<string | null | undefined>): string {
   for (const v of values) {
