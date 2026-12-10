@@ -41,6 +41,7 @@ import { countValidContractProducts } from '../modules/erp/contract-form-validat
 // ============================================================================
 
 import { ClientDurableJournal, CrmRepository, getRepository, normalizeSearchText } from '../db/repository';
+import { refKey } from '../db/record-id-guard';
 import { DEAL_ASSOC_KEYS, readAssocIds } from '../app/lib/association-panel';
 import {
   checkPostgresHealth,
@@ -3568,6 +3569,7 @@ export class CrmApiRouter {
         }
       }
     }
+    this.sanitizeContactJournalUpserts(sanitizedJournal, query, ctx, resource);
     const deletionsDropped = this.sanitizeJournalDeletions(sanitizedJournal, query, ctx, resource, priv.allowed);
     const rec: { reconciled: boolean; appliedCount: number; fiscalDropped?: number; tombstoneBlocked?: number; deletionsDropped?: number } =
       this.repo.reconcileClientState(sanitizedJournal, { canIssueFiscalDocuments: priv.allowed });
@@ -3590,6 +3592,84 @@ export class CrmApiRouter {
       }
     }
     return rec;
+  }
+
+  /**
+   * Carteira lote 2 (CISO 10/12): contatos do journal do navegador seguem as MESMAS regras de
+   * POST/PATCH /api/contacts. Sessão HTTP sem CRM: nenhum contato do journal é gravado. Escopo
+   * restrito: contato de outro dono (id exato ou só na caixa) é descartado; dono nunca muda pelo
+   * journal (existente mantém o dono; novo nasce do usuário da sessão); empresa nova de outra
+   * carteira descarta o item. Admin/TODOS, interno e chamada em processo sem HTTP: sem mudança.
+   */
+  private sanitizeContactJournalUpserts(
+    journal: ClientDurableJournal,
+    query: Record<string, string | undefined>,
+    ctx: { trustedInternal: boolean; serviceAccount?: boolean },
+    resource: string
+  ): number {
+    const incoming = journal.upsertedContacts;
+    if (!Array.isArray(incoming) || incoming.length === 0) return 0;
+    if (ctx.trustedInternal || ctx.serviceAccount) return 0;
+    if (query._fromHttpBridge !== '1' && !query._sessionToken) return 0; // chamada em processo, sem HTTP
+    const guard = this.crmActivityRowGuard(query, ctx, {});
+    let dropped = 0;
+    if (!guard.ok) {
+      dropped = incoming.length;
+      journal.upsertedContacts = [];
+    } else if (guard.restricted && guard.actor) {
+      const actor = guard.actor;
+      const all = this.repo.listContacts();
+      const kept: Contact[] = [];
+      for (const raw of incoming) {
+        if (!raw || typeof raw !== 'object' || typeof raw.id !== 'string' || !raw.id.trim()) continue;
+        const key = refKey(raw.id);
+        const matches = all.filter((c) => refKey(c.id) === key);
+        if (matches.some((c) => !isOwnedBy(c.ownerId, actor))) {
+          dropped++;
+          continue;
+        }
+        const existing = matches.length === 1 ? matches[0] : null;
+        const item = { ...raw } as Contact & Record<string, unknown>;
+        const links = this.contactBodyCompanyLinks(item, existing);
+        if (links.some((link) => this.rejectContactCompanyLinkOutsideCarteira(guard, link) !== null)) {
+          dropped++;
+          continue;
+        }
+        const cp = { ...((item.customProperties as Record<string, unknown>) || {}) };
+        if (existing) {
+          item.ownerId = existing.ownerId;
+          item.ownerName = existing.ownerName;
+          const ownerCp = (existing.customProperties || {}).ownerName;
+          if (ownerCp !== undefined) cp.ownerName = ownerCp;
+          else delete cp.ownerName;
+        } else {
+          item.ownerId = actor.id;
+          item.ownerName = actor.name || actor.email;
+          cp.ownerName = item.ownerName;
+        }
+        item.customProperties = cp;
+        kept.push(item);
+      }
+      journal.upsertedContacts = kept;
+    }
+    if (dropped > 0) {
+      try {
+        this.repo.appendSecurityAuditLog({
+          actorEmail: guard.ok && guard.actor ? guard.actor.email : 'desconhecido',
+          actorName: guard.ok && guard.actor ? guard.actor.name : 'desconhecido',
+          actorRole: 'sessao',
+          action: 'CRM_CONTACT_JOURNAL_DENIED',
+          module: 'CRM',
+          resource: `journal ${resource}`.slice(0, 200),
+          status: 'BLOCKED',
+          ipAddress: String(query._clientIp || 'sem-ip').slice(0, 64),
+          details: `Journal: ${dropped} contato(s) descartado(s) (fora da carteira, sem módulo CRM ou empresa de outra carteira).`,
+        });
+      } catch {
+        // auditoria nunca derruba a resposta
+      }
+    }
+    return dropped;
   }
 
   /**

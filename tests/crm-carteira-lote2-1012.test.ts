@@ -419,3 +419,54 @@ describe('(5) GET /api/tasks/:id com no-store', () => {
     assert.ok(denied.status === 401 || denied.status === 403, String(denied.status));
   });
 });
+
+describe('(2b) journal do navegador nos contatos (mesmas regras do POST/PATCH)', () => {
+  const future = (ms = 60_000) => new Date(Date.now() + ms).toISOString();
+  const reconcile = (s: ReturnType<typeof setup>, token: string | undefined, journal: Record<string, unknown>) =>
+    s.call('POST', '/api/state/reconcile', token, { journal });
+
+  it('escopo restrito: contato de outro dono (id exato ou só na caixa) não é sobrescrito', async () => {
+    const s = setup();
+    const victim = s.repo.getContactById(s.cB.id)!;
+    await reconcile(s, s.A.token, { upsertedContacts: [{ ...victim, firstName: 'HACK', ownerId: s.A.u.id, updatedAt: future() }] });
+    await reconcile(s, s.A.token, { upsertedContacts: [{ ...victim, id: victim.id.toUpperCase(), firstName: 'HACK2', updatedAt: future(120_000) }] });
+    const after = s.repo.getContactById(s.cB.id)!;
+    assert.equal(after.firstName, 'C2B');
+    assert.equal(after.ownerId, s.B.u.id);
+    const logs = s.repo.listSecurityAuditLogs(500).logs;
+    assert.ok(logs.some((l) => l.action === 'CRM_CONTACT_JOURNAL_DENIED'));
+  });
+
+  it('escopo restrito: o próprio contato atualiza, mas o dono não muda; novo nasce do usuário da sessão', async () => {
+    const s = setup();
+    const mine = s.repo.getContactById(s.cA.id)!;
+    await reconcile(s, s.A.token, {
+      upsertedContacts: [
+        { ...mine, jobTitle: 'Via journal', ownerId: s.B.u.id, ownerName: 'Vendedor B2', updatedAt: future() },
+        { ...mine, id: 'cont-journal-novo-c2', email: 'novo.journal@cart2a.com.br', ownerId: s.B.u.id, ownerName: 'Vendedor B2', updatedAt: future() },
+      ],
+    });
+    const after = s.repo.getContactById(s.cA.id)!;
+    assert.equal(after.jobTitle, 'Via journal');
+    assert.equal(after.ownerId, s.A.u.id);
+    const created = s.repo.getContactById('cont-journal-novo-c2')!;
+    assert.ok(created);
+    assert.equal(created.ownerId, s.A.u.id);
+  });
+
+  it('escopo restrito: mover o próprio contato para empresa de outra carteira pelo journal é descartado', async () => {
+    const s = setup();
+    const mine = s.repo.getContactById(s.cA.id)!;
+    await reconcile(s, s.A.token, { upsertedContacts: [{ ...mine, companyId: s.coB.id, updatedAt: future() }] });
+    assert.equal(s.repo.getContactById(s.cA.id)!.companyId, s.coA.id);
+  });
+
+  it('sessão sem CRM não grava contato pelo journal; admin/TODOS seguem como antes', async () => {
+    const s = setup();
+    const victim = s.repo.getContactById(s.cB.id)!;
+    await reconcile(s, s.ErpOnly.token, { upsertedContacts: [{ ...victim, firstName: 'ERP', updatedAt: future() }] });
+    assert.equal(s.repo.getContactById(s.cB.id)!.firstName, 'C2B');
+    await reconcile(s, s.Todos.token, { upsertedContacts: [{ ...victim, firstName: 'PorTodos', updatedAt: future(120_000) }] });
+    assert.equal(s.repo.getContactById(s.cB.id)!.firstName, 'PorTodos');
+  });
+});

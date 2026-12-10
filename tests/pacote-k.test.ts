@@ -305,6 +305,8 @@ describe('Pacote K: journal de contratos (numero) e de contatos/empresas/negocio
   });
 
   it('contato/empresa/negocio com id em outra caixa nao criam registro novo e atualizam o proprio registro; ambiguo e descartado', async () => {
+    // Carteira lote 2 (10/12): o journal de contatos segue a carteira; o teste de caixa do id usa a
+    // sessão de admin (escopo TODOS), sem mudar o que verifica.
     const repo = createInMemoryRepository();
     const router = new CrmApiRouter(repo);
     const ct = repo.listContacts()[0];
@@ -313,7 +315,7 @@ describe('Pacote K: journal de contratos (numero) e de contatos/empresas/negocio
     const n = { c: repo.listContacts().length, co: repo.listCompanies().length, d: repo.listDeals().length };
     const others = repo.listContacts().slice(1).map((c) => JSON.stringify(c));
     const r = await router.dispatch({
-      method: 'POST', path: '/api/state/reconcile', query: S(), body: { journal: {
+      method: 'POST', path: '/api/state/reconcile', query: A(), body: { journal: {
         upsertedContacts: [{ ...ct, id: ` ${ct.id.toUpperCase()} `, jobTitle: 'Cargo K', updatedAt: later() }, { ...ct, id: ct.id.toUpperCase(), updatedAt: later() }],
         upsertedCompanies: [{ ...co, id: co.id.toUpperCase(), updatedAt: later() }],
         upsertedDeals: [{ ...dl, id: dl.id.toUpperCase(), updatedAt: later() }],
@@ -327,7 +329,7 @@ describe('Pacote K: journal de contratos (numero) e de contatos/empresas/negocio
     assert.ok(repo.listContacts().some((c) => c.id === ct.id), 'id canonico preservado');
     assert.deepEqual(repo.listContacts().filter((c) => c.id !== ct.id).map((c) => JSON.stringify(c)).sort(), others.sort(), 'nenhum outro contato sobreposto');
     // Novo id (sem colisao) continua criando; repetido em outra caixa no mesmo lote vira um so.
-    await router.dispatch({ method: 'POST', path: '/api/state/reconcile', query: S(), body: { journal: { upsertedContacts: [
+    await router.dispatch({ method: 'POST', path: '/api/state/reconcile', query: A(), body: { journal: { upsertedContacts: [
       { ...ct, id: 'cont-k-novo', email: 'k@example.com', updatedAt: later() }, { ...ct, id: 'CONT-K-NOVO', email: 'k@example.com', updatedAt: later() },
     ] } } });
     assert.equal(repo.listContacts().length, n.c + 1);
@@ -335,7 +337,7 @@ describe('Pacote K: journal de contratos (numero) e de contatos/empresas/negocio
     const st = repo.getState();
     st.contacts.push({ ...structuredClone(st.contacts[0]), id: 'cont-amb-k' }, { ...structuredClone(st.contacts[0]), id: 'CONT-AMB-K' });
     const snap = JSON.stringify(st.contacts.filter((c) => c.id.toLowerCase() === 'cont-amb-k'));
-    await router.dispatch({ method: 'POST', path: '/api/state/reconcile', query: S(), body: { journal: { upsertedContacts: [{ ...ct, id: 'Cont-Amb-K', jobTitle: 'X', updatedAt: later() }] } } });
+    await router.dispatch({ method: 'POST', path: '/api/state/reconcile', query: A(), body: { journal: { upsertedContacts: [{ ...ct, id: 'Cont-Amb-K', jobTitle: 'X', updatedAt: later() }] } } });
     assert.equal(JSON.stringify(repo.getState().contacts.filter((c) => c.id.toLowerCase() === 'cont-amb-k')), snap);
   });
 });
