@@ -133,6 +133,13 @@ describe('assistente — rotas de edição (home ?tela=)', () => {
     assert.ok(proposalFlowNavigation(search));
   });
 
+  it('a home não deixa o deep link do assistente roubar a página CRM da empresa', () => {
+    const page = fs.readFileSync(path.join(process.cwd(), 'src/app/page.tsx'), 'utf8');
+    assert.match(page, /crmRecordPage/);
+    assert.match(page, /CRM_COMPANY_RECORD/);
+    assert.match(page, /systemHasAccess\('CHAMADOS', access\)/);
+  });
+
   it('a home e o painel leem o deep link e renderizam as ações depois do Confirmar', () => {
     const page = fs.readFileSync(path.join(process.cwd(), 'src/app/page.tsx'), 'utf8');
     assert.match(page, /parseRegistroDeepLink\(window\.location\.search\)/);
