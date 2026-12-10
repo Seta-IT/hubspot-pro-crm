@@ -5716,8 +5716,8 @@ export class CrmApiRouter {
   private static readonly CLIENT_EDITABLE_PROPOSAL_FIELDS: ReadonlySet<string> = new Set([
     'title', 'serviceType', 'budgetType', 'storeName', 'salesChannel', 'costCenter', 'chartOfAccounts',
     'proposalDate', 'deliveryLeadTime', 'deliveryForecast', 'careOf', 'introductionText', 'internalNotes',
-    'shippingCost', 'shippingCarrier', 'deliveryAddress', 'discountPercentGlobal',
-    'installments', 'companyId', 'companyName', 'contactId',
+    'shippingCost', 'shippingCarrier', 'deliveryAddress', 'discountPercentGlobal', 'productsSubtotal',
+    'servicesSubtotal', 'installments', 'companyId', 'companyName', 'contactId',
     'contactName', 'contactEmail', 'dealId', 'sellerName', 'sellerEmail', 'sellerPhone', 'status',
     'modality', 'templateStyle', 'setupFee', 'slaTier', 'slaResponseHours', 'slaAvailabilityPercent',
     'deliveryDays', 'warrantyTerms', 'technicalScopeNotes', 'readjustmentIndex', 'discountAmount',

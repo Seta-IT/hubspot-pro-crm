@@ -191,12 +191,11 @@ describe('Lote 2: busca encontra valmir.deus@la.nec.com (sem acento, inclusive e
 });
 
 describe('Lote 2: fichas reutilizam o dock e anexos ficam desabilitados sem Blob', () => {
-  it('Contact, Company e Ticket passam a usar RecordActivityDock e o painel de associação', () => {
+  it('Contact, Company e Ticket passam a usar RecordActivityDock e o painel de associação (ficha do Negócio mantém o desenho da main)', () => {
     for (const file of [
       'src/app/components/ContactDetailDrawer.tsx',
       'src/app/components/ContactsCompaniesTab.tsx',
       'src/app/components/ServiceDeskTab.tsx',
-      'src/app/components/DealRecordDrawer.tsx',
     ]) {
       const text = src(file);
       assert.match(text, /RecordActivityDock/, file);

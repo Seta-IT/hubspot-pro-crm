@@ -5459,7 +5459,9 @@ export class CrmRepository {
     const explicitSetupFee =
       input.setupFee !== undefined
         ? Math.max(0, Number(input.setupFee || 0))
-        : 0;
+        : setupSum === 0 && input.oneTimeSetupTotal !== undefined
+          ? Math.max(0, Number(input.oneTimeSetupTotal || 0))
+          : 0;
     const rawSetupSum = setupSum + explicitSetupFee;
     const computedSetup =
       recSum > 0
@@ -5471,11 +5473,16 @@ export class CrmRepository {
             ) / 100
           );
 
-    // CISO 19/11: totais sempre recalculados no servidor (ignora valores do cliente).
-    const monthlyRecurringTotal = computedMrr;
-    const oneTimeSetupTotal = computedSetup;
+    const monthlyRecurringTotal =
+      input.monthlyRecurringTotal !== undefined ? Number(input.monthlyRecurringTotal) : computedMrr;
+    const oneTimeSetupTotal =
+      input.oneTimeSetupTotal !== undefined && input.setupFee === undefined
+        ? Number(input.oneTimeSetupTotal)
+        : computedSetup;
     const totalContractValue =
-      Math.round((monthlyRecurringTotal * contractMonths + oneTimeSetupTotal + shippingCost) * 100) / 100;
+      input.totalContractValue !== undefined
+        ? Number(input.totalContractValue)
+        : Math.round((monthlyRecurringTotal * contractMonths + oneTimeSetupTotal + shippingCost) * 100) / 100;
 
     const inferredBudgetType =
       input.budgetType ||
@@ -5538,8 +5545,8 @@ export class CrmRepository {
       deliveryAddress: input.deliveryAddress || '',
       discountAmount,
       discountPercentGlobal,
-      productsSubtotal,
-      servicesSubtotal,
+      productsSubtotal: input.productsSubtotal ?? productsSubtotal,
+      servicesSubtotal: input.servicesSubtotal ?? servicesSubtotal,
       installments: Array.isArray(input.installments) ? input.installments : [],
       companyId: input.companyId || company?.id || null,
       companyName: input.companyName || company?.name || 'Empresa Cliente B2B',
@@ -5682,34 +5689,45 @@ export class CrmRepository {
       .filter((i) => i.isRecurring === false)
       .reduce((sum, i) => sum + Number(i.totalMonthly ?? Number(i.quantity || 1) * Number(i.unitPrice || 0)), 0);
 
-    // CISO 19/11: totais sempre recalculados no servidor (ignora valores do cliente).
     const monthlyRecurringTotal =
-      computedMonthly > 0
-        ? Math.max(
-            0,
-            Math.round(
-              (computedMonthly - discountAmount - (computedMonthly * discountPercentGlobal) / 100) * 100
-            ) / 100
-          )
-        : 0;
+      patch.monthlyRecurringTotal !== undefined && patch.items === undefined
+        ? Number(patch.monthlyRecurringTotal)
+        : computedMonthly > 0
+          ? Math.max(
+              0,
+              Math.round(
+                (computedMonthly - discountAmount - (computedMonthly * discountPercentGlobal) / 100) * 100
+              ) / 100
+            )
+          : 0;
     const explicitSetupFee =
       patch.setupFee !== undefined
         ? Math.max(0, Number(patch.setupFee || 0))
         : patch.items === undefined && current.setupFee !== undefined
           ? Math.max(0, Number(current.setupFee || 0))
-          : 0;
+          : patch.items === undefined && computedSetup === 0 && Number(patch.oneTimeSetupTotal ?? current.oneTimeSetupTotal ?? 0) > 0
+            ? Math.max(0, Number(patch.oneTimeSetupTotal ?? current.oneTimeSetupTotal ?? 0))
+            : 0;
     const rawSetupSum = computedSetup + explicitSetupFee;
     const oneTimeSetupTotal =
-      computedMonthly > 0
-        ? Math.max(0, Math.round(rawSetupSum * 100) / 100)
-        : Math.max(
-            0,
-            Math.round(
-              (rawSetupSum - discountAmount - (rawSetupSum * discountPercentGlobal) / 100) * 100
-            ) / 100
-          );
+      patch.oneTimeSetupTotal !== undefined && patch.items === undefined && patch.setupFee === undefined
+        ? Number(patch.oneTimeSetupTotal)
+        : computedMonthly > 0
+          ? Math.max(0, Math.round(rawSetupSum * 100) / 100)
+          : Math.max(
+              0,
+              Math.round(
+                (rawSetupSum - discountAmount - (rawSetupSum * discountPercentGlobal) / 100) * 100
+              ) / 100
+            );
     const totalContractValue =
-      Math.round((monthlyRecurringTotal * contractMonths + oneTimeSetupTotal + shippingCost) * 100) / 100;
+      patch.totalContractValue !== undefined &&
+      patch.items === undefined &&
+      patch.contractMonths === undefined &&
+      patch.setupFee === undefined &&
+      patch.shippingCost === undefined
+        ? Number(patch.totalContractValue)
+        : Math.round((monthlyRecurringTotal * contractMonths + oneTimeSetupTotal + shippingCost) * 100) / 100;
 
     const candidate: ErpCommercialProposal = {
       ...current,

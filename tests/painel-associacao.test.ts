@@ -232,10 +232,8 @@ describe('Janelas de atividade', () => {
 
   it('ficha do negocio usa o painel novo; seletor antigo removido', () => {
     const drawer = src('src', 'app', 'components', 'DealRecordDrawer.tsx');
-    const dock = src('src', 'app', 'components', 'RecordActivityDock.tsx');
     assert.ok(drawer.includes('<AssociationSidePanel'));
-    assert.ok(drawer.includes('<RecordActivityDock'));
-    assert.ok(dock.includes('<NoteWindow') && dock.includes('<TaskWindow') && dock.includes('<MeetingSchedulerModal') && dock.includes('<MoreActivitiesMenu'));
+    assert.ok(drawer.includes('<NoteWindow') && drawer.includes('<TaskWindow') && drawer.includes('<MeetingSchedulerModal') && drawer.includes('<MoreActivitiesMenu'));
     assert.equal(existsSync(join(process.cwd(), 'src', 'app', 'components', 'DealAssociationPicker.tsx')), false);
   });
 });
