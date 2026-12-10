@@ -197,6 +197,8 @@ describe('workflow de compra — regras duras', () => {
     assert.equal(code(() => setPurchaseTaskDone(c.workflow, c.tasks, apTask.id, true, AGENTE)), 'HUMAN_REQUIRED');
     const insp = { ...c.workflow, stage: 'INSPECAO' as const };
     assert.equal(code(() => movePurchaseStage(insp, 'CONCLUIDO', undefined, HUMANO, { tasks: c.tasks, licenses: [] })), 'TASKS_PENDING');
+    // CISO 10/12: lista de tarefas vazia nunca conclui (fail-closed).
+    assert.equal(code(() => movePurchaseStage(insp, 'CONCLUIDO', undefined, HUMANO, { tasks: [], licenses: [] })), 'TASKS_PENDING');
     const done = c.tasks.map((t) => ({ ...t, done: true }));
     assert.equal(movePurchaseStage(insp, 'CONCLUIDO', undefined, HUMANO, { tasks: done, licenses: [] }).workflow.stage, 'CONCLUIDO');
     assert.equal(code(() => movePurchaseStage(c.workflow, 'CONCLUIDO', undefined, HUMANO, { tasks: done, licenses: [] })), 'TRANSITION_NOT_ALLOWED');

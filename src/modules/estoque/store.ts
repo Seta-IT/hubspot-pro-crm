@@ -347,9 +347,14 @@ export class PostgresEstoqueStore implements EstoqueStore {
     return r.rows.map((x) => x.data as PurchaseTask).sort((a, b) => a.order - b.order);
   }
   async replaceTasks(workflowId: string, tasks: PurchaseTask[]) {
-    await this.q(`DELETE FROM inv_purchase_workflow_tasks WHERE workflow_id=$1`, [workflowId]);
+    // Upsert (sem DELETE): nunca há janela com a lista de tarefas vazia, que deixaria o portão
+    // "todas as tarefas feitas" passar numa leitura concorrente ou após falha no meio (CISO 10/12).
     for (const t of tasks) {
-      await this.q(`INSERT INTO inv_purchase_workflow_tasks (id, workflow_id, data) VALUES ($1,$2,$3::jsonb)`, [t.id, workflowId, JSON.stringify(t)]);
+      await this.q(
+        `INSERT INTO inv_purchase_workflow_tasks (id, workflow_id, data) VALUES ($1,$2,$3::jsonb)
+         ON CONFLICT (id) DO UPDATE SET data = EXCLUDED.data WHERE inv_purchase_workflow_tasks.workflow_id = EXCLUDED.workflow_id`,
+        [t.id, workflowId, JSON.stringify(t)]
+      );
     }
   }
   async addEvents(events: PurchaseEvent[]) {

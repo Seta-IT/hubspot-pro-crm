@@ -1245,6 +1245,8 @@ export class CrmApiRouter {
   }
 
   private readonly estoque: EstoqueService;
+  private readonly estoqueWriteMinuteLimiter = new SlidingWindowRateLimiter(60, 60 * 1000);
+  private readonly estoqueWriteDayLimiter = new SlidingWindowRateLimiter(2000, 24 * 3600 * 1000);
 
   /**
    * Acesso às rotas /api/estoque/*: sessão com MFA + módulo ERP + itens RBAC existentes
@@ -7946,6 +7948,17 @@ export class CrmApiRouter {
       if (wonWorkflowResponse) return wonWorkflowResponse;
 
       if (isEstoquePath(cleanPath)) {
+        // Rate limit das escritas por usuário (CISO 10/12): 60/min e 2000/dia; leituras livres.
+        if (method !== 'GET') {
+          const rlKey = `estoque-write:${this.sessionAuthor(query).id || query._clientIp || 'anon'}`;
+          if (!this.estoqueWriteMinuteLimiter.hit(rlKey) || !this.estoqueWriteDayLimiter.hit(rlKey)) {
+            return {
+              status: 429,
+              body: { error: 'Muitas alterações no Estoque em pouco tempo. Aguarde um instante.', code: 'ESTOQUE_RATE_LIMITED' },
+              headers: { 'Cache-Control': 'no-store, no-cache, must-revalidate, max-age=0', Pragma: 'no-cache', 'Retry-After': '60' },
+            };
+          }
+        }
         return handleEstoqueRoute(
           this.estoque,
           { method, path: cleanPath, body: (body || {}) as Record<string, unknown> },

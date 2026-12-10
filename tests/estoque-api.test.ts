@@ -250,3 +250,25 @@ describe('Tela do Estoque (dashboard mínimo)', () => {
     assert.doesNotMatch(tsx, /\b(99|98|73|46|124)\b/);
   });
 });
+
+describe('API /api/estoque — revisão CISO 10/12', () => {
+  it('rate limit nas escritas: 429 depois de 60/min; leitura não conta', async () => {
+    const { call } = setup();
+    let last = 0;
+    for (let i = 0; i < 62; i += 1) last = (await call('POST', '/api/estoque/purchases', { title: `Pedido ${i}` })).status;
+    assert.equal(last, 429);
+    const r = await call('POST', '/api/estoque/purchases', { title: 'x' });
+    assert.equal((r.body as { code?: string }).code, 'ESTOQUE_RATE_LIMITED');
+    assert.match(String(r.headers?.['Cache-Control']), /no-store/);
+    assert.equal((await call('GET', '/api/estoque/dashboard')).status, 200);
+  });
+
+  it('Postgres: tarefas gravadas por upsert (nunca DELETE) e CONCLUIDO com lista vazia é recusado', async () => {
+    const sqls: string[] = [];
+    const pool = { query: async (t: string) => { sqls.push(t); return { rows: [], rowCount: 0 }; } };
+    const st = new PostgresEstoqueStore(pool as never);
+    await st.replaceTasks('po-1', [{ id: 't1', workflowId: 'po-1', key: 'k', stage: 'INSPECAO', title: 't', assigneeRole: 'x', order: 1, done: true, doneAt: null, doneBy: null, createdAt: '2026-12-10T00:00:00Z' } as never]);
+    assert.ok(sqls.every((q) => !/DELETE\s+FROM\s+inv_purchase_workflow_tasks/i.test(q)));
+    assert.ok(sqls.some((q) => /ON CONFLICT \(id\)/.test(q)));
+  });
+});

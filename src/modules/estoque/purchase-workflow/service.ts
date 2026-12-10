@@ -354,6 +354,8 @@ export function movePurchaseStage(wf: PurchaseWorkflow, to: unknown, reason: unk
     next.closedAt = now;
   } else if (to === 'CONCLUIDO') {
     if (from !== 'INSPECAO') throw new EstoqueError('TRANSITION_NOT_ALLOWED', 'Concluir só depois da Inspeção.', 409);
+    // Lista vazia nunca conclui (fail-closed): todo pedido nasce com tarefas.
+    if (!opts.tasks.length) throw new EstoqueError('TASKS_PENDING', 'Tarefas do pedido não encontradas; recarregue e tente de novo.', 409, { pending: [] });
     const open = opts.tasks.filter((t) => !t.done);
     if (open.length) throw new EstoqueError('TASKS_PENDING', 'Conclua todas as tarefas antes.', 409, { pending: open.map((t) => t.key) });
     next.closedAt = now;
