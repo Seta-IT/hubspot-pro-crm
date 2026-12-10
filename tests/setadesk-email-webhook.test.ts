@@ -797,3 +797,60 @@ describe('CISO 01/12: endurecimento do webhook e migracao 0009', () => {
     assert.equal(stripped, m.sql.trim());
   });
 });
+
+
+describe('0009 atras de flag: o runner automatico nao aplica com o webhook desligado (CISO 10/12)', () => {
+  type Q = { sql: string };
+  const OFF: Record<string, string | undefined> = { SETADESK_EMAIL_INTAKE_ENABLED: undefined, SETADESK_EMAIL_WEBHOOK_ENABLED: undefined };
+  const fakePool = (done: string[] = []) => {
+    const queries: Q[] = [];
+    const client = {
+      query: async (sql: string, _p?: unknown[]) => {
+        queries.push({ sql });
+        if (/SELECT id FROM setadesk_schema_migrations/.test(sql)) return { rows: done.map((id) => ({ id })), rowCount: done.length };
+        return { rows: [], rowCount: 0 };
+      },
+      release: () => undefined,
+    };
+    return { pool: { connect: async () => client, query: client.query } as unknown as import('pg').Pool, queries };
+  };
+  const allButGated = SETADESK_MIGRATIONS.filter((m) => !m.gatedBy).map((m) => m.id);
+
+  it('a 0009 esta marcada como atras de flag', () => {
+    assert.equal(typeof SETADESK_MIGRATIONS.find((m) => m.id === '0009_email_webhook')!.gatedBy, 'function');
+  });
+
+  for (const [label, env] of [
+    ['sem nenhuma env', {}],
+    ['so a entrada de e-mail ligada', { SETADESK_EMAIL_INTAKE_ENABLED: 'true' }],
+    ['so a flag do webhook (sem a entrada)', { SETADESK_EMAIL_WEBHOOK_ENABLED: 'true' }],
+  ] as const) {
+    it(`flag desligada (${label}): nao executa nem registra a 0009 nem toca na tabela`, async () => {
+      const { applySetaDeskMigrations } = await import('../src/db/setadesk-schema');
+      const { pool, queries } = fakePool(allButGated);
+      await withEnv({ ...OFF, ...(env as Record<string, string>) }, async () => {
+        const applied = await applySetaDeskMigrations(pool);
+        assert.deepEqual(applied, []);
+      });
+      assert.equal(queries.some((q) => /setadesk_mail_subscriptions/.test(q.sql)), false);
+      assert.equal(queries.some((q) => /INSERT INTO setadesk_schema_migrations/.test(q.sql)), false);
+    });
+  }
+
+  it('flag + entrada ligadas: o runner aplica a 0009', async () => {
+    const { applySetaDeskMigrations } = await import('../src/db/setadesk-schema');
+    const { pool, queries } = fakePool(allButGated);
+    await withEnv({ ...OFF, SETADESK_EMAIL_INTAKE_ENABLED: 'true', SETADESK_EMAIL_WEBHOOK_ENABLED: 'true' }, async () => {
+      assert.deepEqual(await applySetaDeskMigrations(pool), ['0009_email_webhook']);
+    });
+    assert.equal(queries.some((q) => /CREATE TABLE IF NOT EXISTS setadesk_mail_subscriptions/.test(q.sql)), true);
+  });
+
+  it('pedido explicito (CLI db:migrate:setadesk) aplica mesmo com a flag desligada', async () => {
+    const { applySetaDeskMigrations } = await import('../src/db/setadesk-schema');
+    const { pool } = fakePool(allButGated);
+    await withEnv({ ...OFF }, async () => {
+      assert.deepEqual(await applySetaDeskMigrations(pool, { includeGated: true }), ['0009_email_webhook']);
+    });
+  });
+});

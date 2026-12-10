@@ -9,6 +9,7 @@
 import type { Pool, PoolClient } from 'pg';
 import { SETADESK_MIGRATION_0007_TICKET_TRASH_SQL } from './setadesk-migration-0007';
 import { SETADESK_MIGRATION_0009_EMAIL_WEBHOOK_SQL } from './setadesk-migration-0009';
+import { isSetaDeskEmailWebhookEnabled } from '../modules/setadesk-email/webhook-config';
 
 export const SETADESK_TICKET_SEQUENCE = 'setadesk_ticket_seq';
 /** Prefixo padrao (fila Suporte Tecnico). O prefixo SD- saiu em 11/11/2026. */
@@ -185,6 +186,12 @@ export interface SetaDeskMigration {
   id: string;
   description: string;
   sql: string;
+  /**
+   * CISO 10/12: migracao "atras de flag". Sem a flag ligada o runner automatico (boot/primeiro uso do
+   * Postgres) NAO a aplica nem a registra; so e aplicada com a flag ligada ou por pedido explicito
+   * (applySetaDeskMigrations(db, { includeGated: true }), usado so pelo CLI db:migrate:setadesk).
+   */
+  gatedBy?: () => boolean;
 }
 
 export const SETADESK_MIGRATIONS: SetaDeskMigration[] = [
@@ -544,6 +551,7 @@ ALTER TABLE IF EXISTS setadesk_mail_sync_state
     description:
       'Webhook de e-mail (Graph change notifications): tabela nova setadesk_mail_subscriptions (uma assinatura por caixa: id, validade, ultimo aviso, debounce). Aditiva; sem clientState no banco.',
     sql: SETADESK_MIGRATION_0009_EMAIL_WEBHOOK_SQL,
+    gatedBy: () => isSetaDeskEmailWebhookEnabled(),
   },
 ];
 
@@ -552,7 +560,10 @@ ALTER TABLE IF EXISTS setadesk_mail_sync_state
  * serverless subindo ao mesmo tempo (advisory lock transacional).
  * Retorna os ids aplicados nesta chamada.
  */
-export async function applySetaDeskMigrations(db: Pool | PoolClient): Promise<string[]> {
+export async function applySetaDeskMigrations(
+  db: Pool | PoolClient,
+  opts: { includeGated?: boolean } = {}
+): Promise<string[]> {
   const isPool = typeof (db as Pool).connect === 'function' && !(db as PoolClient).release;
   const client: PoolClient = isPool ? await (db as Pool).connect() : (db as PoolClient);
   const applied: string[] = [];
@@ -569,6 +580,7 @@ export async function applySetaDeskMigrations(db: Pool | PoolClient): Promise<st
     const doneIds = new Set(done.rows.map((r) => r.id));
     for (const m of SETADESK_MIGRATIONS) {
       if (doneIds.has(m.id)) continue;
+      if (m.gatedBy && !opts.includeGated && !m.gatedBy()) continue;
       await client.query(m.sql);
       await client.query(
         'INSERT INTO setadesk_schema_migrations (id, description) VALUES ($1, $2) ON CONFLICT (id) DO NOTHING',
