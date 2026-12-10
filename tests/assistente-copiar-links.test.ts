@@ -53,7 +53,7 @@ const PROP_4725 = {
   monthlyRecurringTotal: 2350,
   oneTimeSetupTotal: 0,
   totalContractValue: 84600,
-  validUntil: '2026-12-07',
+  validUntil: '2099-12-07',
   sellerName: 'Marcéllo Míra',
   sellerEmail: 'marcello@seta.test',
   paymentCondition: 'Boleto',
@@ -207,7 +207,7 @@ describe('assistente — caso do print: "traga o link da proposta" depois do 472
     assert.match(ficha['Mensal'], /2\.350,00\/mês/);
     assert.equal(ficha['Prazo'], '36 meses');
     assert.match(ficha['Total do contrato'], /84\.600,00/);
-    assert.equal(ficha['Validade'], '07/12/2026');
+    assert.equal(ficha['Validade'], '07/12/2099');
     assert.match(ficha['Vendedor'], /Marcéllo Míra/);
     assert.match(ficha['Contato'], /sindico@parangaba\.test/);
     assert.equal(ficha['Criada em'], '23/11/2026');

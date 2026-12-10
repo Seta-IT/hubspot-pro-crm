@@ -38,6 +38,8 @@ export const PROPOSAL_COPY_OMIT_KEYS = [
   'versionChangeSummary',
   '__summary',
   'gcSource',
+  'gestaoClickOrcamentoId',
+  'gestaoClickExport',
 ] as const;
 
 export function proposalCopyCreatedToast(sourceCode: unknown): string {

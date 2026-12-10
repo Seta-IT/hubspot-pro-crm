@@ -1,0 +1,94 @@
+// Escrita de orçamentos no GestãoClick (STI-hub → GC).
+// O cliente de leitura (gestaoclick-http.ts) continua só GET.
+// Este módulo não é chamado nos testes: NODE_ENV=test e node --test recusam a rede.
+
+import { getEffectiveGestaoClickCredentials } from './gestaoclick-client';
+
+export interface GcOrcamentoWriteRequest {
+  method: 'POST' | 'PUT';
+  path: string;
+  body: Record<string, unknown>;
+}
+
+export interface GcOrcamentoWriteResult {
+  ok: boolean;
+  status: number;
+  id?: string;
+  message: string;
+}
+
+export function gcExportNetworkBlocked(): boolean {
+  if (process.env.NODE_ENV === 'test') return true;
+  if (process.execArgv.some((arg) => arg.includes('test'))) return true;
+  if (process.argv.some((arg) => arg.includes('--test'))) return true;
+  return false;
+}
+
+function readId(json: unknown): string {
+  if (!json || typeof json !== 'object') return '';
+  const rec = json as Record<string, unknown>;
+  const data = rec.data && typeof rec.data === 'object' ? (rec.data as Record<string, unknown>) : null;
+  const nested = data?.orcamento && typeof data.orcamento === 'object' ? (data.orcamento as Record<string, unknown>) : null;
+  const id = data?.id ?? nested?.id ?? rec.id;
+  return id == null ? '' : String(id).trim();
+}
+
+function readMessage(json: unknown, fallback: string): string {
+  if (!json || typeof json !== 'object') return fallback;
+  const rec = json as Record<string, unknown>;
+  const msg = rec.message || rec.error || rec.mensagem;
+  return msg == null ? fallback : String(msg);
+}
+
+/** POST/PUT /orcamentos. Sem credencial ou em teste, não há chamada de rede. */
+export async function postOrPutGestaoClickOrcamento(
+  req: GcOrcamentoWriteRequest
+): Promise<GcOrcamentoWriteResult> {
+  if (gcExportNetworkBlocked()) {
+    return { ok: false, status: 0, message: 'Exportação ao GestãoClick não chama a rede nos testes.' };
+  }
+  const creds = getEffectiveGestaoClickCredentials();
+  if (!creds?.accessToken || !creds.secretAccessToken) {
+    return {
+      ok: false,
+      status: 0,
+      message: 'Credenciais do GestãoClick ausentes (GESTAOCLICK_ACCESS_TOKEN / GESTAOCLICK_SECRET_ACCESS_TOKEN). Nada foi enviado.',
+    };
+  }
+  const base = (creds.apiBaseUrl || 'https://api.gestaoclick.com/api').replace(/\/+$/, '');
+  const path = req.path.startsWith('/') ? req.path : `/${req.path}`;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 8500);
+  try {
+    const res = await fetch(`${base}${path}`, {
+      method: req.method,
+      headers: {
+        'access-token': creds.accessToken,
+        'secret-access-token': creds.secretAccessToken,
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+      },
+      body: JSON.stringify(req.body),
+      signal: controller.signal,
+    });
+    const text = await res.text();
+    let json: unknown = null;
+    try {
+      json = text ? JSON.parse(text) : null;
+    } catch {
+      json = null;
+    }
+    const id = readId(json);
+    return {
+      ok: res.ok,
+      status: res.status,
+      ...(id ? { id } : {}),
+      message: readMessage(json, res.ok ? 'ok' : `HTTP ${res.status}`),
+    };
+  } catch (err) {
+    const message = err instanceof Error ? err.message : 'falha de rede';
+    return { ok: false, status: 0, message };
+  } finally {
+    clearTimeout(timer);
+  }
+}

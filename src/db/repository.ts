@@ -56,6 +56,7 @@ import {
   Workflow,
   WorkflowExecution,
   ErpCommercialProposal,
+  ErpProposalGcExportState,
   ErpProposalVersionEntry,
   ErpProposalVersionSnapshot,
   ErpProposalDigitalSignature,
@@ -104,6 +105,14 @@ import {
   LgpdLegalBasis,
 } from './types';
 import { createSeedErpState } from '../modules/erp/erp-seed';
+import {
+  gestaoClickClienteId,
+  mergeImportedGcProposals,
+  sanitizeGcExportMessage,
+  scheduleProposalGcExport,
+  stampProposalGcExportQueue,
+  type ProposalGcExportStore,
+} from '../modules/erp/proposal-gc-export';
 import {
   buildDefaultCrmPermissionsForRole,
   buildDefaultErpPermissionsForRole,
@@ -1444,6 +1453,9 @@ export class CrmRepository {
         const legacyOverGc = isLegacyProposalCode(incCode) && !isLegacyProposalCode(curCode);
         const codeOk = incCode && !legacyOverGc && (refKey(incCode) === refKey(curCode) || !occupied.has(refKey(incCode)));
         const next = { ...inc } as ErpCommercialProposal;
+        if (cur.gestaoClickOrcamentoId) next.gestaoClickOrcamentoId = cur.gestaoClickOrcamentoId;
+        if (cur.gestaoClickExport) next.gestaoClickExport = cur.gestaoClickExport;
+        if (cur.gcSource) next.gcSource = cur.gcSource;
         if ('code' in inc || !curCode) next.code = codeOk ? incCode : curCode;
         if (codeOk && refKey(incCode) !== refKey(curCode)) occupied.add(refKey(incCode));
         out.push(next);
@@ -5046,6 +5058,9 @@ export class CrmRepository {
     // id OU codigo de outra proposta, sem caixa) => 409; sem codigo => proximo codigo livre.
     const occupied = occupiedRefs(erp.proposals, (p) => [p.id, p.code]);
     if (ext) for (const r of ext.occupiedRefs) occupied.add(refKey(r));
+    delete (input as Partial<ErpCommercialProposal>).gestaoClickExport;
+    delete (input as Partial<ErpCommercialProposal>).gestaoClickOrcamentoId;
+    delete (input as Partial<ErpCommercialProposal>).gcSource;
     const inputId = input.id !== undefined && input.id !== null ? String(input.id).trim() : '';
     if (inputId && occupied.has(refKey(inputId))) {
       throw new RecordIdConflictError('PROPOSAL_ID_CONFLICT', 'Já existe uma proposta com este identificador. Crie sem informar "id" (o servidor gera um novo).');
@@ -5274,8 +5289,10 @@ export class CrmRepository {
     if (serverOptions?.sellerUserId) proposal.sellerUserId = String(serverOptions.sellerUserId);
     else delete proposal.sellerUserId;
     ensureProposalInitializedWithVersion(proposal);
+    const gcQueue = this.stampGcExport(proposal);
     erp.proposals.unshift(proposal);
     this.save();
+    if (gcQueue === 'pending') this.scheduleGcExport(proposal.id);
     return proposal;
   }
 
@@ -5285,6 +5302,10 @@ export class CrmRepository {
     serverOptions?: { sellerUserId?: string }
   ): ErpCommercialProposal | null {
     const erp = this.ensureErp();
+    const clientPatch = patch as Partial<ErpCommercialProposal>;
+    delete clientPatch.gestaoClickExport;
+    delete clientPatch.gestaoClickOrcamentoId;
+    delete clientPatch.gcSource;
     const idx = erp.proposals.findIndex(
       (p) => p.id === idOrCode || String(p.code || '').toLowerCase() === idOrCode.toLowerCase()
     );
@@ -5510,6 +5531,7 @@ export class CrmRepository {
       candidate.statusHistory = prevStatusHistory;
     }
 
+    const gcQueue = this.stampGcExport(candidate);
     erp.proposals[idx] = candidate;
     if (candidate.status !== current.status) {
       // Regra 5 (02/12/2026): aprovada/recusada move o negócio para a etapa de ganho/perda.
@@ -5523,7 +5545,49 @@ export class CrmRepository {
       });
     }
     this.save();
+    if (gcQueue === 'pending') this.scheduleGcExport(candidate.id);
     return candidate;
+  }
+
+  /** Fila STI-hub → GestãoClick. Não lança: falha de rede não desfaz o salvamento. */
+  private stampGcExport(proposal: ErpCommercialProposal): 'pending' | 'skipped' | 'unchanged' {
+    try {
+      return stampProposalGcExportQueue(proposal);
+    } catch (err) {
+      console.error('[gc-export]', sanitizeGcExportMessage(err instanceof Error ? err.message : String(err)));
+      return 'unchanged';
+    }
+  }
+
+  private scheduleGcExport(proposalId: string): void {
+    const store = this.gcExportStore();
+    queueMicrotask(() => {
+      try {
+        scheduleProposalGcExport(store, proposalId);
+      } catch (err) {
+        console.error('[gc-export]', sanitizeGcExportMessage(err instanceof Error ? err.message : String(err)));
+      }
+    });
+  }
+
+  private gcExportStore(): ProposalGcExportStore {
+    return {
+      getProposal: (id) => this.ensureErp().proposals.find((p) => p.id === id) || null,
+      listProposals: () => this.listProposals(),
+      lookupsFor: (proposal) => ({
+        clienteId: gestaoClickClienteId(proposal, proposal.companyId ? this.getCompanyById(proposal.companyId) : undefined),
+        catalog: this.ensureErp().catalog || [],
+      }),
+      recordProposalGcExport: (id, state, orcamentoId) => this.recordProposalGcExport(id, state, orcamentoId),
+    };
+  }
+
+  recordProposalGcExport(id: string, state: ErpProposalGcExportState, orcamentoId: string | null): void {
+    const proposal = this.ensureErp().proposals.find((p) => p.id === id);
+    if (!proposal) return;
+    proposal.gestaoClickExport = state;
+    proposal.gestaoClickOrcamentoId = orcamentoId;
+    this.save();
   }
 
   /**
@@ -8111,16 +8175,14 @@ export class CrmRepository {
 
     // 4. Merge Proposals (modo tabela erp_proposals: os orcamentos GC entram pelo script de
     // importacao/tabela, nunca por esta copia em memoria — evita inflar o bootstrap).
-    const existingPropIds = new Set(erp.proposals.map((p) => p.id));
+    // Casa por id da proposta e por id do orçamento no GC (prop-gc-* e propostas exportadas).
+    const freshGcProposals = mergeImportedGcProposals(erp.proposals, snapshot.mappedProposals || []);
     if (erp.proposalsStorage === 'table') {
       // Modo tabela: nada no JSON; o router insere na tabela so os que ainda nao existem (id/id GC).
-      this.pendingGcProposalInserts = [...(snapshot.mappedProposals || [])];
+      this.pendingGcProposalInserts = freshGcProposals;
     }
-    for (const prop of erp.proposalsStorage === 'table' ? [] : snapshot.mappedProposals) {
-      if (!existingPropIds.has(prop.id)) {
-        erp.proposals.push(prop);
-        existingPropIds.add(prop.id);
-      }
+    for (const prop of erp.proposalsStorage === 'table' ? [] : freshGcProposals) {
+      erp.proposals.push(prop);
     }
 
     // 5. Merge Rental Contracts (todos os tipos; chave = id do GestaoClick, sem duplicar)
