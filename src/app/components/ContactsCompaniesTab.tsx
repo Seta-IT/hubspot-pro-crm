@@ -1725,7 +1725,7 @@ export default function ContactsCompaniesTab({
                     <h4 className="text-xs font-semibold uppercase tracking-wider text-slate-500">
                       Contatos Vinculados ({companyDetail.contacts?.length || 0})
                     </h4>
-                    {companyDetail.contacts?.length === 0 ? (
+                    {!companyDetail.contacts?.length ? (
                       <p className="text-xs text-slate-400">Nenhum executivo vinculado a esta empresa.</p>
                     ) : (
                       <div className="space-y-2">
@@ -1764,7 +1764,8 @@ export default function ContactsCompaniesTab({
                     <h4 className="text-xs font-semibold uppercase tracking-wider text-slate-500">
                       Negócios no Pipeline ({companyDetail.deals?.length || 0})
                     </h4>
-                    {companyDetail.deals?.length === 0 ? (
+                    {/* Versão mínima (empresa fora da carteira, só cadastro): sem a lista de negócios. */}
+                    {!companyDetail.deals?.length ? (
                       <p className="text-xs text-slate-400">Nenhum negócio vinculado a esta empresa.</p>
                     ) : (
                       <div className="space-y-2">
