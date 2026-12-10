@@ -246,7 +246,7 @@ import { TEMPLATE_BLOCK_LABELS } from '../modules/marketing/template-blocks';
 import type { SequenceExitRuleTrigger } from '../db/types';
 import { AiInsightsService } from '../modules/ai-insights/ai-insights-service';
 import nodemailer from 'nodemailer';
-import { STI_HUB_MODULES_LIST, canEditCrmDealsKanban, isModuleFullControl } from '../modules/erp/rbac-seed';
+import { STI_HUB_MODULES_LIST, canEditCrmContacts, canEditCrmDealsKanban, isModuleFullControl } from '../modules/erp/rbac-seed';
 import { canAccessWebForms, mergeWebFormsActor, type WebFormsAction } from '../modules/web-forms/forms-rbac';
 import { isTruthyConsent, missingRequiredFields, sanitizeFormValues } from '../modules/web-forms/form-fields';
 import { notifyCommercialOfFormSubmission } from '../modules/web-forms/notify-commercial';
@@ -601,6 +601,11 @@ import {
 } from '../modules/erp/dashboard-metrics';
 
 type StiHubUserRecordLike = { id: string; email: string };
+
+/** true se os headers da resposta já trazem Cache-Control (qualquer caixa). */
+function hasCacheControl(headers: Record<string, string> | undefined): boolean {
+  return Object.keys(headers || {}).some((k) => k.toLowerCase() === 'cache-control');
+}
 
 /** Exportação CSV do CRM: no máximo `max` exportações por usuário na janela (CISO 10/12). */
 export const CRM_EXPORT_RATE_LIMIT = { max: 10, windowMs: 15 * 60 * 1000 } as const;
@@ -2351,9 +2356,15 @@ export class CrmApiRouter {
     const rawResponse = await this.handleRoute(method, cleanPath, query, body, { trustedInternal, mailerRawBody, certRawBody, setaDeskLoaded });
     await this.flushWorkflowEvents();
     // Contencao 29/10/2026: nenhuma resposta HTTP expoe totpSecret, passwordHash, codigos OTP etc.
+    // Recusas 401/403 (camada IAM, MFA, módulo, alçada): nunca em cache do navegador/proxy.
+    const refusalHeaders =
+      isHttpRequest && (rawResponse.status === 401 || rawResponse.status === 403) && !hasCacheControl(rawResponse.headers)
+        ? { ...(rawResponse.headers || {}), 'Cache-Control': 'no-store, no-cache, must-revalidate, max-age=0', Pragma: 'no-cache' }
+        : rawResponse.headers;
     const response = isHttpRequest
       ? {
           ...rawResponse,
+          ...(refusalHeaders ? { headers: refusalHeaders } : {}),
           body: sanitizeApiResponseBody(rawResponse.body, {
             path: cleanPath,
             // Selo IAM so para quem tem sessao valida ou acabou de autenticar (verify-mfa / aceite de convite).
@@ -3614,6 +3625,10 @@ export class CrmApiRouter {
     const guard = this.crmActivityRowGuard(query, ctx, {});
     let dropped = 0;
     if (!guard.ok) {
+      dropped = incoming.length;
+      journal.upsertedContacts = [];
+    } else if (!this.sessionCanEditCrmContacts(query)) {
+      // Mesma regra do POST/PATCH: ver contatos não dá direito a gravar (item crm.contacts, edit).
       dropped = incoming.length;
       journal.upsertedContacts = [];
     } else if (guard.restricted && guard.actor) {
@@ -4955,6 +4970,14 @@ export class CrmApiRouter {
     };
   }
 
+  /** Sessão HTTP com edição no item Contatos (admin/CRM_ADMIN/Full Control ou edit=true). */
+  private sessionCanEditCrmContacts(query: Record<string, string | undefined>): boolean {
+    const token = query._sessionToken;
+    const sess = token ? this.repo.resolveSessionFromToken(token) : null;
+    if (!sess || !sess.authenticated || !sess.mfaVerified || !sess.user) return false;
+    return canEditCrmContacts(sess.user, sess.effectiveActionGuards, sess.role);
+  }
+
   /** Contato para resposta de sessão: customProperties só com a allowlist (interno/serviço: intacto). */
   private presentContactForSession<T extends { customProperties?: Record<string, unknown> | null }>(
     contact: T,
@@ -4971,7 +4994,7 @@ export class CrmApiRouter {
    * (não revela que existe). Admin, TODOS e interno passam sem mudança.
    */
   private rejectContactCompanyLinkOutsideCarteira(
-    guard: { restricted: boolean; canSee: (row: CrmActivityRow) => boolean; actor: { id: string; email: string } | null },
+    guard: { restricted: boolean; canSee: (row: CrmActivityRow) => boolean; actor: { id: string; email: string; name?: string } | null },
     companyId: unknown
   ): ApiResponse | null {
     if (!guard.restricted || !guard.actor) return null;
@@ -4985,9 +5008,28 @@ export class CrmApiRouter {
     if (guard.canSee({ companyId: id })) return null;
     const actor = guard.actor;
     const ownedByOther = (ownerId: unknown) => String(ownerId || '').trim() !== '' && !isOwnedBy(ownerId, actor);
+    // Nota/tarefa só da empresa (sem contato nem negócio) escrita por OUTRO usuário do sistema também
+    // fecha o vínculo: vincular tornaria a empresa "do usuário" e abriria essa atividade (CISO 10/12).
+    const norm = (v: unknown) => String(v ?? '').trim().toLowerCase();
+    const mine = new Set([actor.id, actor.email, actor.name].map(norm).filter(Boolean));
+    const humans = new Set(
+      this.repo
+        .getRbacState()
+        .users.flatMap((u) => [u.id, u.email, u.name])
+        .map(norm)
+        .filter(Boolean)
+    );
+    const byOtherUser = (v: unknown) => {
+      const x = norm(v);
+      return x !== '' && humans.has(x) && !mine.has(x);
+    };
     const otherCarteira =
       this.repo.listContacts().some((c) => c.companyId === id && ownedByOther(c.ownerId)) ||
-      this.repo.listDeals().some((d) => d.companyId === id && ownedByOther(d.ownerId));
+      this.repo.listDeals().some((d) => d.companyId === id && ownedByOther(d.ownerId)) ||
+      this.repo.listTimelineEvents({ companyId: id }).some((ev) => !ev.contactId && !ev.dealId && byOtherUser(ev.actor)) ||
+      this.repo
+        .listTasks({ companyId: id })
+        .some((t) => !t.contactId && !t.dealId && (byOtherUser(t.assignedTo) || byOtherUser((t as { createdBy?: string }).createdBy)));
     return otherCarteira ? notFound : null;
   }
 
@@ -5282,12 +5324,14 @@ export class CrmApiRouter {
     | {
         ok: true;
         view: (companyId: string) => 'full' | 'cadastro' | 'none';
+        /** Versão mínima (cadastro) da empresa; sem ERP (só Chamados) sem dado financeiro. */
+        cadastro: <T extends Record<string, unknown>>(company: T) => T;
         canSeeContact: (c: { ownerId?: string | null }) => boolean;
         canSeeDeal: (d: { ownerId?: string | null }) => boolean;
       }
     | { ok: false; status: number; body: Record<string, unknown> } {
     if (ctx.trustedInternal || ctx.serviceAccount) {
-      return { ok: true, view: () => 'full', canSeeContact: () => true, canSeeDeal: () => true };
+      return { ok: true, view: () => 'full', cadastro: (c) => toCompanyCadastro(c), canSeeContact: () => true, canSeeDeal: () => true };
     }
     const token = query._sessionToken;
     const sess = token ? this.repo.resolveSessionFromToken(token) : null;
@@ -5323,6 +5367,7 @@ export class CrmApiRouter {
         if (crmFull && (!restricted || (inScope !== null && inScope.has(companyId)))) return 'full';
         return cadastroAllowed ? 'cadastro' : 'none';
       },
+      cadastro: (c) => toCompanyCadastro(c, { erp: sess.moduleAccess?.erp === true }),
       canSeeContact: (c) => contactView && owned(c.ownerId),
       canSeeDeal: (d) => dealView && owned(d.ownerId),
     };
@@ -7470,6 +7515,34 @@ export class CrmApiRouter {
           }
         }
 
+        // Contatos (CISO 10/12): criar/editar exige edit=true no item crm.contacts da matriz IAM
+        // (ver sem editar não grava). Admin/CRM_ADMIN/Full Control passam. Sem a chave, recusa.
+        if (
+          (method === "POST" && cleanPath === "/api/contacts") ||
+          ((method === "PATCH" || method === "PUT") && /^\/api\/contacts\/[^/]+$/.test(cleanPath))
+        ) {
+          if (!canEditCrmContacts(resolvedSession.user, resolvedSession.effectiveActionGuards, resolvedSession.role)) {
+            this.repo.appendSecurityAuditLog({
+              actorEmail: resolvedSession.user.email,
+              actorName: resolvedSession.user.name,
+              actorRole: resolvedSession.role.id,
+              action: "IAM_CRM_CONTACT_EDIT_BLOCKED",
+              module: "CRM",
+              resource: `${method} ${cleanPath}`,
+              status: "BLOCKED",
+              details: `Gravação de contato recusada para ${resolvedSession.user.email} (sem edição no item Contatos).`,
+            });
+            return {
+              status: 403,
+              headers: this.noStoreHeaders(),
+              body: {
+                error: "Permissão negada (Painel CRM): seu usuário não possui permissão para criar ou editar contatos.",
+                code: "CRM_CONTACT_EDIT_FORBIDDEN",
+              },
+            };
+          }
+        }
+
         if ((method === "PATCH" || method === "PUT") && /^\/api\/deals\/[^/]+$/.test(cleanPath)) {
           if (!canEditCrmDealsKanban(resolvedSession.user, resolvedSession.effectiveActionGuards)) {
             this.repo.appendSecurityAuditLog({
@@ -7933,7 +8006,7 @@ export class CrmApiRouter {
           const deals = this.repo.listDeals().filter((d) => access.canSeeDeal(d));
           let fullCount = 0;
           const data = page.map((comp) => {
-            if (access.view(comp.id) !== 'full') return toCompanyCadastro(comp as unknown as Record<string, unknown>);
+            if (access.view(comp.id) !== 'full') return access.cadastro(comp as unknown as Record<string, unknown>);
             fullCount += 1;
             const compDeals = deals.filter((d) => d.companyId === comp.id);
             return {
@@ -8025,7 +8098,7 @@ export class CrmApiRouter {
             return {
               status: 200,
               headers: noStore,
-              body: { data: toCompanyCadastro(company as unknown as Record<string, unknown>), access: 'cadastro' },
+              body: { data: access.cadastro(company as unknown as Record<string, unknown>), access: 'cadastro' },
             };
           }
           const contacts = this.repo
@@ -8754,10 +8827,15 @@ export class CrmApiRouter {
       }
 
       if (cleanPath === '/api/data-health/duplicates' && method === 'GET') {
-        const contacts = this.repo.listContacts();
-        const companies = this.repo.listCompanies();
-        const deals = this.repo.listDeals();
-        const timeline = this.repo.listTimelineEvents();
+        // Carteira (CISO 10/12): escopo restrito só enxerga duplicados dentro da própria carteira.
+        const dupGuard = this.crmActivityRowGuard(query, ctx, {});
+        if (!dupGuard.ok) return { status: dupGuard.status, body: dupGuard.body, headers: this.noStoreHeaders() };
+        const contacts = this.repo.listContacts().filter((c) => dupGuard.canSeeOwned(c.ownerId));
+        const companies = this.repo
+          .listCompanies()
+          .filter((c) => !dupGuard.restricted || dupGuard.canSee({ companyId: c.id }));
+        const deals = this.repo.listDeals().filter((d) => dupGuard.canSeeOwned(d.ownerId));
+        const timeline = this.repo.listTimelineEvents().filter((ev) => dupGuard.canSee(ev));
 
         const contactDuplicates = detectDuplicateContacts(contacts, deals, timeline);
         const companyDuplicates = detectDuplicateCompanies(companies, contacts, deals, timeline);
@@ -8790,6 +8868,20 @@ export class CrmApiRouter {
             status: 400,
             body: { error: 'Os campos "primaryId" e "duplicateId" são obrigatórios.' },
           };
+        }
+
+        // Carteira (CISO 10/12): escopo restrito só mescla registros que enxerga (404 neutro nos demais).
+        const mergeGuard = this.crmActivityRowGuard(query, ctx, {});
+        if (!mergeGuard.ok) return { status: mergeGuard.status, body: mergeGuard.body, headers: this.noStoreHeaders() };
+        if (mergeGuard.restricted) {
+          const visibleToMerger = (id: string): boolean => {
+            if (entityType === 'COMPANY') return mergeGuard.canSee({ companyId: id });
+            const c = this.repo.getContactById(id);
+            return !c || mergeGuard.canSeeOwned(c.ownerId);
+          };
+          if (!visibleToMerger(primaryId) || !visibleToMerger(duplicateId)) {
+            return { status: 404, body: { error: 'Registro não encontrado.' }, headers: this.noStoreHeaders() };
+          }
         }
 
         if (entityType === 'COMPANY') {
@@ -8853,6 +8945,16 @@ export class CrmApiRouter {
       }
 
       if (cleanPath === '/api/data-health/auto-clean' && method === 'POST') {
+        // Higienização automática mexe em toda a base: só admin ou escopo TODOS (CISO 10/12).
+        const cleanGuard = this.crmActivityRowGuard(query, ctx, {});
+        if (!cleanGuard.ok) return { status: cleanGuard.status, body: cleanGuard.body, headers: this.noStoreHeaders() };
+        if (cleanGuard.restricted) {
+          return {
+            status: 403,
+            headers: this.noStoreHeaders(),
+            body: { error: 'Seu perfil não pode higienizar a base inteira.', code: 'CRM_AUTOCLEAN_FORBIDDEN' },
+          };
+        }
         const result = this.healthService.autoCleanDatabase(this.repo, {
           minConfidence: typeof body.minConfidence === 'number' ? body.minConfidence : 80,
           autoEnrich: body.autoEnrich !== false,
@@ -8918,10 +9020,14 @@ export class CrmApiRouter {
         const overwrite = Boolean(body.overwrite);
 
         // 1. Enrich by contactId
+        // Carteira (CISO 10/12): contato de outro dono responde 404 igual ao inexistente (a resposta
+        // devolve o registro inteiro); em lote só entram os contatos da carteira.
+        const enrichGuard = this.crmActivityRowGuard(query, ctx, {});
+        if (!enrichGuard.ok) return { status: enrichGuard.status, body: enrichGuard.body, headers: this.noStoreHeaders() };
         if (body.contactId) {
           const contact = this.repo.getContactById(String(body.contactId));
-          if (!contact) {
-            return { status: 404, body: { error: 'Contato não encontrado para enriquecimento.' } };
+          if (!contact || !enrichGuard.canSeeOwned(contact.ownerId)) {
+            return { status: 404, body: { error: 'Contato não encontrado para enriquecimento.' }, headers: this.noStoreHeaders() };
           }
           const contactAuditBefore = JSON.parse(JSON.stringify(contact)) as Record<string, unknown>;
           const res = this.enrichmentService.enrichContactRecord(
@@ -9087,7 +9193,7 @@ export class CrmApiRouter {
         }
 
         // 4. Batch enrich all contacts
-        const contacts = this.repo.listContacts();
+        const contacts = this.repo.listContacts().filter((c) => enrichGuard.canSeeOwned(c.ownerId));
         let enrichedCount = 0;
         for (const c of contacts) {
           const res = this.enrichmentService.enrichContactRecord(
@@ -10747,6 +10853,16 @@ export class CrmApiRouter {
 
 
       if (cleanPath === '/api/data-health/reassign-orphans' && method === 'POST') {
+        // Reatribuição em massa de responsáveis (CISO 10/12): só admin ou escopo TODOS (como no PATCH de contato).
+        const reassignGuard = this.crmActivityRowGuard(query, ctx, {});
+        if (!reassignGuard.ok) return { status: reassignGuard.status, body: reassignGuard.body, headers: this.noStoreHeaders() };
+        if (reassignGuard.restricted) {
+          return {
+            status: 403,
+            headers: this.noStoreHeaders(),
+            body: { error: 'Seu perfil não pode reatribuir a carteira em massa.', code: 'CRM_OWNER_CHANGE_FORBIDDEN' },
+          };
+        }
         const targetOwnerName = body.targetOwnerName
           ? String(body.targetOwnerName)
           : 'Marcelo Lopes Mira';

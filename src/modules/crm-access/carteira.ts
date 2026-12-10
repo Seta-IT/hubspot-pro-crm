@@ -27,14 +27,50 @@ export const COMPANY_CRM_RELATION_KEYS = [
   'primaryContact',
 ] as const;
 
+/** Campos de pontuação/atividade do CRM: nunca saem na versão mínima (cadastro). */
+export const COMPANY_CRM_SCORING_KEYS = [
+  'isTargetAccount',
+  'icpTier',
+  'completenessScore',
+  'lastActivityAt',
+  'enrichedAt',
+  'enrichmentSource',
+  'hubspotOwnerId',
+] as const;
+
+/** Dado financeiro do cadastro (limite, banco, condição, retenções, capital): só para quem tem o ERP. */
+export const COMPANY_FINANCIAL_CP_KEYS = [
+  'creditLimitBrl',
+  'defaultPaymentCondition',
+  'preferredBank',
+  'billingDueDay',
+  'taxWithholdingConfig',
+  'shareCapital',
+  'notes',
+] as const;
+
 /**
- * Versão mínima da empresa: dados cadastrais (o próprio registro, inclusive customProperties
- * de cadastro usadas pelo formulário de clientes do ERP) sem contatos, negócios, timeline,
- * tarefas nem contadores/valores de negócios.
+ * Versão mínima da empresa: dados cadastrais sem contatos, negócios, timeline, tarefas, contadores
+ * nem pontuação do CRM. customProperties do cadastro (usadas pelo formulário de clientes do ERP)
+ * ficam, menos os ids de associação do CRM; sem o módulo ERP (só Chamados) saem também o
+ * faturamento anual e as chaves financeiras do cadastro.
  */
-export function toCompanyCadastro<T extends Partial<Company> & Record<string, unknown>>(company: T): T {
+export function toCompanyCadastro<T extends Partial<Company> & Record<string, unknown>>(
+  company: T,
+  opts: { erp?: boolean } = {}
+): T {
+  const erp = opts.erp !== false;
   const out = { ...company } as Record<string, unknown>;
   for (const k of COMPANY_CRM_RELATION_KEYS) delete out[k];
+  for (const k of COMPANY_CRM_SCORING_KEYS) delete out[k];
+  if (!erp) delete out.annualRevenue;
+  const cp = out.customProperties;
+  if (cp && typeof cp === 'object') {
+    const next = { ...(cp as Record<string, unknown>) };
+    for (const k of Object.values(DEAL_ASSOC_KEYS)) delete next[k];
+    if (!erp) for (const k of COMPANY_FINANCIAL_CP_KEYS) delete next[k];
+    out.customProperties = next;
+  }
   return out as T;
 }
 
@@ -53,6 +89,7 @@ export const CONTACT_SYSTEM_CUSTOM_PROPERTY_KEYS: readonly string[] = [
   ...LEGACY_EMAIL_KEYS,
   ...Object.values(DEAL_ASSOC_KEYS),
   ...PHONE_PROP_KEYS,
+  'phone2', // "Telefone 2" da página do contato
   'gestaoClickClientId',
   'lastFormSubmitted',
   'formSource',
