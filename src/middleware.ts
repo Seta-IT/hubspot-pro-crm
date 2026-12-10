@@ -385,6 +385,11 @@ export function applyBaseSecurityHeaders(res: NextResponse, guardReason: string,
   res.headers.set('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
   res.headers.set('X-XSS-Protection', '1; mode=block');
   res.headers.set('Strict-Transport-Security', 'max-age=63072000; includeSubDomains');
+  // Recusas da camada IAM (401/403 JSON) nunca ficam em cache do navegador/proxy (CISO 10/12).
+  if ((res.status === 401 || res.status === 403) && !res.headers.get('Cache-Control')) {
+    res.headers.set('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0');
+    res.headers.set('Pragma', 'no-cache');
+  }
   if (isSensitiveProposalPath(pathname)) {
     // Pacote G: /proposta/* e /api/erp/proposals/* => no-referrer, no-store, noindex.
     for (const [k, v] of Object.entries(SENSITIVE_PROPOSAL_HEADERS)) res.headers.set(k, v);
