@@ -5047,6 +5047,14 @@ export class CrmApiRouter {
         previousStatus,
         nextStatus: linked.status,
       });
+      if (outcome === 'WON' && linked.dealId) {
+        // Funis unificados: card em Negócios Fechados (idempotente por sourceDealId; sem valor/proposta).
+        try {
+          this.repo.ensureClosedDealCardForWonDeal(linked.dealId);
+        } catch (err) {
+          console.warn('[negocios-fechados] card não aberto:', err instanceof Error ? err.message : 'erro');
+        }
+      }
       if (outcome === 'WON') {
         await this.startWonWorkflowForProposal(linked, this.sessionActorName(query));
       } else if (linked.dealId) {
