@@ -1453,6 +1453,10 @@ export class CrmRepository {
         const legacyOverGc = isLegacyProposalCode(incCode) && !isLegacyProposalCode(curCode);
         const codeOk = incCode && !legacyOverGc && (refKey(incCode) === refKey(curCode) || !occupied.has(refKey(incCode)));
         const next = { ...inc } as ErpCommercialProposal;
+        // O journal do navegador nunca define o vínculo com o GestãoClick (id do orçamento e fila).
+        delete (next as Partial<ErpCommercialProposal>).gestaoClickOrcamentoId;
+        delete (next as Partial<ErpCommercialProposal>).gestaoClickExport;
+        delete (next as Partial<ErpCommercialProposal>).gcSource;
         if (cur.gestaoClickOrcamentoId) next.gestaoClickOrcamentoId = cur.gestaoClickOrcamentoId;
         if (cur.gestaoClickExport) next.gestaoClickExport = cur.gestaoClickExport;
         if (cur.gcSource) next.gcSource = cur.gcSource;
@@ -1463,7 +1467,11 @@ export class CrmRepository {
       }
       const again = batchNewCodes.get(inc.id);
       if (again !== undefined) {
-        out.push({ ...inc, code: again } as ErpCommercialProposal); // mesma proposta nova repetida no lote
+        const rep = { ...inc, code: again } as ErpCommercialProposal; // mesma proposta nova repetida no lote
+        delete (rep as Partial<ErpCommercialProposal>).gestaoClickOrcamentoId;
+        delete (rep as Partial<ErpCommercialProposal>).gestaoClickExport;
+        delete (rep as Partial<ErpCommercialProposal>).gcSource;
+        out.push(rep);
         continue;
       }
       if (occupied.has(refKey(inc.id))) continue; // sombra por caixa ou pelo codigo de outra
@@ -1473,7 +1481,11 @@ export class CrmRepository {
       occupied.add(refKey(inc.id));
       occupied.add(refKey(code));
       batchNewCodes.set(inc.id, code);
-      out.push({ ...inc, code, items: Array.isArray(inc.items) ? inc.items : [] } as ErpCommercialProposal);
+      const fresh = { ...inc, code, items: Array.isArray(inc.items) ? inc.items : [] } as ErpCommercialProposal;
+      delete (fresh as Partial<ErpCommercialProposal>).gestaoClickOrcamentoId;
+      delete (fresh as Partial<ErpCommercialProposal>).gestaoClickExport;
+      delete (fresh as Partial<ErpCommercialProposal>).gcSource;
+      out.push(fresh);
     }
     return out;
   }
