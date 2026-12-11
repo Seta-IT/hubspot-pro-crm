@@ -176,7 +176,13 @@ import { cleanTrashReason, isTicketTrashed } from './setadesk-trash';
 import { assertUniquePipelineMailbox } from '../api/setadesk-pipeline-guards';
 import { omitMaskedTicketOverwrite } from '../app/lib/setadesk-ticket-search';
 import type { SetaDeskPipeline } from './types';
-import { applySalesPipelineStageMigration } from '../modules/deals/sales-pipeline-stages';
+import {
+  applyUnifiedPipelinesMigration,
+  closedDealSourceId,
+  ensureClosedDealCard,
+  isFirstWonTransition,
+  type EnsureClosedDealCardResult,
+} from '../modules/deals/unified-pipelines';
 import { deriveServerTotpSecret, isTotpPairingPinnedByServer, unsealIamRecord } from './iam-security';
 import { SALES_AGENT_SERVICE_ID } from '../app/lib/service-account';
 import type { StiHubServiceAccountRecord } from './types';
@@ -1032,7 +1038,7 @@ export class CrmRepository {
         const parsed = JSON.parse(raw) as CrmDatabaseState;
         this.state = this.hydrateParsedState(parsed);
         this.lastLoadedMtimeMs = stat.mtimeMs;
-        const salesStagesMigrated = applySalesPipelineStageMigration(this.state).applied;
+        const salesStagesMigrated = applyUnifiedPipelinesMigration(this.state).applied;
         const needsContactBackfill = (parsed.contacts || []).some(
           (c) => !c.ownerName || !c.buyingRole
         );
@@ -1394,7 +1400,7 @@ export class CrmRepository {
         this.state = this.hydrateParsedState(parsed);
         this.persistPath = candidatePath;
         this.lastLoadedMtimeMs = stat.mtimeMs;
-        if (applySalesPipelineStageMigration(this.state).applied) {
+        if (applyUnifiedPipelinesMigration(this.state).applied) {
           this.save();
         }
       }
@@ -1911,6 +1917,9 @@ export class CrmRepository {
         }
       }
     }
+    // Funis unificados (Vendas/Locação 9 etapas + Negócios Fechados): também no caminho Postgres
+    // (crm_state_v1). Idempotente; se mudar algo, a próxima gravação da requisição persiste.
+    applyUnifiedPipelinesMigration(cloned);
     this.state = cloned;
     this.save();
   }
@@ -2801,6 +2810,11 @@ export class CrmRepository {
       });
     }
 
+    if (isFirstWonTransition(existing, updated, this.state.pipelines)) {
+      // Primeira ida para Ganho (Vendas/Locação): abre o card em Negócios Fechados (idempotente).
+      this.openClosedDealCard(updated);
+    }
+
     try {
       const { syncProposalFollowupOnDealChange } = require('../modules/deals/proposal-followup-service') as typeof import('../modules/deals/proposal-followup-service');
       syncProposalFollowupOnDealChange(this, existing, updated);
@@ -2810,6 +2824,38 @@ export class CrmRepository {
 
     this.save();
     return updated;
+  }
+
+  /**
+   * Garante o card em Negócios Fechados de um negócio que está na etapa de ganho (Vendas/Locação).
+   * Idempotente por sourceDealId. Usado após a aprovação da proposta (afterProposalOutcome), que
+   * pode criar o negócio já em Ganho sem passar por updateDeal. null se não está ganho/fora do escopo.
+   */
+  ensureClosedDealCardForWonDeal(dealId: string): EnsureClosedDealCardResult | null {
+    const deal = this.state.deals.find((d) => d.id === dealId);
+    if (!deal) return null;
+    const stage = this.getPipelineById(deal.pipelineId)?.stages.find((s) => s.id === deal.stageId);
+    if (!stage?.isWon) return null;
+    const res = this.openClosedDealCard(deal);
+    if (res?.created) this.save();
+    return res;
+  }
+
+  private openClosedDealCard(source: Deal): EnsureClosedDealCardResult | null {
+    const res = ensureClosedDealCard(this.state, source);
+    if (res?.created) {
+      this.createTimelineEvent({
+        type: "STAGE_CHANGE",
+        title: "Card aberto em Negócios Fechados",
+        body: `O negócio "${source.title}" foi ganho e ganhou um card de pós-venda em Negócios Fechados (${res.card.id}). Valor, MRR e proposta continuam neste negócio.`,
+        contactId: source.contactId,
+        companyId: source.companyId,
+        dealId: source.id,
+        actor: source.ownerName || "Sistema STI-hub",
+        metadata: { closedDealCardId: res.card.id, closedDealStageId: res.card.stageId },
+      });
+    }
+    return res;
   }
 
   deleteDeal(id: string): boolean {
@@ -2836,7 +2882,13 @@ export class CrmRepository {
     let list = [...this.state.timelineEvents];
     if (filters?.contactId) list = list.filter((e) => e.contactId === filters.contactId);
     if (filters?.companyId) list = list.filter((e) => e.companyId === filters.companyId);
-    if (filters?.dealId) list = list.filter((e) => e.dealId === filters.dealId);
+    if (filters?.dealId) {
+      // Negócios Fechados: o card mostra o histórico do negócio de origem por referência
+      // (sourceDealId), sem copiar atividades.
+      const card = this.state.deals.find((d) => d.id === filters.dealId);
+      const sourceId = closedDealSourceId(card);
+      list = list.filter((e) => e.dealId === filters.dealId || (sourceId !== null && e.dealId === sourceId));
+    }
     if (filters?.type) list = list.filter((e) => e.type === filters.type);
     return list.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
   }

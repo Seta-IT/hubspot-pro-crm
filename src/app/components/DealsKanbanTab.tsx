@@ -1119,6 +1119,11 @@ export default function DealsKanbanTab({
                                 <h4 className="text-[12px] font-semibold text-[#0091ae] hover:underline leading-[1.25] line-clamp-2 break-words">
                                   {deal.title}
                                 </h4>
+                                {typeof deal.customProperties?.sourceDealId === 'string' && (
+                                  <p className="mt-0.5 text-[10px] text-[#7c98b6] truncate" title={`Negócio original: ${String(deal.customProperties?.sourceDealTitle || deal.customProperties.sourceDealId)}`}>
+                                    Ref. negócio original (valor e proposta ficam lá)
+                                  </p>
+                                )}
                               </button>
                               <Clock
                                 className="w-3.5 h-3.5 mt-px shrink-0 text-[#7c98b6]"

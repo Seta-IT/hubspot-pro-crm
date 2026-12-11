@@ -176,7 +176,7 @@ describe('t334u clonar proposta cria negócio novo no CRM', () => {
     assert.equal(linked.deal.contractMonths, 6);
     assert.equal(linked.deal.expectedCloseDate, '2026-12-11');
     assert.equal(linked.deal.pipelineId, 'pipeline-locacao-equipamentos');
-    assert.equal(linked.deal.stageId, 'stage-loc-simulacao');
+    assert.equal(linked.deal.stageId, 'stage-loc-proposal');
     assert.equal(linked.deal.companyId, company.id);
     assert.equal(linked.deal.contactId, contact.id);
     assert.equal(repo.listDeals().length, dealsBeforeCopy + 1);

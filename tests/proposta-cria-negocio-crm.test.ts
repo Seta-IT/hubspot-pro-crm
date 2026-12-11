@@ -352,7 +352,7 @@ describe('POST /api/erp/proposals/:id/create-crm-deal', () => {
 
 describe('t226u funil do negócio conforme o tipo da proposta', () => {
   const sale = { pipelineId: 'pipe-enterprise-b2b', stageId: 'stage-proposal', pipelineName: 'Pipeline 2: Venda de Equipamentos' };
-  const rental = { pipelineId: 'pipeline-locacao-equipamentos', stageId: 'stage-loc-simulacao', pipelineName: 'Pipeline 1: Locação & Serviços' };
+  const rental = { pipelineId: 'pipeline-locacao-equipamentos', stageId: 'stage-loc-proposal', pipelineName: 'Pipeline 1: Locação & Serviços' };
 
   it('resolve o funil e a etapa dos 4 tipos e, sem budgetType, usa o Pipeline 2', () => {
     const repo = createInMemoryRepository();
@@ -441,7 +441,7 @@ describe('t226u funil do negócio conforme o tipo da proposta', () => {
 
   it('nascer em etapa de proposta não inscreve o follow-up; o envio por e-mail inscreve quando a flag está ligada', async () => {
     assert.equal(isFollowupEnrollStage('pipe-enterprise-b2b', 'stage-proposal'), true);
-    assert.equal(isFollowupEnrollStage('pipeline-locacao-equipamentos', 'stage-loc-simulacao'), true);
+    assert.equal(isFollowupEnrollStage('pipeline-locacao-equipamentos', 'stage-loc-proposal'), true);
 
     const prevFlag = process.env.FOLLOWUP_SEQUENCE_ENABLED;
     const prevNodeEnv = process.env.NODE_ENV;
