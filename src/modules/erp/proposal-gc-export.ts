@@ -13,7 +13,9 @@ import type {
   ErpProposalStatus,
 } from '../../db/types';
 import type { GcOrcamentoWriteRequest, GcOrcamentoWriteResult } from './gestaoclick-orcamento-write';
-import { gcExportNetworkBlocked, postOrPutGestaoClickOrcamento } from './gestaoclick-orcamento-write';
+import { gcExportNetworkBlocked, gcProposalExportEnabled, postOrPutGestaoClickOrcamento } from './gestaoclick-orcamento-write';
+
+export { gcProposalExportEnabled };
 
 /** Loja Matriz do GestãoClick. O orçamento não tem coluna de CNPJ do emitente; a loja é o emitente. */
 export const GC_EXPORT_EMITTER = {
@@ -64,6 +66,7 @@ export function setProposalGcExportTransport(transport: GcExportTransport | null
 }
 
 export function proposalGcExportAutoFlushEnabled(): boolean {
+  if (!gcProposalExportEnabled()) return false;
   if (autoFlushOverride !== null) return autoFlushOverride;
   return !gcExportNetworkBlocked();
 }
@@ -158,6 +161,8 @@ export function knownGcOrcamentoId(proposal: ErpCommercialProposal): string | nu
 
 /** Marca a fila no próprio objeto. Não chama a rede. */
 export function stampProposalGcExportQueue(proposal: ErpCommercialProposal, now = new Date()): 'pending' | 'skipped' | 'unchanged' {
+  // Flag desligada: a proposta não ganha marcador nenhum.
+  if (!gcProposalExportEnabled()) return 'unchanged';
   if (proposalCameFromGestaoClick(proposal)) {
     if (proposal.gestaoClickExport?.origin === 'GESTAOCLICK' && proposal.gestaoClickExport.status === 'SKIPPED') {
       return 'unchanged';
@@ -398,6 +403,7 @@ export async function runProposalGcExport(
 ): Promise<GcExportRunResult> {
   const proposal = store.getProposal(proposalId);
   if (!proposal) return { action: 'MISSING' };
+  if (!opts.dryRun && !gcProposalExportEnabled()) return { action: 'SKIP' };
   if (proposalCameFromGestaoClick(proposal)) return { action: 'SKIP' };
   const now = opts.now || new Date();
   if (!dueForRetry(proposal, now.getTime(), opts.force === true)) {
@@ -435,6 +441,7 @@ export async function drainDueProposalGcExports(
   limit = 5,
   opts: { transport?: GcExportTransport; now?: Date } = {}
 ): Promise<number> {
+  if (!gcProposalExportEnabled()) return 0;
   const now = opts.now || new Date();
   const due = store
     .listProposals()
@@ -449,6 +456,7 @@ export async function drainDueProposalGcExports(
 }
 
 export function scheduleProposalGcExport(store: ProposalGcExportStore, proposalId: string): void {
+  if (!gcProposalExportEnabled()) return;
   if (!proposalGcExportAutoFlushEnabled()) return;
   const task = async () => {
     try {
@@ -465,6 +473,7 @@ export async function reprocessProposalGcExports(
   store: ProposalGcExportStore,
   opts: { transport?: GcExportTransport; dryRun?: boolean; force?: boolean; now?: Date } = {}
 ): Promise<GcExportRunResult[]> {
+  if (!opts.dryRun && !gcProposalExportEnabled()) return [];
   const now = opts.now || new Date();
   const force = opts.force === true;
   const targets = store.listProposals().filter((p) => dueForRetry(p, now.getTime(), force));
@@ -491,6 +500,10 @@ export async function runProposalGcExportCli(argv: string[]): Promise<number> {
   if (!apply) {
     console.log(JSON.stringify({ dryRun: true, exportable: plan.exportable, skipped: plan.skipped }, null, 2));
     return 0;
+  }
+  if (!gcProposalExportEnabled()) {
+    console.error('Recusado: GC_PROPOSAL_EXPORT_ENABLED está desligada. Nada foi enviado.');
+    return 2;
   }
   if (gcExportNetworkBlocked()) {
     console.error('Recusado: --apply não envia ao GestãoClick a partir dos testes.');

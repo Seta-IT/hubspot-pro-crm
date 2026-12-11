@@ -17,6 +17,15 @@ export interface GcOrcamentoWriteResult {
   message: string;
 }
 
+/**
+ * Chave mestra da exportação STI-hub → GestãoClick. Desligada por padrão: só liga com
+ * GC_PROPOSAL_EXPORT_ENABLED=1 ou true. Desligada, nada é enfileirado, marcado, enviado ou repetido,
+ * mesmo com as credenciais do GestãoClick presentes.
+ */
+export function gcProposalExportEnabled(): boolean {
+  return ['1', 'true'].includes((process.env.GC_PROPOSAL_EXPORT_ENABLED ?? '').trim().toLowerCase());
+}
+
 export function gcExportNetworkBlocked(): boolean {
   if (process.env.NODE_ENV === 'test') return true;
   if (process.execArgv.some((arg) => arg.includes('test'))) return true;
@@ -44,6 +53,9 @@ function readMessage(json: unknown, fallback: string): string {
 export async function postOrPutGestaoClickOrcamento(
   req: GcOrcamentoWriteRequest
 ): Promise<GcOrcamentoWriteResult> {
+  if (!gcProposalExportEnabled()) {
+    return { ok: false, status: 0, message: 'Exportação de propostas ao GestãoClick desligada (GC_PROPOSAL_EXPORT_ENABLED). Nada foi enviado.' };
+  }
   if (gcExportNetworkBlocked()) {
     return { ok: false, status: 0, message: 'Exportação ao GestãoClick não chama a rede nos testes.' };
   }

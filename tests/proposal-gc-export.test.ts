@@ -25,6 +25,9 @@ import {
 import { buildProposalCopyDraft } from '../src/app/lib/proposal-copy';
 import { createInMemoryRepository } from './helpers/legacy-proposal-fixtures';
 
+// Estes testes cobrem o fluxo ATIVO; a chave mestra fica ligada só neste processo de teste.
+process.env.GC_PROPOSAL_EXPORT_ENABLED = '1';
+
 const SECRET = 'nota-interna-nao-vai-na-observacao-publica';
 
 function proposal(partial: Partial<ErpCommercialProposal> & { id: string }): ErpCommercialProposal {
