@@ -501,12 +501,12 @@ Inclui suporte planejado e auditado para: Formulários de captura, Landing pages
 ### 10.1. Curto prazo (agora) — Resend como provedor transacional
 - [ ] Resend para convites, OTP 2FA, boletos e NF.
 - [ ] Subdomínio dedicado `notificacoes.setatelecom.com.br` com SPF, DKIM e DMARC.
-- [ ] Variável `RESEND_API_KEY` na Vercel (em configuração pelo CISO em 29/10) e `RESEND_FROM_EMAIL` apontando para o subdomínio.
+- [ ] Variável `RESEND_API_KEY` no Cloud Run e `RESEND_FROM_EMAIL` apontando para o subdomínio.
 - [ ] Plano Free agora; migrar para o Pro (US$ 20/mês) quando o faturamento (boletos/NF) começar.
 
 ### 10.2. Médio prazo — Provedor PRÓPRIO de e-mail marketing (substitui o HubSpot, que será aposentado)
 - [ ] MTA open-source (**Postal** ou **Mailcow**) em IP próprio da Seta, com rDNS, SPF, DKIM e DMARC.
-- [ ] Subdomínio separado `news.setatelecom.com.br`.
+- [ ] Subdomínio separado `solucoes.setatelecom.com.br`.
 - [ ] Aquecimento gradual do IP e monitoramento de blocklists.
 - [ ] Tratamento de bounces e reclamações (FBL).
 - [ ] Descadastro com `List-Unsubscribe` (e one-click), com consentimento e opt-out registrados conforme a LGPD.
