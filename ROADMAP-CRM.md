@@ -646,3 +646,11 @@ Diretrizes do Marcéllo: *"nao tem o botão salvar, veja como funciona no hubspo
 - [x] **Regras definidas pelo Marcéllo em 02/12/2026 — ver seção 12.** Opção de criar/espelhar Negócio (Deal) no CRM ao criar uma Proposta Comercial no ERP:
   - **Diretriz do Marcéllo (`[t58u]`):** *"Ao criar uma proposta no ERP, ter a opção de criar no CRM, deixe isso no roadmap e me pergunte antes de criar para mais regras."*
   - **Status:** Registrado no Roadmap e **bloqueado para implementação até alinhamento prévio das regras de negócio com o Marcéllo** (ex.: em qual pipeline e etapa o Deal deve nascer, quando criar ou vincular a um Deal já existente, mapeamento de valores/MRR e gatilhos de atualização).
+
+## Backlog Futuro — Integrações & Automações Externas
+
+- [ ] **Integração com Power Automate para automação avançada de triagem de e-mails e fluxos (Outlook → CRM / tarefas / notificações)** (registrado em 11/12/2026)
+  - **Status:** Item futuro / Backlog.
+  - **Prioridade:** Baixa (por enquanto).
+  - **Pré-requisito:** Executar após a configuração inicial de regras de triagem no Outlook.
+  - **Escopo previsto:** Automação avançada ligando o Outlook ao CRM (criação/atualização de registros, tarefas e notificações) via Microsoft Power Automate.
