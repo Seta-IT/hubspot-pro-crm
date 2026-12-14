@@ -51,9 +51,13 @@ export function resolveCliPgConnection(connStr: string, env: NodeJS.ProcessEnv =
   }
   const url = parseConn(connStr);
   if (!/^postgres(ql)?:$/.test(url.protocol)) throw new InsecureDatabaseTlsError('DATABASE_URL invalida (esperado postgres://...)');
+  // CISO 14/12 (revisao): o pg da PRIORIDADE ao parametro ?host= da URL sobre o hostname
+  // (pg-connection-string sobrescreve). Loopback so quando TODOS os hosts informados sao loopback;
+  // senao "postgres://u@localhost/db?host=remoto&sslmode=disable" iria ao remoto sem TLS.
   const hostParam = url.searchParams.get('host') || '';
-  const host = decodeURIComponent(url.hostname || hostParam);
-  const loopback = isLoopbackDatabaseHost(host);
+  const hosts = [decodeURIComponent(url.hostname || ''), decodeURIComponent(hostParam)].filter((h) => h.trim() !== '');
+  const host = decodeURIComponent(hostParam || url.hostname || '');
+  const loopback = hosts.length === 0 ? isLoopbackDatabaseHost('') : hosts.every((h) => isLoopbackDatabaseHost(h));
   const urlMode = (url.searchParams.get('sslmode') || '').trim().toLowerCase();
   const envMode = String(env.PGSSLMODE || '').trim().toLowerCase();
   const libpq = (url.searchParams.get('uselibpqcompat') || '').trim().toLowerCase() === 'true';

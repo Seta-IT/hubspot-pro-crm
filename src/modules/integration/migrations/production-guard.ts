@@ -44,7 +44,8 @@ export function databaseProductionReasons(connStr: string | undefined, env: Node
   let host = '';
   try {
     const u = new URL(String(connStr || ''));
-    host = decodeURIComponent(u.hostname || u.searchParams.get('host') || '').toLowerCase().replace(/^\[|\]$/g, '');
+    // CISO 14/12 (revisao): o pg usa o ?host= da URL ANTES do hostname; o destino real e o ?host=.
+    host = decodeURIComponent(u.searchParams.get('host') || u.hostname || '').toLowerCase().replace(/^\[|\]$/g, '');
   } catch {
     return ['DATABASE_URL invalida (tratada como producao)'];
   }
