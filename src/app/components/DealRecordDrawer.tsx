@@ -11,6 +11,7 @@ import {
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import type { FollowupStatusView } from '../../modules/deals/proposal-followup-service';
 import { dealLinkedProposalId, resolveDealLinkedProposal } from '../../modules/deals/proposal-deal-link';
+import { safeDealProposalHref } from '../../modules/deals/deal-proposal-fields';
 import {
   CalendarDays,
   CheckCircle2,
@@ -474,7 +475,7 @@ export default function DealRecordDrawer({
       key: 'proposal_link',
       label: 'Link da Proposta',
       value: proposalLink || '--',
-      href: proposalLink,
+      href: safeDealProposalHref(proposalLink),
     },
   ];
 

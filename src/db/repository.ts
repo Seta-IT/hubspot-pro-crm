@@ -177,6 +177,7 @@ import { assertUniquePipelineMailbox } from '../api/setadesk-pipeline-guards';
 import { omitMaskedTicketOverwrite } from '../app/lib/setadesk-ticket-search';
 import type { SetaDeskPipeline } from './types';
 import { applySalesPipelineStageMigration } from '../modules/deals/sales-pipeline-stages';
+import { sanitizeJournalDeal } from '../modules/deals/deal-proposal-fields';
 import { deriveServerTotpSecret, isTotpPairingPinnedByServer, unsealIamRecord } from './iam-security';
 import { SALES_AGENT_SERVICE_ID } from '../app/lib/service-account';
 import type { StiHubServiceAccountRecord } from './types';
@@ -1718,7 +1719,20 @@ export class CrmRepository {
       : incomingContacts;
     upsertCollection(this.state.contacts, contactsForUpsert, deletedContacts);
     upsertCollection(this.state.pipelines, journal.upsertedPipelines);
-    upsertCollection(this.state.deals, this.canonicalizeJournalIds(this.state.deals, journal.upsertedDeals), deletedDeals);
+    // CISO 14/12 (CSR-9): o journal do navegador nunca grava número/link da proposta nem troca o
+    // vínculo (proposalId) de um negócio; negócio novo pelo journal nasce sem eles.
+    const canonicalDeals = this.canonicalizeJournalIds(this.state.deals, journal.upsertedDeals);
+    const dealsForUpsert = Array.isArray(canonicalDeals)
+      ? canonicalDeals.map((d) => {
+          if (!d || typeof d !== 'object') return d;
+          const existing = this.state.deals.find((x) => x.id === d.id);
+          return sanitizeJournalDeal(
+            d as unknown as Record<string, unknown>,
+            existing as unknown as Record<string, unknown> | undefined
+          ) as unknown as typeof d;
+        })
+      : canonicalDeals;
+    upsertCollection(this.state.deals, dealsForUpsert, deletedDeals);
     if (!this.state.serviceTickets) this.state.serviceTickets = [];
     upsertCollection(this.state.serviceTickets, journal.upsertedTickets, deletedTickets);
     if (!this.state.webForms) this.state.webForms = [];

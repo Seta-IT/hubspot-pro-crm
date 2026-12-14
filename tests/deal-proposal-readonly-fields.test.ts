@@ -219,3 +219,150 @@ describe('Contatos associados: dedupe por id', () => {
     assert.deepEqual(list.map((c) => c.id), ['c1', 'c2']);
   });
 });
+
+// ---------------------------------------------------------------------------
+// CISO 14/12: journal/reconcile, vínculo proposalId, customProperties inválido, link seguro e pipeline/etapa.
+// ---------------------------------------------------------------------------
+import { safeDealProposalHref, checkDealPlacement } from '../src/modules/deals/deal-proposal-fields';
+
+const fut = () => new Date(Date.now() + 60_000).toISOString();
+
+describe('CISO 14/12: journal do navegador não altera Número/Link/vínculo da proposta', () => {
+  it('reconcile: upsertedDeals não troca número/link nem proposalId de negócio existente', async () => {
+    const { repo, call } = setup();
+    const deal = repo.createDeal({
+      title: 'Ganho', value: 10, proposalId: 'prop-ok',
+      customProperties: { proposalId: 'prop-ok', proposalNumber: '4711', link_da_proposta: '/proposta/p1' },
+    } as never);
+    const forged = { ...deal, updatedAt: fut(), proposalId: 'prop-alheia', customProperties: { proposalId: 'prop-alheia', proposalNumber: '0001', link_da_proposta: 'javascript:alert(1)', solutionTag: 'Z' } };
+    const r1 = await call('POST', '/api/state/reconcile', { journal: { upsertedDeals: [forged] } });
+    assert.equal(r1.status, 200);
+    const d1 = repo.getDealById(deal.id)!;
+    assert.equal(d1.customProperties?.proposalNumber, '4711');
+    assert.equal(d1.customProperties?.link_da_proposta, '/proposta/p1');
+    assert.equal(d1.customProperties?.proposalId, 'prop-ok');
+    assert.equal(d1.proposalId, 'prop-ok');
+    assert.equal(d1.customProperties?.solutionTag, 'Z');
+    // Journal levado junto num PATCH (_reconcileJournal) também não passa.
+    const r2 = await call('PATCH', `/api/deals/${deal.id}`, { title: 'Ganho 2', _reconcileJournal: { upsertedDeals: [{ ...forged, updatedAt: new Date(Date.now() + 120_000).toISOString() }] } });
+    assert.equal(r2.status, 200);
+    const d2 = repo.getDealById(deal.id)!;
+    assert.equal(d2.customProperties?.link_da_proposta, '/proposta/p1');
+    assert.equal(d2.proposalId, 'prop-ok');
+  });
+
+  it('journal não cria negócio novo com número/link/vínculo forjados', async () => {
+    const { repo, call } = setup();
+    const r = await call('POST', '/api/bootstrap', { _reconcileJournal: { upsertedDeals: [{ id: 'deal-novo-journal', title: 'N', value: 1, updatedAt: fut(), proposalId: 'prop-x', customProperties: { proposalId: 'prop-x', link_da_proposta: 'javascript:alert(2)', proposalNumber: '9' } }] } });
+    assert.equal(r.status, 200);
+    const d = repo.getDealById('deal-novo-journal');
+    if (d) {
+      assert.equal(d.customProperties?.link_da_proposta, undefined);
+      assert.equal(d.customProperties?.proposalNumber, undefined);
+      assert.equal(d.customProperties?.proposalId, undefined);
+      assert.equal(d.proposalId ?? null, null);
+    }
+  });
+
+  it('journal com customProperties null não apaga número/link gravados', async () => {
+    const { repo, call } = setup();
+    const deal = repo.createDeal({ title: 'G', value: 10, customProperties: { proposalNumber: '4711', link_da_proposta: '/proposta/p1' } } as never);
+    await call('POST', '/api/state/reconcile', { journal: { upsertedDeals: [{ ...deal, updatedAt: fut(), customProperties: null }] } });
+    const d = repo.getDealById(deal.id)!;
+    assert.equal(d.customProperties?.proposalNumber, '4711');
+    assert.equal(d.customProperties?.link_da_proposta, '/proposta/p1');
+  });
+});
+
+describe('CISO 14/12: PATCH não contorna o somente leitura', () => {
+  it('customProperties null/string/array é descartado e preserva o gravado', async () => {
+    for (const cp of [null, 'x', []]) {
+      const { repo, call } = setup();
+      const deal = repo.createDeal({ title: 'G', value: 10, customProperties: { proposalNumber: '4711', link_da_proposta: '/proposta/p1' } } as never);
+      const r = await call('PATCH', `/api/deals/${deal.id}`, { customProperties: cp });
+      assert.equal(r.status, 200);
+      const d = repo.getDealById(deal.id)!;
+      assert.equal(d.customProperties?.proposalNumber, '4711', JSON.stringify(cp));
+      assert.equal(d.customProperties?.link_da_proposta, '/proposta/p1', JSON.stringify(cp));
+    }
+  });
+
+  it('proposalId (vínculo) não é trocado nem removido por PATCH/PUT', async () => {
+    const { repo, call } = setup();
+    const deal = repo.createDeal({ title: 'V', value: 10, proposalId: 'prop-ok', customProperties: { proposalId: 'prop-ok', solutionTag: 'A' } } as never);
+    const r = await call('PATCH', `/api/deals/${deal.id}`, { proposalId: 'prop-alheia', customProperties: { proposalId: 'prop-alheia', solutionTag: 'B' } });
+    assert.equal(r.status, 200);
+    let d = repo.getDealById(deal.id)!;
+    assert.equal(d.proposalId, 'prop-ok');
+    assert.equal(d.customProperties?.proposalId, 'prop-ok');
+    assert.equal(d.customProperties?.solutionTag, 'B');
+    const r2 = await call('PUT', `/api/deals/${deal.id}`, { customProperties: { solutionTag: 'C' } });
+    assert.equal(r2.status, 200);
+    d = repo.getDealById(deal.id)!;
+    assert.equal(d.customProperties?.proposalId, 'prop-ok');
+  });
+
+  it('grafias alternativas (maiúsculas/espaços) não gravam número/link', async () => {
+    const { repo, call } = setup();
+    const deal = repo.createDeal({ title: 'G', value: 10, customProperties: {} } as never);
+    const r = await call('PATCH', `/api/deals/${deal.id}`, { ProposalNumber: 'X', customProperties: { ProposalNumber: 'X', 'link_da_proposta ': 'javascript:1', LINK_DA_PROPOSTA: 'javascript:1' } });
+    assert.equal(r.status, 200);
+    const d = repo.getDealById(deal.id)! as unknown as Record<string, unknown> & { customProperties?: Record<string, unknown> };
+    assert.equal(d.ProposalNumber, undefined);
+    assert.equal(d.customProperties?.ProposalNumber, undefined);
+    assert.equal(d.customProperties?.['link_da_proposta '], undefined);
+    assert.equal(d.customProperties?.LINK_DA_PROPOSTA, undefined);
+  });
+});
+
+describe('CISO 14/12: Link da Proposta só interno ou https', () => {
+  it('aceita caminho interno e https; bloqueia javascript:, data:, http e //', () => {
+    assert.equal(safeDealProposalHref('/proposta/p1'), '/proposta/p1');
+    assert.equal(safeDealProposalHref('https://sti-hub.setatelecom.com.br/proposta/p1'), 'https://sti-hub.setatelecom.com.br/proposta/p1');
+    for (const bad of ['javascript:alert(1)', ' javascript:alert(1)', 'JaVaScRiPt:alert(1)', 'data:text/html,<script>1</script>', 'http://exemplo.com/x', '//evil.com/x', '/\\evil.com', 'vbscript:x', '', null, 42]) {
+      assert.equal(safeDealProposalHref(bad), null, String(bad));
+    }
+  });
+  it('a ficha usa safeDealProposalHref no href do Link da Proposta', () => {
+    assert.match(src('src', 'app', 'components', 'DealRecordDrawer.tsx'), /href: safeDealProposalHref\(proposalLink\)/);
+  });
+});
+
+describe('CISO 14/12: pipeline/etapa validados no servidor', () => {
+  const pipes = [
+    { id: 'a', stages: [{ id: 'a1' }, { id: 'a2' }] },
+    { id: 'b', stages: [{ id: 'b1' }] },
+  ];
+  it('puro: inválidos e etapa de outro pipeline são recusados', () => {
+    assert.equal(checkDealPlacement(pipes, { pipelineId: 'zz' }, null).ok, false);
+    assert.equal(checkDealPlacement(pipes, { stageId: 'zz' }, { pipelineId: 'a', stageId: 'a1' }).ok, false);
+    assert.equal(checkDealPlacement(pipes, { stageId: 'b1' }, { pipelineId: 'a', stageId: 'a1' }).ok, false);
+    assert.equal(checkDealPlacement(pipes, { pipelineId: 'b' }, { pipelineId: 'a', stageId: 'a1' }).ok, false);
+    assert.equal(checkDealPlacement(pipes, { pipelineId: 'b', stageId: 'b1' }, { pipelineId: 'a', stageId: 'a1' }).ok, true);
+    assert.equal(checkDealPlacement(pipes, { stageId: 'a2' }, { pipelineId: 'a', stageId: 'a1' }).ok, true);
+    assert.equal(checkDealPlacement(pipes, { title: 'x' }, null).ok, true);
+  });
+
+  it('API: PATCH/POST recusam pipeline/etapa inválidos e etapa de outro pipeline', async () => {
+    const { repo, call } = setup();
+    const deal = repo.createDeal({ title: 'P', value: 10 } as never);
+    const before = { p: deal.pipelineId, s: deal.stageId };
+    for (const body of [
+      { pipelineId: 'pipe-inexistente', stageId: 'stage-fantasma' },
+      { stageId: 'stage-loc-ativa' },
+      { pipelineId: 'pipeline-locacao-equipamentos' },
+      { pipelineId: 'pipeline-cotacoes-compras', stageId: 'stage-discovery' },
+    ]) {
+      const r = await call('PATCH', `/api/deals/${deal.id}`, body);
+      assert.equal(r.status, 400, JSON.stringify(body));
+      const d = repo.getDealById(deal.id)!;
+      assert.equal(d.pipelineId, before.p);
+      assert.equal(d.stageId, before.s);
+    }
+    const ok = await call('PATCH', `/api/deals/${deal.id}`, { pipelineId: 'pipeline-locacao-equipamentos', stageId: 'stage-loc-ativa' });
+    assert.equal(ok.status, 200, JSON.stringify(ok.body));
+    assert.equal(repo.getDealById(deal.id)!.pipelineId, 'pipeline-locacao-equipamentos');
+    const c = await call('POST', '/api/deals', { title: 'X', pipelineId: 'nao-existe', stageId: 'nada' });
+    assert.equal(c.status, 400);
+  });
+});

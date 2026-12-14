@@ -1023,7 +1023,12 @@ describe('t226u CISO B1-B4 escopo e validação no vínculo proposta-negócio', 
       query: session(repo),
       body: { proposalId: 'prop-409-a' },
     });
-    assert.equal(res.status, 409, JSON.stringify(res.body));
-    assert.equal((res.body as { code?: string }).code, 'PROPOSAL_DEAL_CONFLICT');
+    // CISO 14/12 (CSR-9): o vínculo proposalId é somente leitura pela API do negócio (só o fluxo da
+    // proposta vincula). O PATCH ignora o proposalId, então responde 200 sem gravar; a trava 409
+    // continua no repositório (acima) para os caminhos internos.
+    assert.equal(res.status, 200, JSON.stringify(res.body));
+    assert.ok(((res.body as { ignoredFields?: string[] }).ignoredFields || []).includes('proposalId'));
+    assert.equal(dealLinkedProposalId(repo.getDealById(second.id)!), null);
+    assert.equal(repo.getDealById(first.id)!.proposalId, 'prop-409-a');
   });
 });
