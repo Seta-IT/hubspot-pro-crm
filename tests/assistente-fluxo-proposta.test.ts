@@ -19,7 +19,7 @@ import { tipoPropostaNoTexto } from '../src/modules/assistente/proposta-tipo';
 import type { LlmClient } from '../src/modules/assistente/omniroute-client';
 
 const AGORA = Date.parse('2026-11-25T15:00:00-03:00');
-const USER: AssistenteUser = { uid: 'usr-marcello', email: 'm@seta.test', name: 'Marcéllo', roleId: 'SUPER_ADMIN', moduleAccess: { crm: true, erp: true, chamados: true } };
+const USER: AssistenteUser = { uid: 'usr-marcello', email: 'm@seta.test', name: 'Marcéllo', roleId: 'SUPER_ADMIN', moduleAccess: { crm: true, erp: true, chamados: true }, podeEditarPropostas: true, maxDescontoPercent: 100 };
 const FOXCONN = { id: 'co-fox', name: 'FOXCONN BRASIL INDUSTRIA E COMERCIO LTDA', cnpj: '08.513.212/0001-30' };
 const p = (codigo: string, nome: string, venda = 0, estoque = 0, loc = 0) => ({ id: `p-${codigo}`, gestaoClickCode: codigo, name: nome, saleOrSetupPrice: venda, monthlyRentalPrice: loc, stockAvailable: estoque, isActive: true });
 

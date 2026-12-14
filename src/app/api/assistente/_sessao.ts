@@ -2,6 +2,7 @@
 // assistente, e a rota genérica das conversas / memória aprendida / regras de acessórios.
 import { NextRequest, NextResponse } from 'next/server';
 import { verifyStiHubSessionToken } from '../../lib/auth';
+import { PROPOSAL_EDITOR_ERP_ROLES, resolveErpAccountRoleFromClaims } from '../../../middleware';
 import { isSessionTokenRevoked } from '../../lib/session-revocation';
 import { readBodyWithCap } from '../../lib/bridge-body-limit';
 import type { AssistenteUser } from '../../../modules/assistente/tools';
@@ -29,6 +30,9 @@ export function sessaoAssistente(req: NextRequest): SessaoAssistente | null {
       name: String(claims.name || ''),
       roleId: String(claims.roleId || ''),
       moduleAccess: { crm: ma.crm === true, erp: ma.erp === true, chamados: ma.chamados === true },
+      // Mesma regra do portao PATCH /api/erp/proposals/:id (middleware) e alcada de desconto do perfil.
+      podeEditarPropostas: ma.erp === true && (PROPOSAL_EDITOR_ERP_ROLES as readonly string[]).includes(resolveErpAccountRoleFromClaims(claims)),
+      maxDescontoPercent: Math.max(0, Math.min(100, Number(claims.erpPermissions?.maxDiscountPercent) || 0)),
     },
   };
 }

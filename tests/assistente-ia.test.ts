@@ -15,7 +15,7 @@ import { createOmniRouteClient, LlmError, type LlmClient, type LlmResult } from 
 import { readAssistenteConfig } from '../src/modules/assistente/config';
 
 const SECRET = 'segredo-de-teste-assistente-0123456789abcdef';
-const ALL: AssistenteUser = { uid: 'usr-ana', email: 'ana@seta.test', name: 'Ana', roleId: 'SUPER_ADMIN', moduleAccess: { crm: true, erp: true, chamados: true } };
+const ALL: AssistenteUser = { uid: 'usr-ana', email: 'ana@seta.test', name: 'Ana', roleId: 'SUPER_ADMIN', moduleAccess: { crm: true, erp: true, chamados: true }, podeEditarPropostas: true, maxDescontoPercent: 100 };
 const CRM_ONLY: AssistenteUser = { ...ALL, uid: 'usr-bia', moduleAccess: { crm: true, erp: false, chamados: false } };
 
 function fakeApi(routes: Record<string, (r: ApiCallRequest) => { status: number; body: any }>) {
@@ -805,7 +805,7 @@ describe('assistente — propostas: localizar 4709 e acrescentar despesa', () =>
   it('proposta do GestãoClick convertida ou recusada continua bloqueada', async () => {
     for (const extra of [{ status: 'CONVERTIDA_CONTRATO' }, { status: 'RECUSADA' }, { status: 'ENVIADA', convertedContractId: 'ctr-1' }]) {
       const { api, calls } = propApi({ ...PROP, id: 'prop-gc-98765', ...extra });
-      const r = await handleChat({ mensagens: [{ papel: 'usuario', texto: 'x' }] }, deps({ api, llm: fakeLlm({ toolCalls: [EDIT_CALL] }) }));
+      const r = await handleChat({ mensagens: [{ papel: 'usuario', texto: 'adicione 2800 na 4709' }] }, deps({ api, llm: fakeLlm({ toolCalls: [EDIT_CALL] }) }));
       assert.equal(r.body.tipo, 'texto');
       assert.match(String(r.body.texto), /não pode ser editada/);
       assert.equal(calls.filter((c) => c.method === 'PATCH').length, 0);
@@ -822,7 +822,7 @@ describe('assistente — propostas: localizar 4709 e acrescentar despesa', () =>
   it('alvo enviado pelo modelo é ignorado (só o servidor define a proposta do cartão)', async () => {
     const { api } = propApi();
     const forged = { name: 'editar_proposta', args: { ...EDIT_CALL.args, alvo: { id: 'prop-stihub-2', code: '14709', updatedAt: 'x', linhas: ['falso'] } } };
-    const r = await handleChat({ mensagens: [{ papel: 'usuario', texto: 'x' }] }, deps({ api, llm: fakeLlm({ toolCalls: [forged] }) }));
+    const r = await handleChat({ mensagens: [{ papel: 'usuario', texto: 'adicione 2800 na 4709' }] }, deps({ api, llm: fakeLlm({ toolCalls: [forged] }) }));
     assert.equal(r.body.tipo, 'proposta');
     assert.match((r.body.proposta as any).linhas.join('\n'), /Proposta: 4709/);
     assert.doesNotMatch((r.body.proposta as any).linhas.join('\n'), /falso/);

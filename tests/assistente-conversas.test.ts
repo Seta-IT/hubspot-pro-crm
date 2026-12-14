@@ -10,7 +10,7 @@ import { blocoMemoriasParaPrompt, contemSegredo, detectarLicao, selecionarMemori
 import { handleChat, type AssistenteDeps } from '../src/modules/assistente/service';
 import type { AssistenteUser } from '../src/modules/assistente/tools';
 
-const ANA: AssistenteUser = { uid: 'usr-ana', email: 'ana@seta.test', name: 'Ana', roleId: 'SALES_REP', moduleAccess: { crm: true, erp: true, chamados: true } };
+const ANA: AssistenteUser = { uid: 'usr-ana', email: 'ana@seta.test', name: 'Ana', roleId: 'SALES_REP', moduleAccess: { crm: true, erp: true, chamados: true }, podeEditarPropostas: true, maxDescontoPercent: 100 };
 const BIA: AssistenteUser = { ...ANA, uid: 'usr-bia', email: 'bia@seta.test', name: 'Bia' };
 const GESTOR: AssistenteUser = { ...ANA, uid: 'usr-ger', roleId: 'SUPER_ADMIN' };
 const api = (store: MemoryAssistenteStore, user: AssistenteUser) => (method: any, segs: string[], body?: unknown, query?: string) =>

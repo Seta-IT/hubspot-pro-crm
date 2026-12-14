@@ -18,7 +18,7 @@ import { foldTexto } from '../src/modules/assistente/identificadores';
 import type { LlmClient } from '../src/modules/assistente/omniroute-client';
 
 const AGORA = Date.parse('2026-11-27T12:00:00-03:00');
-const USER: AssistenteUser = { uid: 'usr-marcello', email: 'm@seta.test', name: 'Marcéllo', roleId: 'SUPER_ADMIN', moduleAccess: { crm: true, erp: true, chamados: true } };
+const USER: AssistenteUser = { uid: 'usr-marcello', email: 'm@seta.test', name: 'Marcéllo', roleId: 'SUPER_ADMIN', moduleAccess: { crm: true, erp: true, chamados: true }, podeEditarPropostas: true, maxDescontoPercent: 100 };
 const p = (codigo: string, nome: string, venda = 0, estoque = 0, loc = 0) => ({ id: `p-${codigo}`, gestaoClickCode: codigo, name: nome, saleOrSetupPrice: venda, monthlyRentalPrice: loc, stockAvailable: estoque, isActive: true });
 
 // Recorte real do cadastro (conferido em 27/11/2026).

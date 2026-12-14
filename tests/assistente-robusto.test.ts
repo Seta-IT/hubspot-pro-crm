@@ -16,7 +16,7 @@ import type { LlmClient } from '../src/modules/assistente/omniroute-client';
 
 const AGORA = Date.parse('2026-11-24T15:00:00-03:00');
 const SECRET = 'segredo-de-teste-assistente-robusto-0123456789';
-const ALL: AssistenteUser = { uid: 'usr-ana', email: 'ana@seta.test', name: 'Ana', roleId: 'SUPER_ADMIN', moduleAccess: { crm: true, erp: true, chamados: true } };
+const ALL: AssistenteUser = { uid: 'usr-ana', email: 'ana@seta.test', name: 'Ana', roleId: 'SUPER_ADMIN', moduleAccess: { crm: true, erp: true, chamados: true }, podeEditarPropostas: true, maxDescontoPercent: 100 };
 const ERP_ONLY: AssistenteUser = { ...ALL, uid: 'usr-eva', moduleAccess: { crm: false, erp: true, chamados: false } };
 const CRM_ONLY: AssistenteUser = { ...ALL, uid: 'usr-bia', moduleAccess: { crm: true, erp: false, chamados: false } };
 

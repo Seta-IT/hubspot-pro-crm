@@ -41,6 +41,13 @@ export interface AssistenteUser {
   name: string;
   roleId: string;
   moduleAccess: { crm: boolean; erp: boolean; chamados: boolean };
+  /**
+   * Perfil ERP que pode gravar propostas (ERP_ADMIN / ERP_COMMERCIAL: mesma regra do portao
+   * PATCH /api/erp/proposals/:id). Preenchido SO pela sessao; ausente = nao pode (negar por padrao).
+   */
+  podeEditarPropostas?: boolean;
+  /** Alcada de desconto (erpPermissions.maxDiscountPercent da sessao). Ausente = 0 (negar por padrao). */
+  maxDescontoPercent?: number;
 }
 
 export interface ToolTable {
@@ -103,7 +110,7 @@ export interface AssistenteTool<A = any> {
   /** Modulos exigidos (todos). Pre-checagem; a decisao final e do middleware/roteador. */
   modulos(args: A): ModuleKey[];
   resumo(args: A): ToolSummary;
-  executar(args: A, api: ApiCaller): Promise<ToolResult>;
+  executar(args: A, api: ApiCaller, user?: AssistenteUser): Promise<ToolResult>;
   /** Rotas da tela que a acao usa (documentacao do catalogo). */
   rotas: string[];
   /** Se a acao aparece para este usuario. Padrao: algum modulo exigido pelo tipo de acao. */
@@ -112,7 +119,7 @@ export interface AssistenteTool<A = any> {
    * Preparo so-leitura antes do cartao (ex.: identificar a empresa). Pode completar os
    * argumentos ou devolver uma pergunta ao usuario (ex.: "qual das 2 empresas?").
    */
-  preparar?(args: A, api: ApiCaller): Promise<{ ok: true; args: A } | { ok: false; texto: string }>;
+  preparar?(args: A, api: ApiCaller, user?: AssistenteUser): Promise<{ ok: true; args: A } | { ok: false; texto: string }>;
   /** Normaliza argumentos do modelo antes do zod (ex.: "2.800,00" => 2800). */
   coagir?(args: any): any;
   /** Antes do zod: pergunta ao usuario o que falta (ex.: o tipo da proposta), ou null. */
@@ -1160,6 +1167,17 @@ export function propostaDoGestaoClick(p: any): boolean {
   return Boolean((p?.gcSource && p.gcSource.id) || /^prop-gc-\d+$/.test(String(p?.id || '')));
 }
 
+/**
+ * Proposta criada no STI-hub e ja exportada ao GestaoClick (tem id de orcamento la). Editar aqui
+ * dispararia UPDATE no sistema de origem quando GC_PROPOSAL_EXPORT_ENABLED estiver ligada; o
+ * assistente nao edita (use a tela de Orcamentos). Importadas do GC (gcSource/prop-gc-*) seguem
+ * editaveis so no STI-hub (decisao do Marcello, 19/11/2026): o sync nunca volta para o GC.
+ */
+export function propostaExportadaAoGestaoClick(p: any): boolean {
+  if (propostaDoGestaoClick(p)) return false;
+  return Boolean(String(p?.gestaoClickOrcamentoId || p?.gestaoClickExport?.orcamentoId || '').trim());
+}
+
 const numeroProposta = (p: any) => formatProposalDisplayCode(p?.code) || String(p?.code || p?.id || '');
 const STATUS_PROPOSTA_ROTULO: Record<string, string> = {
   RASCUNHO: 'Rascunho', ENVIADA: 'Enviada', EM_NEGOCIACAO: 'Em negociação', APROVADA: 'Aprovada', CONVERTIDA_CONTRATO: 'Convertida em contrato', RECUSADA: 'Recusada',
@@ -1189,6 +1207,12 @@ function mesmaProposta(p: any, ref: string): boolean {
 
 type PropostaLocalizada = { ok: true; proposta: any } | { ok: false; texto: string; status: number };
 
+/** Fora da carteira (escopo PROPRIOS/EQUIPE): a API devolve 403; o assistente responde como se nao existisse (404 neutro). */
+export function escopoPropostaNegado(res: ApiCallResponse): boolean {
+  return res.status === 403 && String(res.body?.code || '') === 'PROPOSAL_SCOPE_FORBIDDEN';
+}
+const textoNaoEncontrada = (ref: string) => `Não encontrei a proposta ${cut(ref, 30)}. Confira o número na tela de Orçamentos.`;
+
 /** Acha UMA proposta pelo numero/codigo exato e devolve o registro completo (GET /:id). */
 export async function localizarProposta(ref: string, api: ApiCaller): Promise<PropostaLocalizada> {
   const r = refProposta(ref);
@@ -1198,6 +1222,7 @@ export async function localizarProposta(ref: string, api: ApiCaller): Promise<Pr
     if (full.status >= 200 && full.status < 300 && full.body?.data && !Array.isArray(full.body.data)) {
       return { ok: true, proposta: full.body.data };
     }
+    if (escopoPropostaNegado(full)) return { ok: false, status: 404, texto: textoNaoEncontrada(r) };
     if (full.status === 403 || full.status === 401) return { ok: false, status: full.status, texto: apiError(full, 'abrir a proposta').mensagem };
     return {
       ok: false,
@@ -1226,6 +1251,7 @@ export async function localizarProposta(ref: string, api: ApiCaller): Promise<Pr
   }
   const full = await api({ method: 'GET', path: `/api/erp/proposals/${encodeURIComponent(String(exatas[0].id))}` });
   if (full.status < 200 || full.status >= 300 || !full.body?.data || Array.isArray(full.body.data)) {
+    if (escopoPropostaNegado(full)) return { ok: false, status: 404, texto: textoNaoEncontrada(r) };
     if (full.status === 403 || full.status === 401) return { ok: false, status: full.status, texto: apiError(full, 'abrir a proposta').mensagem };
     return { ok: false, status: full.status || 404, texto: `Não consegui abrir a proposta ${cut(r, 30)}.` };
   }
@@ -1396,7 +1422,7 @@ type EditarPropostaArgs = z.infer<typeof editarPropostaSchema>;
 const NATUREZA_ITEM: Record<string, string> = { ...NATUREZA, despesa: 'SERVICO_TECNICO_TI_TELECOM' };
 
 /** Aplica as mudancas pedidas a uma copia da proposta. Deterministico (preparo e execucao). */
-export function aplicarEdicaoProposta(p: any, a: EditarPropostaArgs, stamp: string): { ok: true; patch: Record<string, unknown>; mudancas: string[]; depois: any } | { ok: false; texto: string } {
+export function aplicarEdicaoProposta(p: any, a: EditarPropostaArgs, stamp: string, limiteDesconto = 0): { ok: true; patch: Record<string, unknown>; mudancas: string[]; depois: any } | { ok: false; texto: string } {
   const itens: any[] = (Array.isArray(p?.items) ? p.items : []).map((i: any) => ({ ...i }));
   const mudancas: string[] = [];
   for (const alt of a.alterar_itens || []) {
@@ -1405,7 +1431,17 @@ export function aplicarEdicaoProposta(p: any, a: EditarPropostaArgs, stamp: stri
     const antes = `${cut(it.description, 50)} x${Number(it.quantity || 1)} a ${formatBRL(it.unitPrice)}`;
     if (alt.descricao) it.description = alt.descricao;
     if (alt.quantidade !== undefined) it.quantity = alt.quantidade;
-    if (alt.valor_unitario !== undefined) it.unitPrice = alt.valor_unitario;
+    if (alt.valor_unitario !== undefined) {
+      // Alcada de desconto: reduzir o valor unitario e conceder desconto. Acima do limite do perfil, recusa.
+      const antesUnit = Number(it.unitPrice || 0);
+      if (antesUnit > 0 && alt.valor_unitario < antesUnit) {
+        const pct = ((antesUnit - alt.valor_unitario) / antesUnit) * 100;
+        if (pct > limiteDesconto + 1e-9) {
+          return { ok: false, texto: `Reduzir o item ${alt.item} em ${pct.toFixed(1).replace('.', ',')}% passa da sua alçada de desconto (${String(limiteDesconto).replace('.', ',')}%). Peça a um gerente ou diretor, ou use a tela de Orçamentos com a aprovação. Nada foi alterado.` };
+        }
+      }
+      it.unitPrice = alt.valor_unitario;
+    }
     delete it.subtotal;
     mudancas.push(`Alterar item ${alt.item}: ${antes} → ${cut(it.description, 50)} x${Number(it.quantity || 1)} a ${formatBRL(it.unitPrice)}`);
   }
@@ -1450,10 +1486,19 @@ function bloqueioEdicao(p: any): string | null {
   if ((PROPOSTA_STATUS_BLOQUEADOS as readonly string[]).includes(String(p?.status || '')) || p?.convertedContractId || p?.convertedInvoiceId) {
     return `A proposta ${n} está ${statusProposta(p?.status).toLowerCase()} e não pode ser editada pelo assistente. Para mudar, use a tela de Orçamentos (as regras de aprovação continuam valendo).`;
   }
+  if (propostaExportadaAoGestaoClick(p)) {
+    return `A proposta ${n} já foi exportada ao ERP de origem e não pode ser editada pelo assistente. Para mudar, use a tela de Orçamentos.`;
+  }
   // Propostas do GestaoClick: editaveis SO no STI-hub (decisao do Marcello, 19/11/2026). Nao ha
   // sincronizacao de volta, e o sync diario so insere orcamentos novos (nao sobrescreve este).
   return null;
 }
+
+/** Mesma regra da tela (nao ha trava por situacao alem de aprovada/convertida/recusada): avisa o que acontece. */
+export const AVISO_SITUACAO_ENVIADA: Record<string, string> = {
+  ENVIADA: 'Atenção: proposta já enviada ao cliente. O link dele continua válido e passa a mostrar os valores novos (nova versão).',
+  EM_NEGOCIACAO: 'Atenção: proposta em negociação. O link do cliente continua válido e passa a mostrar os valores novos (nova versão).',
+};
 
 export const AVISO_PROPOSTA_GESTAOCLICK = 'Atenção: proposta importada do ERP de origem. A alteração fica só no STI HUB ERP e não vai para o sistema de origem.';
 
@@ -1462,13 +1507,19 @@ const totaisLinha = (rot: string, t: any) =>
     ? `${rot}: pagamento único ${formatBRL(t?.totalContractValue || t?.monthlyRecurringTotal)}`
     : `${rot}: mensal ${formatBRL(t?.monthlyRecurringTotal)}, único ${formatBRL(Number(t?.oneTimeSetupTotal || 0) + Number(t?.shippingCost || 0))}, contrato ${formatBRL(t?.totalContractValue)}`;
 
+/** Texto do historico de versoes da proposta: deixa claro que a mudanca veio do assistente (o autor e o usuario da sessao, gravado pelo servidor). */
+export function resumoVersao(mudancas: string[]): string {
+  return `Via Assistente de IA (confirmado pelo usuário): ${mudancas.join(' • ')}`.slice(0, 600);
+}
+
 const editarProposta: AssistenteTool<EditarPropostaArgs> = {
   name: 'editar_proposta',
   descricao:
     'Edita um orçamento/proposta existente pelo número (ex.: 4709): acrescenta item ou despesa (ex.: locomoção e hospedagem R$ 2.800,00), altera descrição, quantidade ou valor de um item (pela posição) e campos como título, prazo, validade, condição de pagamento, frete e observações. Valores em reais como número (2800.00).',
   tipo: 'gravacao',
   rotas: ['GET /api/erp/proposals', 'GET /api/erp/proposals/:id', 'PATCH /api/erp/proposals/:id'],
-  disponivel: (u) => u.moduleAccess.erp,
+  // Modulo ERP + perfil que o portao do PATCH aceita (ERP_ADMIN/ERP_COMMERCIAL): sem isso nem aparece ao modelo.
+  disponivel: (u) => u.moduleAccess.erp && u.podeEditarPropostas === true,
   parameters: {
     type: 'object',
     properties: {
@@ -1526,19 +1577,20 @@ const editarProposta: AssistenteTool<EditarPropostaArgs> = {
     if (Array.isArray(out.alterar_itens)) out.alterar_itens = out.alterar_itens.map((i: any) => (i && typeof i === 'object' ? { ...i, item: parseNumeroBR(i.item), ...(i.quantidade !== undefined ? { quantidade: parseNumeroBR(i.quantidade) } : {}), ...(i.valor_unitario !== undefined ? { valor_unitario: parseNumeroBR(i.valor_unitario) } : {}) } : i));
     return out;
   },
-  async preparar(a, api) {
+  async preparar(a, api, user) {
     const loc = await localizarProposta(a.proposta, api);
     if (!loc.ok) return { ok: false, texto: loc.texto };
     const p = loc.proposta;
     const bloqueio = bloqueioEdicao(p);
     if (bloqueio) return { ok: false, texto: bloqueio };
-    const ed = aplicarEdicaoProposta(p, { ...a, alvo: undefined }, 'previa');
+    const ed = aplicarEdicaoProposta(p, { ...a, alvo: undefined }, 'previa', user?.maxDescontoPercent ?? 0);
     if (!ed.ok) return { ok: false, texto: ed.texto };
     const linhas = [
       `Proposta: ${numeroProposta(p)}`,
       `Cliente: ${cut(p.companyName, 70)}${p.companyCnpj ? ` — CNPJ ${cut(p.companyCnpj, 20)}` : ''}`,
       `Situação: ${statusProposta(p.status)}`,
       ...(propostaDoGestaoClick(p) ? [AVISO_PROPOSTA_GESTAOCLICK] : []),
+      ...(AVISO_SITUACAO_ENVIADA[String(p.status || '')] ? [AVISO_SITUACAO_ENVIADA[String(p.status || '')]] : []),
       ...ed.mudancas,
       totaisLinha('Antes', computeProposalTotals({ ...p, items: (p.items || []).map((i: any) => ({ ...i })) } as ErpCommercialProposal)),
       totaisLinha('Depois', ed.depois),
@@ -1549,10 +1601,11 @@ const editarProposta: AssistenteTool<EditarPropostaArgs> = {
     titulo: `Editar a proposta ${a.alvo?.code ? formatProposalDisplayCode(a.alvo.code) : a.proposta}`,
     linhas: a.alvo?.linhas?.length ? a.alvo.linhas : [`Proposta: ${a.proposta}`],
   }),
-  async executar(a, api) {
+  async executar(a, api, user) {
     if (!a.alvo) return { ok: false, status: 400, mensagem: 'Ação sem a proposta identificada. Peça de novo ao assistente.', resumoParaModelo: 'Falhou: proposta não identificada.' };
     // Trava: grava SO na proposta exata do cartao (id + codigo + versao).
     const res = await api({ method: 'GET', path: `/api/erp/proposals/${encodeURIComponent(a.alvo.id)}` });
+    if (escopoPropostaNegado(res)) return { ok: false, status: 404, mensagem: textoNaoEncontrada(a.alvo.code || a.proposta), resumoParaModelo: 'Falhou: proposta não encontrada.' };
     if (res.status < 200 || res.status >= 300 || !res.body?.data) return apiError(res, 'abrir a proposta');
     const p = res.body.data;
     if (String(p.id) !== a.alvo.id || String(p.code || '') !== a.alvo.code) {
@@ -1563,9 +1616,10 @@ const editarProposta: AssistenteTool<EditarPropostaArgs> = {
     }
     const bloqueio = bloqueioEdicao(p);
     if (bloqueio) return { ok: false, status: 409, mensagem: bloqueio, resumoParaModelo: 'Falhou: edição bloqueada.' };
-    const ed = aplicarEdicaoProposta(p, a, String(Date.now()));
+    const ed = aplicarEdicaoProposta(p, a, String(Date.now()), user?.maxDescontoPercent ?? 0);
     if (!ed.ok) return { ok: false, status: 400, mensagem: ed.texto, resumoParaModelo: `Falhou: ${ed.texto}` };
-    const put = await api({ method: 'PATCH', path: `/api/erp/proposals/${encodeURIComponent(a.alvo.id)}`, body: { ...ed.patch, expectedUpdatedAt: a.alvo.updatedAt } });
+    const put = await api({ method: 'PATCH', path: `/api/erp/proposals/${encodeURIComponent(a.alvo.id)}`, body: { ...ed.patch, expectedUpdatedAt: a.alvo.updatedAt, versionChangeSummary: resumoVersao(ed.mudancas) } });
+    if (escopoPropostaNegado(put)) return { ok: false, status: 404, mensagem: textoNaoEncontrada(a.alvo.code || a.proposta), resumoParaModelo: 'Falhou: proposta não encontrada.' };
     if (put.status < 200 || put.status >= 300) return apiError(put, 'gravar a proposta');
     const d = put.body?.data || {};
     return {
@@ -2382,7 +2436,7 @@ export function getTool(name: string): AssistenteTool | undefined {
 }
 
 export function userCanUseTool(tool: AssistenteTool, args: unknown, user: AssistenteUser): boolean {
-  return tool.modulos(args).every((m) => user.moduleAccess[m] === true);
+  return tool.modulos(args).every((m) => user.moduleAccess[m] === true) && tool.disponivel(user);
 }
 
 /** Ferramentas oferecidas ao modelo: so as disponiveis para os modulos do usuario. */
