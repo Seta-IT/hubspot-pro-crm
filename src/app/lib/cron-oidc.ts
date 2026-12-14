@@ -30,6 +30,102 @@ export interface GoogleJwk {
 export interface CronOidcDeps {
   now?: () => number;
   fetchJwks?: (uri: string) => Promise<{ keys: GoogleJwk[] }>;
+  /** Cache do JWKS (TTL + refetch limitado para kid desconhecido). Sem ele e sem fetchJwks, usa o cache do processo. */
+  jwksCache?: JwksCache;
+}
+
+// ---------------------------------------------------------------------------
+// CISO 14/12 (b): JWKS com cache. Sem cache, cada chamada de cron buscava o JWKS do Google
+// (latencia, dependencia externa e amplificacao: um JWT com kid aleatorio forcava um fetch).
+//  - chaves ficam em memoria por ttlMs (padrao 1 h);
+//  - kid desconhecido com cache valido => refetch, mas no maximo 1 a cada minRefetchIntervalMs
+//    (padrao 60 s), contando tambem tentativas que falharam; fora disso => kid recusado;
+//  - buscas simultaneas compartilham a mesma promessa;
+//  - fail-closed: cache vencido e busca falhou => nenhuma chave (nunca usa chave vencida).
+// ---------------------------------------------------------------------------
+export const JWKS_DEFAULT_TTL_MS = 60 * 60_000;
+export const JWKS_MIN_REFETCH_INTERVAL_MS = 60_000;
+
+export interface JwksCacheOptions {
+  fetchJwks: (uri: string) => Promise<{ keys: GoogleJwk[] }>;
+  now?: () => number;
+  ttlMs?: number;
+  minRefetchIntervalMs?: number;
+  uri?: string;
+}
+
+export interface JwksCache {
+  getKey(kid: string): Promise<GoogleJwk | null>;
+  /** Numero de buscas feitas (diagnostico/testes). */
+  readonly fetchCount: number;
+}
+
+export function createJwksCache(opts: JwksCacheOptions): JwksCache {
+  const now = opts.now || Date.now;
+  const ttlMs = Math.max(1_000, opts.ttlMs ?? JWKS_DEFAULT_TTL_MS);
+  const minGap = Math.max(0, opts.minRefetchIntervalMs ?? JWKS_MIN_REFETCH_INTERVAL_MS);
+  const uri = opts.uri || GOOGLE_JWKS_URI;
+  let keys: GoogleJwk[] | null = null;
+  let fetchedAt = 0;
+  let lastAttemptAt = Number.NEGATIVE_INFINITY;
+  let inflight: Promise<void> | null = null;
+  let fetchCount = 0;
+
+  const refresh = (): Promise<void> => {
+    if (inflight) return inflight;
+    lastAttemptAt = now();
+    fetchCount += 1;
+    inflight = (async () => {
+      try {
+        const body = await opts.fetchJwks(uri);
+        const list = Array.isArray(body?.keys) ? body.keys.filter((k) => k && typeof k.kid === 'string' && k.kty === 'RSA') : null;
+        if (list) {
+          keys = list;
+          fetchedAt = now();
+        }
+      } catch {
+        // mantem o estado anterior; validade continua sendo conferida por fetchedAt (fail-closed)
+      } finally {
+        inflight = null;
+      }
+    })();
+    return inflight;
+  };
+  const fresh = () => keys !== null && now() - fetchedAt < ttlMs;
+  const find = (kid: string) => (fresh() ? keys!.find((k) => k.kid === kid) || null : null);
+
+  return {
+    get fetchCount() {
+      return fetchCount;
+    },
+    async getKey(kid: string) {
+      if (!kid) return null;
+      if (!fresh()) {
+        // cache vazio ou vencido: busca (respeitando o intervalo minimo entre tentativas, inclusive falhas)
+        if (inflight || now() - lastAttemptAt >= minGap) await refresh();
+        return find(kid);
+      }
+      const hit = find(kid);
+      if (hit) return hit;
+      // kid desconhecido com cache valido: rotacao de chave? refetch limitado.
+      if (inflight || now() - lastAttemptAt >= minGap) {
+        await refresh();
+        return find(kid);
+      }
+      return null;
+    },
+  };
+}
+
+let processJwksCache: JwksCache | null = null;
+function defaultJwksCache(): JwksCache {
+  if (!processJwksCache) processJwksCache = createJwksCache({ fetchJwks: defaultFetchJwks });
+  return processJwksCache;
+}
+
+/** So para testes: descarta o cache do processo. */
+export function resetCronOidcJwksCacheForTests(): void {
+  processJwksCache = null;
 }
 
 const CLOCK_SKEW_MS = 60_000;
@@ -70,6 +166,7 @@ function audienceMatches(aud: unknown, expected: string): boolean {
 }
 
 async function loadJwk(kid: string, deps: CronOidcDeps): Promise<GoogleJwk | null> {
+  if (deps.jwksCache) return deps.jwksCache.getKey(kid);
   const fetchJwks = deps.fetchJwks;
   if (!fetchJwks) return null;
   const body = await fetchJwks(GOOGLE_JWKS_URI);
@@ -130,9 +227,10 @@ export async function isValidCronOidcBearer(
     String(authorizationHeader || '')
   );
   if (!m) return false;
-  // Sem injecao de JWKS no runtime, busca o endpoint publico do Google.
-  const fetchJwks = deps.fetchJwks ?? defaultFetchJwks;
-  return verifyGoogleOidcToken(m[1], cfg, { ...deps, fetchJwks });
+  // Runtime (sem injecao): JWKS publico do Google via cache do processo (TTL + refetch limitado).
+  // Testes podem injetar jwksCache ou fetchJwks (este ultimo sem cache, busca por chamada).
+  if (deps.jwksCache || deps.fetchJwks) return verifyGoogleOidcToken(m[1], cfg, deps);
+  return verifyGoogleOidcToken(m[1], cfg, { ...deps, jwksCache: defaultJwksCache() });
 }
 
 async function defaultFetchJwks(uri: string): Promise<{ keys: GoogleJwk[] }> {

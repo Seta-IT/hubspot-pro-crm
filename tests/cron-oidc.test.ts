@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import { createSign, generateKeyPairSync, type KeyObject } from 'node:crypto';
 import { describe, it } from 'node:test';
-import { isValidCronOidcBearer, resolveCronOidcConfig, type CronOidcDeps } from '../src/app/lib/cron-oidc';
+import { createJwksCache, isValidCronOidcBearer, resolveCronOidcConfig, type CronOidcDeps, type GoogleJwk } from '../src/app/lib/cron-oidc';
 import { isValidCronBearer } from '../src/app/lib/cron-auth';
 
 const { publicKey, privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
@@ -102,5 +102,87 @@ describe('OIDC do Cloud Scheduler na rota de cron', () => {
     const secret = 'cron-secret-de-teste-com-32-caracteres-xyz';
     assert.equal(isValidCronBearer(`Bearer ${secret}`, secret), true);
     assert.equal(isValidCronBearer(`Bearer ${secret}`, null), false);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// CISO 14/12 (b): JWKS com cache (TTL) e refetch limitado para kid desconhecido.
+// ---------------------------------------------------------------------------
+describe('CISO 14/12 (b): cache do JWKS', () => {
+  const rsa = (kid: string, pub = publicKey) => ({ ...(pub.export({ format: 'jwk' }) as GoogleJwk), kid, kty: 'RSA', alg: 'RS256', use: 'sig' });
+  function harness(initial: GoogleJwk[]) {
+    let clock = NOW * 1000;
+    let served = initial;
+    let fail = false;
+    let calls = 0;
+    const cache = createJwksCache({
+      now: () => clock,
+      ttlMs: 60 * 60_000,
+      minRefetchIntervalMs: 60_000,
+      fetchJwks: async () => {
+        calls += 1;
+        if (fail) throw new Error('jwks_unavailable');
+        return { keys: served };
+      },
+    });
+    const d: CronOidcDeps = { now: () => clock, jwksCache: cache };
+    return {
+      cache, d,
+      calls: () => calls,
+      advance: (ms: number) => { clock += ms; },
+      serve: (k: GoogleJwk[]) => { served = k; },
+      setFail: (v: boolean) => { fail = v; },
+      tok: (kid: string, key: KeyObject = privateKey) => `Bearer ${signJwt({ alg: 'RS256', typ: 'JWT', kid }, payload({ iat: Math.floor(clock / 1000) - 10, exp: Math.floor(clock / 1000) + 3600 }), key)}`,
+    };
+  }
+
+  it('reaproveita as chaves dentro do TTL (1 busca para varias chamadas) e rebusca ao vencer', async () => {
+    const h = harness([rsa(KID)]);
+    for (let i = 0; i < 5; i++) assert.equal(await isValidCronOidcBearer(h.tok(KID), CFG, h.d), true);
+    assert.equal(h.calls(), 1);
+    h.advance(59 * 60_000);
+    assert.equal(await isValidCronOidcBearer(h.tok(KID), CFG, h.d), true);
+    assert.equal(h.calls(), 1, 'ainda no TTL');
+    h.advance(2 * 60_000);
+    assert.equal(await isValidCronOidcBearer(h.tok(KID), CFG, h.d), true);
+    assert.equal(h.calls(), 2, 'TTL vencido => nova busca');
+  });
+
+  it('kid desconhecido: refetch (rotacao) no maximo 1 por minuto; kid aleatorio nao amplifica buscas', async () => {
+    const h = harness([rsa(KID)]);
+    assert.equal(await isValidCronOidcBearer(h.tok(KID), CFG, h.d), true);
+    assert.equal(h.calls(), 1);
+    // Google rotacionou: chave nova so aparece no proximo fetch
+    const next = generateKeyPairSync('rsa', { modulusLength: 2048 });
+    h.serve([rsa(KID), rsa('kid-novo', next.publicKey)]);
+    h.advance(61_000);
+    assert.equal(await isValidCronOidcBearer(h.tok('kid-novo', next.privateKey), CFG, h.d), true, 'kid novo aceito apos refetch');
+    assert.equal(h.calls(), 2);
+    // rajada de kids aleatorios: nenhuma busca extra dentro do intervalo minimo
+    for (let i = 0; i < 20; i++) assert.equal(await isValidCronOidcBearer(h.tok(`kid-falso-${i}`), CFG, h.d), false);
+    assert.equal(h.calls(), 2, 'refetch limitado');
+    h.advance(61_000);
+    assert.equal(await isValidCronOidcBearer(h.tok('kid-falso-x'), CFG, h.d), false);
+    assert.equal(h.calls(), 3, 'passado o intervalo, 1 nova tentativa');
+    // o kid conhecido continua valendo sem buscar
+    assert.equal(await isValidCronOidcBearer(h.tok(KID), CFG, h.d), true);
+    assert.equal(h.calls(), 3);
+  });
+
+  it('buscas simultaneas compartilham 1 fetch; falha com cache vencido => recusa (fail-closed) e sem martelar', async () => {
+    const h = harness([rsa(KID)]);
+    const all = await Promise.all(Array.from({ length: 10 }, () => isValidCronOidcBearer(h.tok(KID), CFG, h.d)));
+    assert.ok(all.every(Boolean));
+    assert.equal(h.calls(), 1);
+    h.advance(61 * 60_000);
+    h.setFail(true);
+    assert.equal(await isValidCronOidcBearer(h.tok(KID), CFG, h.d), false, 'nunca usa chave vencida');
+    assert.equal(h.calls(), 2);
+    for (let i = 0; i < 5; i++) assert.equal(await isValidCronOidcBearer(h.tok(KID), CFG, h.d), false);
+    assert.equal(h.calls(), 2, 'falhas tambem respeitam o intervalo minimo');
+    h.setFail(false);
+    h.advance(61_000);
+    assert.equal(await isValidCronOidcBearer(h.tok(KID), CFG, h.d), true);
+    assert.equal(h.calls(), 3);
   });
 });
