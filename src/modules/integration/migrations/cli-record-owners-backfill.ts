@@ -6,6 +6,7 @@
 // ver production-guard.ts) recusa sem --allow-production.
 // Conexao: DATABASE_URL (nunca impressa). Rode primeiro num branch do Neon.
 import fs from 'node:fs';
+import { cliPgPoolOptions } from '../../../db/pg-tls';
 import path from 'node:path';
 import { inspectApiV1ManualMigration } from './api-v1-manual-migration';
 import { assertBackfillProductionAllowed } from './production-guard';
@@ -28,7 +29,8 @@ async function main() {
   const out = path.resolve(arg('--out') || `./backups/api-v1-owners-${new Date().toISOString().replace(/[:.]/g, '-')}`);
   fs.mkdirSync(out, { recursive: true });
   const { Pool } = await import('pg');
-  const pool = new Pool({ connectionString: conn, max: 1, ssl: conn.includes('sslmode=require') ? { rejectUnauthorized: false } : undefined });
+  // CISO 14/12 (d): TLS verificado (verificacao de certificado sempre ligada); config insegura => erro antes de conectar.
+  const pool = new Pool(cliPgPoolOptions(conn, { max: 1 }));
   const client = await pool.connect();
   try {
     const mig = await inspectApiV1ManualMigration(client as never);

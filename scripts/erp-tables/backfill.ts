@@ -16,6 +16,7 @@
  *  - --rollback: copia a tabela de volta para o JSON e volta ao modo 'dual'. Nao apaga a tabela.
  */
 import fs from 'node:fs';
+import { cliPgPoolOptions } from '../../src/db/pg-tls';
 import path from 'node:path';
 import { erpTableSpecFor, ERP_TABLE_SPECS } from '../../src/db/erp-tables-registry';
 import { BackfillAbort, runErpTableBackfill, type BackfillAction } from '../../src/db/erp-table-backfill';
@@ -45,7 +46,8 @@ async function main() {
   const conn = process.env.DATABASE_URL || process.env.DATABASE_POSTGRES_URL;
   if (!conn) throw new Error('DATABASE_URL ausente');
   const { Pool } = await import('pg');
-  const pool = new Pool({ connectionString: conn, max: 1, ssl: conn.includes('sslmode=require') ? { rejectUnauthorized: false } : undefined });
+  // CISO 14/12 (d): TLS verificado (verificacao de certificado sempre ligada); config insegura => erro antes de conectar.
+  const pool = new Pool(cliPgPoolOptions(conn, { max: 1 }));
   const client = await pool.connect();
   let report: unknown = null;
   try {

@@ -12,6 +12,7 @@
 // ============================================================================
 
 import fs from 'node:fs';
+import { useVerifiedTlsForCli } from './postgres';
 import path from 'node:path';
 import {
   jiraImportSpec,
@@ -323,6 +324,8 @@ function existingFromPlan(items: ImportPlanItem[]): Map<string, ExistingImportRo
 }
 
 async function main() {
+  // CISO 14/12 (d): pool do CLI com TLS verificado (verificacao de certificado sempre ligada).
+  useVerifiedTlsForCli();
   if (!OUT) fail('Informe --out <diretorio> para o JSON e o relatorio.');
   const projects = allowedProjects();
   if (!INPUT) {

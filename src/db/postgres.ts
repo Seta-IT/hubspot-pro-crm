@@ -22,6 +22,7 @@ import {
 import { ERP_TABLE_SPECS } from './erp-tables-registry';
 import { runGuardedDdl } from './schema-guard';
 import { INTEGRATION_SCHEMA_SQL } from '../modules/integration/store-postgres';
+import { resolveCliPgConnection } from './pg-tls';
 
 let pgPool: Pool | null = null;
 let schemaEnsured = false;
@@ -39,6 +40,17 @@ let preferDirectDatabaseUrl = false;
  */
 export function useDirectDatabaseUrlForMigrations(): void {
   preferDirectDatabaseUrl = true;
+  verifiedTlsForCli = true;
+}
+
+/**
+ * CISO 14/12 (d): CLIs (migracao, importacao, limpeza) usam TLS VERIFICADO no pool
+ * (resolveCliPgConnection: nunca rejectUnauthorized:false; recusa sslmode sem verificacao e
+ * NODE_TLS_REJECT_UNAUTHORIZED=0). O runtime do app nao muda.
+ */
+let verifiedTlsForCli = false;
+export function useVerifiedTlsForCli(): void {
+  verifiedTlsForCli = true;
 }
 
 export function getDatabaseUrl(): string | null {
@@ -55,6 +67,16 @@ export function isPostgresEnabled(): boolean {
 export function getPostgresPool(): Pool | null {
   const connStr = getDatabaseUrl();
   if (!connStr) return null;
+  if (!pgPool && verifiedTlsForCli) {
+    const cli = resolveCliPgConnection(connStr);
+    pgPool = new Pool({
+      connectionString: cli.connectionString,
+      max: Number(process.env.PG_POOL_MAX || 10),
+      idleTimeoutMillis: 30000,
+      connectionTimeoutMillis: 10000,
+      ssl: cli.ssl,
+    });
+  }
   if (!pgPool) {
     pgPool = new Pool({
       connectionString: connStr,
