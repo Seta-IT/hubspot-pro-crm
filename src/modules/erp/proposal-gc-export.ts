@@ -13,6 +13,7 @@ import type {
   ErpProposalStatus,
 } from '../../db/types';
 import { createHmac, randomBytes, timingSafeEqual } from 'crypto';
+import os from 'os';
 import fs from 'fs';
 import path from 'path';
 import type { GcOrcamentoWriteRequest, GcOrcamentoWriteResult } from './gestaoclick-orcamento-write';
@@ -46,6 +47,22 @@ async function paceGcRead(): Promise<void> {
 
 export function stiHubRefMarker(proposalId: string): string {
   return `[STI-hub ref: ${String(proposalId || '').trim()}]`;
+}
+
+export function stripStiHubRefs(text: string | null | undefined): string {
+  return String(text || '')
+    .replace(/[ \t]*\[STI-hub ref:[^\]]*\][ \t]*/g, ' ')
+    .replace(/[ \t]{2,}/g, ' ')
+    .replace(/[ \t]+\n/g, '\n')
+    .replace(/\n[ \t]+/g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
+/** A marca só vale numa linha inteira, sem texto antes ou depois. */
+export function hasExactStiHubRef(text: string | null | undefined, proposalId: string): boolean {
+  const id = String(proposalId || '').trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return new RegExp(`(?:^|\\n)\\[STI-hub ref: ${id}\\](?:\\n|$)`).test(String(text || ''));
 }
 
 export function gcPageCount(json: unknown): number {
@@ -154,6 +171,8 @@ export interface GcOrcamentoHit {
   id: string;
   codigo: string;
   clienteId: string | null;
+  /** null = o campo não veio no GET. undefined = ainda não consultado. */
+  observacoesInterna?: string | null;
 }
 
 export type GcItemMetodo = 'id' | 'codigo' | 'codigo_barra' | 'nome';
@@ -469,11 +488,12 @@ export function liveGcExportDirectory(): GcExportDirectory {
       return orcamentoFromRows(await gcListAll(`/orcamentos?codigo=${encodeURIComponent(codigo)}`), codigo, clienteId);
     },
     async findOrcamentosDaProposta(query) {
-      const ref = stiHubRefMarker(query.proposalId);
       const rows = await gcListAll(`/orcamentos?cliente_id=${encodeURIComponent(query.clienteId)}&data_inicio=${encodeURIComponent(query.data)}&data_fim=${encodeURIComponent(query.data)}`);
-      const byRef = rows.filter((row) => String(row.observacoes_interna || '').includes(ref));
-      const chosen = byRef.length ? byRef : rows.filter((row) => Math.abs(Number(row.valor_total || 0) - Number(query.valor)) < 0.01);
-      return chosen.map((row) => orcamentoFromRows([row], null, query.clienteId)).filter((hit): hit is GcOrcamentoHit => Boolean(hit));
+      return resolveListedOrcamentoHits(rows, query, async (id) => {
+        const got = await gcGetJson(`/orcamentos/${encodeURIComponent(id)}`);
+        if (got.kind === 'absent') throw new GcReadIndeterminate('orçamento candidato ausente');
+        return rowsOf(got.json)[0];
+      });
     },
     async getOrcamento(id) {
       const got = await gcGetJson(`/orcamentos/${encodeURIComponent(id)}`);
@@ -521,6 +541,34 @@ function itemHit(row: Record<string, unknown> | null | undefined): GcItemHit | n
 function itemHits(json: unknown): GcItemHit[] {
   const rows = Array.isArray(json) ? (json as Record<string, unknown>[]) : rowsOf(json);
   return rows.map((row) => itemHit(row)).filter((hit): hit is GcItemHit => Boolean(hit));
+}
+
+/** A listagem pode omitir observacoes_interna. Sem o campo, busca o orçamento inteiro antes de decidir. */
+export async function resolveListedOrcamentoHits(
+  rows: Record<string, unknown>[],
+  query: { proposalId: string; valor: number },
+  loadFull: (id: string) => Promise<Record<string, unknown> | null | undefined>
+): Promise<GcOrcamentoHit[]> {
+  const hits: GcOrcamentoHit[] = [];
+  for (const row of rows) {
+    const id = String(row.id || '').trim();
+    if (!id) continue;
+    let notes = row.observacoes_interna;
+    if (notes === undefined) {
+      const full = await loadFull(id);
+      if (!full || full.observacoes_interna === undefined) throw new GcReadIndeterminate('observacoes_interna ausente');
+      notes = full.observacoes_interna;
+      row.observacoes_interna = notes;
+      if (!row.codigo && full.codigo) row.codigo = full.codigo;
+      if (!row.cliente_id && full.cliente_id) row.cliente_id = full.cliente_id;
+    }
+    const hit = orcamentoFromRows([row], null, null);
+    if (!hit) continue;
+    hit.observacoesInterna = notes == null ? '' : String(notes);
+    const sameValue = Math.abs(Number(row.valor_total || 0) - Number(query.valor)) < 0.01;
+    if (hasExactStiHubRef(hit.observacoesInterna, query.proposalId) || sameValue) hits.push(hit);
+  }
+  return hits;
 }
 
 function orcamentoFromRows(rows: Record<string, unknown>[], codigo: string | null, clienteId: string | null): GcOrcamentoHit | null {
@@ -818,8 +866,7 @@ function confirmedItemId(item: ErpProposalItem, lookups: GcExportLookups): strin
 }
 
 function lineDetails(item: ErpProposalItem): string {
-  const text = String(item.lineDetails || item.details || '').trim();
-  return text;
+  return stripStiHubRefs(item.lineDetails || item.details);
 }
 
 function pushLog(log: ErpProposalGcExportLogEntry[] | undefined, entry: ErpProposalGcExportLogEntry): ErpProposalGcExportLogEntry[] {
@@ -906,7 +953,7 @@ export function buildGcOrcamentoPayload(
       data_vencimento: inst.dueDate,
       valor: Number(inst.amount || 0),
       nome_forma_pagamento: inst.paymentMethod || '',
-      ...(inst.notes ? { observacao: inst.notes } : {}),
+      ...(inst.notes ? { observacao: stripStiHubRefs(inst.notes) } : {}),
     },
   }));
   let intervalo: number | null = null;
@@ -916,8 +963,8 @@ export function buildGcOrcamentoPayload(
     if (Number.isFinite(a) && Number.isFinite(b)) intervalo = Math.max(0, Math.round((b - a) / 86_400_000));
   }
 
-  const introducao = String(proposal.introductionText || '').trim();
-  const observacoes = [proposal.commercialNotes, proposal.technicalClauses]
+  const introducao = stripStiHubRefs(proposal.introductionText);
+  const observacoes = [stripStiHubRefs(proposal.commercialNotes), stripStiHubRefs(proposal.technicalClauses)]
     .map((s) => String(s || '').trim())
     .filter((s, i, arr) => s && arr.indexOf(s) === i && s !== introducao)
     .join('\n\n');
@@ -937,7 +984,7 @@ export function buildGcOrcamentoPayload(
     aos_cuidados_de: proposal.careOf || proposal.contactName || '',
     introducao,
     observacoes,
-    observacoes_interna: [String(proposal.internalNotes || '').trim(), stiHubRefMarker(proposal.id)].filter(Boolean).join('\n'),
+    observacoes_interna: [stripStiHubRefs(proposal.internalNotes), stiHubRefMarker(proposal.id)].filter(Boolean).join('\n'),
     valor_frete: Number(proposal.shippingCost || 0),
     desconto_valor: Number(proposal.discountAmount || 0),
     desconto_porcentagem: Number(proposal.discountPercentGlobal || 0),
@@ -1197,6 +1244,7 @@ export interface GcCargaProof {
   stiCode: string;
   gcId: string;
   clienteId: string;
+  gcCode?: string | null;
 }
 
 export interface GcWriteLookup<T> {
@@ -1204,15 +1252,28 @@ export interface GcWriteLookup<T> {
   value: T | null;
 }
 
-function proofMatchesQuote(
-  hit: GcOrcamentoHit | null,
+function codigoConfere(
+  hit: GcOrcamentoHit,
+  stiCode: string,
+  conflitoNumero: boolean,
+  codigoConflito: string | null
+): boolean {
+  if (String(hit.codigo || '') === stiCode) return true;
+  return conflitoNumero && Boolean(codigoConflito) && String(hit.codigo || '') === codigoConflito;
+}
+
+function referenciaValida(
+  hit: GcOrcamentoHit,
+  proposalId: string,
   clienteId: string,
   stiCode: string,
-  conflitoNumero: boolean
-): hit is GcOrcamentoHit {
-  if (!hit?.id || !hit.clienteId || hit.clienteId !== clienteId) return false;
-  if (!conflitoNumero && String(hit.codigo || '') !== stiCode) return false;
-  return true;
+  conflitoNumero: boolean,
+  codigoConflito: string | null
+): boolean {
+  if (hit.observacoesInterna == null) return false;
+  if (!hasExactStiHubRef(hit.observacoesInterna, proposalId)) return false;
+  if (!hit.clienteId || hit.clienteId !== clienteId) return false;
+  return codigoConfere(hit, stiCode, conflitoNumero, codigoConflito);
 }
 
 export function decideGcOrcamentoWrite(input: {
@@ -1221,6 +1282,8 @@ export function decideGcOrcamentoWrite(input: {
   clienteId: string;
   stiCode: string;
   conflitoNumero: boolean;
+  codigoConflito: string | null;
+  proposalId: string;
   byCodigoCliente: GcWriteLookup<GcOrcamentoHit>;
   verifiedProof: GcWriteLookup<GcOrcamentoHit>;
   porReferencia: GcWriteLookup<GcOrcamentoHit[]>;
@@ -1233,16 +1296,34 @@ export function decideGcOrcamentoWrite(input: {
   ) {
     return { action: 'SKIP', orcamentoId: null, motivo: 'leitura_indeterminada' };
   }
-  const refs = input.porReferencia.value || [];
-  if (refs.length > 1) return { action: 'SKIP', orcamentoId: null, motivo: 'referencia_ambigua' };
-  if (refs.length === 1 && refs[0].clienteId === input.clienteId) {
-    return { action: 'PUT', orcamentoId: refs[0].id, motivo: null };
+  const candidatos = input.porReferencia.value || [];
+  if (candidatos.some((hit) => hit.observacoesInterna == null)) {
+    return { action: 'SKIP', orcamentoId: null, motivo: 'leitura_indeterminada' };
   }
-  const verified = proofMatchesQuote(input.verifiedProof.value, input.clienteId, input.stiCode, input.conflitoNumero)
-    && input.verifiedProof.value?.id === input.provedGcId
-    ? input.verifiedProof.value
-    : null;
-  if (input.provedGcId && verified) return { action: 'PUT', orcamentoId: verified.id, motivo: null };
+  const validos = candidatos.filter((hit) => referenciaValida(
+    hit,
+    input.proposalId,
+    input.clienteId,
+    input.stiCode,
+    input.conflitoNumero,
+    input.codigoConflito
+  ));
+  if (validos.length === 1) return { action: 'PUT', orcamentoId: validos[0].id, motivo: null };
+  if (validos.length > 1 || candidatos.length > 0) {
+    return { action: 'SKIP', orcamentoId: null, motivo: 'revisao_manual' };
+  }
+  const verified = input.verifiedProof.value;
+  const provaConfere = Boolean(
+    input.provedGcId
+    && verified
+    && verified.id === input.provedGcId
+    && verified.clienteId === input.clienteId
+    && codigoConfere(verified, input.stiCode, input.conflitoNumero, input.codigoConflito)
+  );
+  if (provaConfere && verified) return { action: 'PUT', orcamentoId: verified.id, motivo: null };
+  if (input.provedGcId && input.verifiedProof.value && input.verifiedProof.value.id === input.provedGcId) {
+    return { action: 'SKIP', orcamentoId: null, motivo: 'revisao_manual' };
+  }
   if (input.byCodigoCliente.value) return { action: 'SKIP', orcamentoId: null, motivo: 'orcamento_ja_existe' };
   return { action: 'POST', orcamentoId: null, motivo: null };
 }
@@ -1266,11 +1347,11 @@ export function sealGcExportResult(data: Record<string, unknown>, key: string | 
   return { ...(JSON.parse(body) as Record<string, unknown>), hmac: proofMac(body, key) };
 }
 
-export function readTrustedProofs(raw: unknown, key: string | null): GcCargaProof[] {
-  if (!key || !raw || typeof raw !== 'object') return [];
+function signedRecord(raw: unknown, key: string | null): Record<string, unknown> | null {
+  if (!key || !raw || typeof raw !== 'object') return null;
   const rec = raw as Record<string, unknown>;
   const given = String(rec.hmac || '');
-  if (!/^[0-9a-f]{64}$/i.test(given)) return [];
+  if (!/^[0-9a-f]{64}$/i.test(given)) return null;
   const body = JSON.stringify({
     proofs: rec.proofs || [],
     results: rec.results || [],
@@ -1280,8 +1361,24 @@ export function readTrustedProofs(raw: unknown, key: string | null): GcCargaProo
   const mac = proofMac(body, key);
   const a = Buffer.from(given, 'hex');
   const b = Buffer.from(mac, 'hex');
-  if (a.length !== b.length || !timingSafeEqual(a, b)) return [];
-  return proofsFromResultFile(rec);
+  if (a.length !== b.length || !timingSafeEqual(a, b)) return null;
+  return rec;
+}
+
+export function readTrustedProofs(raw: unknown, key: string | null): GcCargaProof[] {
+  const rec = signedRecord(raw, key);
+  return rec ? proofsFromResultFile(rec) : [];
+}
+
+export function readTrustedPending(raw: unknown, key: string | null): Array<{ proposalId: string; ref: string }> {
+  const rec = signedRecord(raw, key);
+  if (!rec) return [];
+  const pending = rec.pending;
+  const list = Array.isArray(pending) ? pending : pending && typeof pending === 'object' ? [pending] : [];
+  return list
+    .map((item) => item as { proposalId?: string; ref?: string })
+    .filter((item) => item.proposalId)
+    .map((item) => ({ proposalId: String(item.proposalId), ref: String(item.ref || '') }));
 }
 
 export function proofsFromResultFile(raw: unknown): GcCargaProof[] {
@@ -1299,6 +1396,7 @@ export function proofsFromResultFile(raw: unknown): GcCargaProof[] {
       proposalId: String(row.id),
       stiCode: String(row.state?.codeMap?.stiCode || ''),
       gcId,
+      gcCode: row.state?.codeMap?.gcCode || null,
       clienteId: String(row.state?.clienteId || ''),
     });
   }
@@ -1324,7 +1422,27 @@ export function writeGcExportResultFile(file: string, data: unknown): void {
 }
 
 export function acquireGcExportLock(lockPath: string): { release: () => void } {
-  const fd = fs.openSync(lockPath, 'wx', 0o600);
+  const body = `${JSON.stringify({ pid: process.pid, hostname: os.hostname(), startedAt: new Date().toISOString() })}\n`;
+  let fd: number;
+  try {
+    fd = fs.openSync(lockPath, 'wx', 0o600);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'EEXIST') {
+      let info = '';
+      try {
+        info = fs.readFileSync(lockPath, 'utf8').trim();
+      } catch {
+        info = 'sem metadados';
+      }
+      const occupied = new Error(
+        `Trava ocupada em ${lockPath}. ${info} Se a execução caiu, confira que o PID não existe e apague o arquivo. Não há expiração automática.`
+      );
+      (occupied as NodeJS.ErrnoException).code = 'EEXIST';
+      throw occupied;
+    }
+    throw err;
+  }
+  fs.writeFileSync(fd, body);
   return {
     release() {
       fs.closeSync(fd);
@@ -1345,11 +1463,12 @@ export async function applyGcExportPreview(
     now?: Date;
     directory?: GcExportDirectory;
     proofs?: GcCargaProof[];
+    pending?: Array<{ proposalId: string; ref: string }>;
     persistDb?: boolean;
     onProgress?: (snapshot: {
       proofs: GcCargaProof[];
       results: Array<GcExportRunResult & { id: string; motivo: string | null }>;
-      pending: { proposalId: string; ref: string } | null;
+      pending: Array<{ proposalId: string; ref: string }>;
     }) => void;
   } = {}
 ): Promise<Array<GcExportRunResult & { id: string; motivo: string | null }>> {
@@ -1376,17 +1495,22 @@ export async function applyGcExportPreview(
   };
   const proofs = [...(opts.proofs || [])];
   const sentCodeClient = new Set<string>();
+  const openPending = [...(opts.pending || [])];
   const out: Array<GcExportRunResult & { id: string; motivo: string | null }> = [];
-  const snapshot = (pending: { proposalId: string; ref: string } | null = null) =>
+  const snapshot = (extra: { proposalId: string; ref: string } | null = null) => {
+    const pending = extra
+      ? [...openPending.filter((item) => item.proposalId !== extra.proposalId), extra]
+      : openPending;
     opts.onProgress?.({ proofs, results: out, pending });
+  };
   for (const row of rows) {
     if (row.pulada || !row.clienteId) {
       out.push({ id: row.id, action: 'SKIP', motivo: row.motivo || 'cliente_nao_encontrado' });
       snapshot();
       continue;
     }
-    const sentKey = `${row.code}|${row.clienteId}`;
-    if (!row.conflitoNumero && sentCodeClient.has(sentKey)) {
+    const sentKey = row.code;
+    if (sentCodeClient.has(sentKey)) {
       out.push({ id: row.id, action: 'SKIP', motivo: 'codigo_ja_enviado_nesta_execucao' });
       snapshot();
       continue;
@@ -1412,6 +1536,8 @@ export async function applyGcExportPreview(
           clienteId: row.clienteId,
           stiCode: row.code,
           conflitoNumero: row.conflitoNumero,
+          codigoConflito: proof?.gcCode || null,
+          proposalId: row.id,
           byCodigoCliente: { status: 'ok', value: found },
           verifiedProof: { status: 'ok', value: verified },
           porReferencia: { status: 'ok', value: refs },
@@ -1448,10 +1574,13 @@ export async function applyGcExportPreview(
       },
     });
     if (res.action === 'SYNCED' && res.state?.orcamentoId) {
+      const done = openPending.findIndex((item) => item.proposalId === row.id);
+      if (done >= 0) openPending.splice(done, 1);
       const next: GcCargaProof = {
         proposalId: row.id,
         stiCode: row.code,
         gcId: String(res.state.orcamentoId),
+        gcCode: res.state.codeMap?.gcCode || null,
         clienteId: row.clienteId,
       };
       const at = proofs.findIndex((item) => item.proposalId === row.id);
@@ -1484,8 +1613,7 @@ export async function runProposalGcExportCli(
   try {
     lock = acquireGcExportLock(`${args.file}.gc-export.lock`);
   } catch (err) {
-    const code = (err as NodeJS.ErrnoException).code;
-    console.error(code === 'EEXIST' ? 'Já existe uma exportação em andamento para este arquivo.' : (err instanceof Error ? err.message : 'Não foi possível criar a trava.'));
+    console.error(err instanceof Error ? err.message : 'Não foi possível criar a trava.');
     return 2;
   }
   try {
@@ -1510,9 +1638,12 @@ export async function runProposalGcExportCli(
   const creds = getEffectiveGestaoClickCredentials();
   const proofKey = deps.proofKey || (creds ? gcProofKey(creds.accessToken, creds.secretAccessToken) : null);
   let proofs: GcCargaProof[] = [];
+  let pending: Array<{ proposalId: string; ref: string }> = [];
   if (fs.existsSync(outFile)) {
     try {
-      proofs = readTrustedProofs(JSON.parse(fs.readFileSync(outFile, 'utf8')), proofKey);
+      const previous = JSON.parse(fs.readFileSync(outFile, 'utf8')) as unknown;
+      proofs = readTrustedProofs(previous, proofKey);
+      pending = readTrustedPending(previous, proofKey).filter((item) => !proofs.some((proof) => proof.proposalId === item.proposalId));
     } catch {
       console.error('O arquivo de resultado anterior não pôde ser lido. Nada foi enviado.');
       return 2;
@@ -1522,6 +1653,7 @@ export async function runProposalGcExportCli(
   const results = await applyGcExportPreview(rows, proposals, {
     directory: sourceDirectory,
     proofs,
+    pending,
     persistDb: args.persistDb,
     onProgress: (snapshot) => writeGcExportResultFile(outFile, sealGcExportResult({
       apply: true,
