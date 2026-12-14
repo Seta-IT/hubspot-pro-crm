@@ -186,11 +186,11 @@ describe('journal de negócios: pipeline e etapa válidos', () => {
 });
 
 describe('journal de negócios: trava de vínculo com a proposta', () => {
-  it('não vincula ao negócio uma proposta que já é de outro negócio (mesma regra do PATCH: PROPOSAL_DEAL_CONFLICT)', async () => {
+  it('não vincula ao negócio uma proposta que já é de outro negócio (mesma regra do repositório: PROPOSAL_DEAL_CONFLICT)', async () => {
     const s = setup();
     s.repo.updateDeal(s.dB.id, { proposalId: 'prop-dj-1' } as never);
-    const rest = await s.call('PATCH', '/api/deals/' + s.dA.id, s.Adm.token, { proposalId: 'prop-dj-1' });
-    assert.ok(rest.status >= 400, 'REST recusa (' + rest.status + ')');
+    // Regra do repositório (usada por PATCH/PUT): recusa vincular proposta que já é de outro negócio.
+    assert.throws(() => s.repo.updateDeal(s.dA.id, { proposalId: 'prop-dj-1' } as never), /vinculada a outro negócio/);
     await s.reconcile(s.Adm.token, { upsertedDeals: [edit(s.dA, { proposalId: 'prop-dj-1', title: 'ROUBOU PROPOSTA' })] });
     assert.notEqual(s.repo.getDealById(s.dA.id)!.proposalId, 'prop-dj-1');
     assert.equal(s.title(s.dA.id), 'NEG A ORIGINAL');
