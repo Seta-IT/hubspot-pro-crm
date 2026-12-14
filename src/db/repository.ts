@@ -259,7 +259,7 @@ export function isPlainEquipmentItem(eq: unknown): boolean {
 }
 
 /** Pacote L (3): o registro do journal so repete o que o servidor ja tem (todas as chaves iguais)? */
-function journalRecordMatches(cur: Record<string, unknown>, inc: Record<string, unknown>): boolean {
+export function journalRecordMatches(cur: Record<string, unknown>, inc: Record<string, unknown>): boolean {
   for (const k of Object.keys(inc)) {
     if (JSON.stringify(cur[k] ?? null) !== JSON.stringify(inc[k] ?? null)) return false;
   }

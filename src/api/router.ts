@@ -40,7 +40,7 @@ import { countValidContractProducts } from '../modules/erp/contract-form-validat
 // HubSpot Pro CRM - Unified REST API Router & Controller
 // ============================================================================
 
-import { ClientDurableJournal, CrmRepository, getRepository, normalizeSearchText } from '../db/repository';
+import { ClientDurableJournal, CrmRepository, getRepository, journalRecordMatches, linkedProposalIdFromDeal, normalizeSearchText } from '../db/repository';
 import { refKey } from '../db/record-id-guard';
 import { DEAL_ASSOC_KEYS, readAssocIds } from '../app/lib/association-panel';
 import {
@@ -53,6 +53,7 @@ import {
 } from '../db/postgres';
 import { currentStateRequestContext, runWithStateRequestContext } from '../db/state-request-context';
 import type { CrmDatabaseState } from '../db/types';
+import type { Deal } from '../db/types';
 import {
   countSetaDeskTickets,
   createSetaDeskPipeline,
@@ -3595,6 +3596,8 @@ export class CrmApiRouter {
       }
     }
     this.sanitizeContactJournalUpserts(sanitizedJournal, query, ctx, resource);
+    this.sanitizeDealJournalUpserts(sanitizedJournal, query, ctx, resource);
+    this.sanitizePipelineJournalUpserts(sanitizedJournal, query, ctx, resource);
     const deletionsDropped = this.sanitizeJournalDeletions(sanitizedJournal, query, ctx, resource, priv.allowed);
     const rec: { reconciled: boolean; appliedCount: number; fiscalDropped?: number; tombstoneBlocked?: number; deletionsDropped?: number } =
       this.repo.reconcileClientState(sanitizedJournal, { canIssueFiscalDocuments: priv.allowed });
@@ -3617,6 +3620,160 @@ export class CrmApiRouter {
       }
     }
     return rec;
+  }
+
+  /**
+   * CISO 14/12: funis (pipelines/etapas) são configuração do CRM e definem a validação de etapa dos
+   * negócios; a tela nunca grava funil pelo journal (não há recordUpsertedPipeline). Sessão HTTP só
+   * aplica upsertedPipelines com 2FA, módulo CRM e alçada de administração de usuários/RBAC; para
+   * as demais o item é descartado (200) e auditado só com contagem. Interno/serviço/em processo: igual.
+   */
+  private sanitizePipelineJournalUpserts(
+    journal: ClientDurableJournal,
+    query: Record<string, string | undefined>,
+    ctx: { trustedInternal: boolean; serviceAccount?: boolean },
+    resource: string
+  ): number {
+    const incoming = journal.upsertedPipelines;
+    if (!Array.isArray(incoming) || incoming.length === 0) return 0;
+    if (ctx.trustedInternal || ctx.serviceAccount) return 0;
+    if (query._fromHttpBridge !== '1' && !query._sessionToken) return 0; // chamada em processo, sem HTTP
+    const token = query._sessionToken;
+    const sess = token ? this.repo.resolveSessionFromToken(token) : null;
+    const allowed = Boolean(
+      sess && sess.authenticated && sess.mfaVerified && sess.user && sess.moduleAccess?.crm && sess.effectiveActionGuards?.canManageUsersRbac
+    );
+    if (allowed) return 0;
+    const dropped = incoming.length;
+    journal.upsertedPipelines = [];
+    try {
+      this.repo.appendSecurityAuditLog({
+        actorEmail: sess && sess.authenticated && sess.user ? String(sess.user.email || 'desconhecido') : 'desconhecido',
+        actorName: sess && sess.authenticated && sess.user ? String(sess.user.name || 'desconhecido') : 'desconhecido',
+        actorRole: 'sessao',
+        action: 'CRM_PIPELINE_JOURNAL_DENIED',
+        module: 'CRM',
+        resource: ('journal ' + resource).slice(0, 200),
+        status: 'BLOCKED',
+        ipAddress: String(query._clientIp || 'sem-ip').slice(0, 64),
+        details: 'Journal: ' + dropped + ' funil(is) descartado(s): só administração do CRM altera funis e etapas.',
+      });
+    } catch {
+      // auditoria nunca derruba a resposta
+    }
+    return dropped;
+  }
+
+  /** Sessão HTTP com edição no item Negócios (crm.deals_kanban), a mesma regra do PATCH /api/deals/:id. */
+  private sessionCanEditCrmDeals(query: Record<string, string | undefined>): boolean {
+    const token = query._sessionToken;
+    const sess = token ? this.repo.resolveSessionFromToken(token) : null;
+    if (!sess || !sess.authenticated || !sess.mfaVerified || !sess.user) return false;
+    return canEditCrmDealsKanban(sess.user, sess.effectiveActionGuards);
+  }
+
+  /**
+   * CISO 14/12: negócios do journal do navegador (/api/state/reconcile, _reconcileJournal e
+   * upsertedDeals do bootstrap) seguem as MESMAS regras de PATCH/DELETE /api/deals/:id:
+   *  - sessão HTTP com 2FA, módulo CRM e edição no item crm.deals_kanban (criar ou alterar);
+   *  - carteira (isOwnedBy; admin e escopo TODOS veem tudo): negócio de outro dono é descartado;
+   *    o dono nunca muda pelo journal (existente mantém o dono; novo nasce do usuário da sessão);
+   *  - pipeline e etapa existentes e coerentes entre si (o que já está no servidor é tolerado);
+   *  - proposta já vinculada a outro negócio não é "roubada" (mesmo PROPOSAL_DEAL_CONFLICT da rota).
+   * Entrada recusada é descartada sem falhar o lote e auditada só com contagem. O eco idêntico do
+   * que o servidor devolveu (tela do GestãoClick) nunca gera erro nem auditoria. Contexto interno,
+   * conta de serviço e chamada em processo sem HTTP: sem mudança.
+   */
+  private sanitizeDealJournalUpserts(
+    journal: ClientDurableJournal,
+    query: Record<string, string | undefined>,
+    ctx: { trustedInternal: boolean; serviceAccount?: boolean },
+    resource: string
+  ): number {
+    const incoming = journal.upsertedDeals;
+    if (!Array.isArray(incoming) || incoming.length === 0) return 0;
+    if (ctx.trustedInternal || ctx.serviceAccount) return 0;
+    if (query._fromHttpBridge !== '1' && !query._sessionToken) return 0; // chamada em processo, sem HTTP
+    const guard = this.crmActivityRowGuard(query, ctx, {});
+    const mayWrite = guard.ok && this.sessionCanEditCrmDeals(query);
+    const current = this.repo.listDeals();
+    const pipelines = this.repo.listPipelines();
+    const str = (v: unknown): string => (typeof v === 'string' ? v.trim() : '');
+    const claimedProposals = new Map<string, string>();
+    const kept: Deal[] = [];
+    let dropped = 0;
+    for (const raw of incoming) {
+      if (!raw || typeof raw !== 'object' || typeof raw.id !== 'string' || !raw.id.trim()) continue;
+      const key = refKey(raw.id);
+      const matches = current.filter((d) => refKey(d.id) === key);
+      const existing = matches.length === 1 ? matches[0] : null;
+      const echo = Boolean(existing) && journalRecordMatches(existing as unknown as Record<string, unknown>, raw as unknown as Record<string, unknown>);
+      if (!mayWrite || !guard.ok) {
+        if (!echo) dropped++; // eco idêntico do servidor: sem efeito e sem auditoria
+        continue;
+      }
+      if (matches.length > 1) {
+        dropped++;
+        continue;
+      }
+      if (existing && guard.restricted && guard.actor && !isOwnedBy(existing.ownerId, guard.actor)) {
+        if (!echo) dropped++;
+        continue;
+      }
+      const item = { ...raw } as Deal & Record<string, unknown>;
+      // Pipeline/etapa: o resultado do merge precisa ser um par válido (ou o par que o servidor já tem).
+      const nextPipe = item.pipelineId !== undefined ? item.pipelineId : existing?.pipelineId;
+      const nextStage = item.stageId !== undefined ? item.stageId : existing?.stageId;
+      const sameAsServer = Boolean(existing) && nextPipe === existing!.pipelineId && nextStage === existing!.stageId;
+      if (!sameAsServer) {
+        const pipe = pipelines.find((p) => p.id === str(nextPipe));
+        if (!pipe || typeof nextStage !== 'string' || !pipe.stages.some((st) => st.id === nextStage)) {
+          dropped++;
+          continue;
+        }
+      }
+      // Vínculo com proposta: uma proposta só pertence a um negócio.
+      const linked = linkedProposalIdFromDeal(item);
+      if (linked) {
+        const owner = this.repo.findDealByProposalId(linked);
+        const selfId = existing ? existing.id : item.id;
+        const claimedBy = claimedProposals.get(linked);
+        if ((owner && refKey(owner.id) !== refKey(selfId)) || (claimedBy && claimedBy !== refKey(selfId))) {
+          dropped++;
+          continue;
+        }
+        claimedProposals.set(linked, refKey(selfId));
+      }
+      if (guard.restricted && guard.actor) {
+        if (existing) {
+          item.ownerId = existing.ownerId;
+          item.ownerName = existing.ownerName;
+        } else {
+          item.ownerId = guard.actor.id;
+          item.ownerName = guard.actor.name || guard.actor.email;
+        }
+      }
+      kept.push(item);
+    }
+    journal.upsertedDeals = kept;
+    if (dropped > 0) {
+      try {
+        this.repo.appendSecurityAuditLog({
+          actorEmail: guard.ok && guard.actor ? guard.actor.email : 'desconhecido',
+          actorName: guard.ok && guard.actor ? guard.actor.name : 'desconhecido',
+          actorRole: 'sessao',
+          action: 'CRM_DEAL_JOURNAL_DENIED',
+          module: 'CRM',
+          resource: ('journal ' + resource).slice(0, 200),
+          status: 'BLOCKED',
+          ipAddress: String(query._clientIp || 'sem-ip').slice(0, 64),
+          details: 'Journal: ' + dropped + ' negócio(s) descartado(s) (sem módulo CRM ou edição em Negócios, fora da carteira, pipeline/etapa inválidos ou proposta já vinculada a outro negócio).',
+        });
+      } catch {
+        // auditoria nunca derruba a resposta
+      }
+    }
+    return dropped;
   }
 
   /**
