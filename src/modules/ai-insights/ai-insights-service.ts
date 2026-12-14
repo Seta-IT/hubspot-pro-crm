@@ -4,6 +4,7 @@
 // ============================================================================
 
 import { CrmRepository } from '../../db/repository';
+import { isClosedDealCard } from '../deals/unified-pipelines';
 import { DataHealthService, DataHealthSummaryReport } from '../data-health/health-service';
 
 export interface FunnelBottleneckItem {
@@ -123,7 +124,7 @@ export class AiInsightsService {
   ): AiInsightsReport {
     const contacts = repo.listContacts();
     const companies = repo.listCompanies();
-    const deals = repo.listDeals();
+    const deals = repo.listDeals().filter((d) => !isClosedDealCard(d)); // card de pós-venda não conta como negócio
     const pipelines = repo.listPipelines();
     const enrollments = repo.listSequenceEnrollments();
     // O bootstrap ja calcula o resumo de Data Health; reaproveita (evita deteccao de duplicados 2x).

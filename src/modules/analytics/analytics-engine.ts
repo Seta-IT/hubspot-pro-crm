@@ -13,6 +13,7 @@ import type { Contact, Deal, SequenceEnrollment } from '../../db/types';
 import type { MarketingStore } from '../marketing/marketing-store';
 import type { WorkflowStore } from '../workflows/dag/store';
 import { classifyReply, type SignalClass } from './signal-classifier';
+import { isClosedDealCard } from '../deals/unified-pipelines';
 import type { EngagementSignal, SignalStore } from './signal-store';
 
 export const ATTRIBUTION_WINDOW_DAYS = 90;
@@ -208,7 +209,8 @@ export async function buildDataset(repo: CrmRepository, deps: AnalyticsDeps, opt
       bounces.push({ contactId: e.contactId, at: e.exitedAt || e.updatedAt, reason: `Bounce na cadência ${sequences.get(e.sequenceId)?.name || e.sequenceId}` });
     }
   }
-  const deals = repo.listDeals().filter((d) => d.contactId && contacts.has(d.contactId));
+  // Card de Negócios Fechados (pós-venda) não é oportunidade nova: fora da atribuição e das contagens.
+  const deals = repo.listDeals().filter((d) => d.contactId && contacts.has(d.contactId) && !isClosedDealCard(d));
   return {
     opts,
     contacts,

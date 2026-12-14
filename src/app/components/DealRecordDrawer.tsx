@@ -1044,6 +1044,11 @@ export default function DealRecordDrawer({
                 <h2 className="text-base font-semibold text-slate-900 leading-snug break-words">
                   {deal.title || '--'}
                 </h2>
+                {typeof deal.customProperties?.sourceDealId === 'string' && (
+                  <p className="mt-1 text-[11px] text-slate-500 break-words">
+                    Card de Negócios Fechados. Negócio original: {String(deal.customProperties?.sourceDealTitle || deal.customProperties.sourceDealId)} ({String(deal.customProperties.sourceDealId)}). Valor, MRR e proposta ficam no negócio original; o histórico abaixo inclui o dele.
+                  </p>
+                )}
               </div>
             </div>
 

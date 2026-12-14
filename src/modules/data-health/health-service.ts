@@ -25,6 +25,7 @@ import {
 } from './deduplication';
 import { normalizeAndValidatePhone, normalizeCorporateDomain, validateEmail } from './validators';
 import { EnrichmentService } from '../enrichment/enrichment-service';
+import { isClosedDealCard } from '../deals/unified-pipelines';
 
 export interface RottingDealReport {
   dealId: string;
@@ -298,7 +299,7 @@ export class DataHealthService {
       }
     }
 
-    const openDeals = deals.filter((d) => d.status === 'OPEN');
+    const openDeals = deals.filter((d) => d.status === 'OPEN' && !isClosedDealCard(d)); // pós-venda (Fechados) fora do rotting de vendas
     const rottingDeals: RottingDealReport[] = [];
 
     for (const deal of openDeals) {

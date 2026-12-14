@@ -301,12 +301,15 @@ import {
   SALES_AGENT_CREATED_NOTE,
   SALES_AGENT_SERVICE_ID,
   SERVICE_CREATES_PER_DAY,
+  SERVICE_UPDATES_PER_DAY,
   SERVICE_LIST_DEFAULT_LIMIT,
   SERVICE_LIST_MAX_LIMIT,
   SERVICE_MAX_BODY_BYTES,
   SERVICE_RATE_PER_MINUTE,
 } from '../app/lib/service-account';
 import { isServiceAccountIdentity, PROPOSAL_LINK_APPROVABLE_STATUSES } from '../db/repository';
+import { checkSalesAgentDiscount, checkSalesAgentProposalScope, checkSalesAgentStatusChange, keepServiceNote, salesAgentEditWarnings, sanitizeSalesAgentProposalPatch } from '../modules/erp/sales-agent-proposal-edit';
+import { gcProposalExportEnabled } from '../modules/erp/gestaoclick-orcamento-write';
 import { validateProposalApprovalInput } from '../modules/erp/proposal-approval';
 import {
   buildSignedProposalUrl,
@@ -502,6 +505,7 @@ import {
 } from './email-template-routes';
 import { contactCompanies, dealsForContact, sanitizeContactRecordId } from '../app/lib/contact-record';
 import { presentContactEmail } from '../modules/data-health/invented-contact-email';
+import { isClosedDealCard, isClosedPipelineEntryBlocked, isSystemClosedDealCard } from '../modules/deals/unified-pipelines';
 import { canSeeRecordInScope, isMailboxScopeRestricted, isOwnedBy, getAccessToken, handleMailboxRoute, isMailboxRoute, newMailboxSendLimiter, userFacingClientSendFailure } from './mailbox-routes';
 import { deliverClientEmail, publicClientEmailRelay } from '../modules/email/deliver-client-email';
 import { presentContactCustomProperties, toCompanyCadastro } from '../modules/crm-access/carteira';
@@ -831,6 +835,7 @@ export const BRIDGE_RESERVED_KEYS = [
   '_sessionToken',
   '_svcBearer',
   '_svcTokenSha256',
+  '_svcActor',
   '_clientIp',
   '_origin',
   '_enrolledUsers',
@@ -1749,7 +1754,7 @@ export class CrmApiRouter {
     }
     const dealsAggByCompany = new Map<string, { count: number; value: number }>();
     for (const d of rawDeals) {
-      if (!d.companyId) continue;
+      if (!d.companyId || isClosedDealCard(d)) continue; // card de Negócios Fechados não é negócio novo
       const agg = dealsAggByCompany.get(d.companyId) || { count: 0, value: 0 };
       agg.count += 1;
       agg.value += d.value;
@@ -1799,8 +1804,9 @@ export class CrmApiRouter {
       };
     });
 
-    const openDeals = enrichedDeals.filter((d) => d.status === "OPEN");
-    const wonDeals = enrichedDeals.filter((d) => d.status === "WON");
+    // Cards de Negócios Fechados (pós-venda) não entram em abertos/ganhos/rotting (o ganho já conta no negócio de origem).
+    const openDeals = enrichedDeals.filter((d) => d.status === "OPEN" && !isClosedDealCard(d));
+    const wonDeals = enrichedDeals.filter((d) => d.status === "WON" && !isClosedDealCard(d));
     const dealsForecast = {
       totalOpenValue: openDeals.reduce((s, d) => s + d.value, 0),
       weightedOpenValue: openDeals.reduce((s, d) => s + d.weightedValue, 0),
@@ -2931,6 +2937,7 @@ export class CrmApiRouter {
   private readonly selfPasswordChangeLimiter = new SlidingWindowRateLimiter(5, 3600 * 1000);
   private readonly svcMinuteLimiter = new SlidingWindowRateLimiter(SERVICE_RATE_PER_MINUTE, 60 * 1000);
   private readonly svcDailyCreateLimiter = new SlidingWindowRateLimiter(SERVICE_CREATES_PER_DAY, 24 * 3600 * 1000);
+  private readonly svcDailyUpdateLimiter = new SlidingWindowRateLimiter(SERVICE_UPDATES_PER_DAY, 24 * 3600 * 1000);
   /** Limita a auditoria de tentativas NAO autenticadas por IP (evita inundar a trilha). */
   private readonly svcDeniedAuditLimiter = new SlidingWindowRateLimiter(20, 10 * 60 * 1000);
 
@@ -2954,6 +2961,25 @@ export class CrmApiRouter {
         status: status >= 200 && status < 400 ? 'SUCCESS' : 'BLOCKED',
         ipAddress: ip,
         details: `svc=${SALES_AGENT_SERVICE_ID}; metodo=${method}; rota=${cleanPath.slice(0, 160)}; resultado=HTTP ${status}; ${outcome}`,
+      });
+    } catch {
+      // auditoria nunca derruba a requisicao
+    }
+  }
+
+  /** Log proprio da conta de servico (SVC_STATUS, SVC_DISCOUNT_OVERRIDE). Nunca derruba a requisicao. */
+  private auditSalesAgentEvent(action: string, cleanPath: string, ip: string | undefined, details: string): void {
+    try {
+      this.repo.appendSecurityAuditLog({
+        actorEmail: SALES_AGENT_ACTOR_EMAIL,
+        actorName: SALES_AGENT_ACTOR_NAME,
+        actorRole: 'SERVICE_ERP_COMMERCIAL',
+        action,
+        module: 'ERP',
+        resource: `${action} ${cleanPath}`.slice(0, 200),
+        status: 'SUCCESS',
+        ipAddress: ip,
+        details: `svc=${SALES_AGENT_SERVICE_ID}; ${details}`.slice(0, 1500),
       });
     } catch {
       // auditoria nunca derruba a requisicao
@@ -3008,9 +3034,65 @@ export class CrmApiRouter {
     if (route.kind === 'CREATE' && !this.svcDailyCreateLimiter.hit(tokenHash)) {
       return deny(429, 'SVC_DAILY_CREATE_LIMIT', 'Limite diário de criações da conta de serviço atingido.', true);
     }
-    const body = route.kind === 'CREATE' ? sanitizeSalesAgentCreateBody(route.resource, rawBody) : {};
+    let body: Record<string, unknown> = route.kind === 'CREATE' ? sanitizeSalesAgentCreateBody(route.resource, rawBody) : {};
+    let updateOutcome = '';
+    let statusAudit: { from: string; to: string; justification: string } | null = null;
+    let discountOverride: { percent: number; authorizedBy: string; reason: string } | null = null;
+    let svcCurrentId = '';
+    if (route.kind === 'UPDATE') {
+      // Edicao/status de proposta pela conta de servico (src/modules/erp/sales-agent-proposal-edit.ts).
+      // Escopo: criadas pela conta OU importadas do GestaoClick; o resto = 404 neutro. Edicao segue a tela;
+      // status e aprovacao passam por checkProposalStatusChange (mesmo servico/efeitos da tela).
+      if (!this.svcDailyUpdateLimiter.hit(tokenHash)) {
+        return deny(429, 'SVC_DAILY_UPDATE_LIMIT', 'Limite diário de edições da conta de serviço atingido.', true);
+      }
+      let ref = '';
+      try {
+        ref = decodeURIComponent(cleanPath.split('/')[4] || '');
+      } catch {
+        ref = '';
+      }
+      const parsedPatch = sanitizeSalesAgentProposalPatch(rawBody);
+      if (!parsedPatch.ok) return deny(parsedPatch.status, parsedPatch.code, parsedPatch.error, true);
+      const current = this.findProposalByRef(ref);
+      const gate = checkSalesAgentProposalScope(current as unknown as Record<string, unknown> | undefined);
+      if (!gate.ok || !current) return deny(404, 'SVC_NOT_FOUND', 'Proposta comercial não encontrada.', true);
+      const cur = current as unknown as Record<string, unknown>;
+      svcCurrentId = String(current.id || '');
+      let statusNote = '';
+      if (parsedPatch.patch.status !== undefined) {
+        const sc = checkSalesAgentStatusChange(cur, parsedPatch.patch.status);
+        if (!sc.ok) return deny(sc.status, sc.code, sc.error, true);
+        if (sc.transition) {
+          statusAudit = { from: sc.from, to: sc.to, justification: String(parsedPatch.patch.approvalJustification || '').slice(0, 200) };
+          statusNote = ` situação ${sc.from} -> ${sc.to};`;
+        } else {
+          delete parsedPatch.patch.status; // mesmo status: nada a fazer
+          delete parsedPatch.patch.approvalJustification;
+        }
+      } else if (parsedPatch.patch.approvalJustification !== undefined) {
+        delete parsedPatch.patch.approvalJustification;
+      }
+      if (!Object.keys(parsedPatch.patch).length) return deny(400, 'SVC_EMPTY_PATCH', 'Nenhuma alteração a gravar.', true);
+      const disc = checkSalesAgentDiscount(parsedPatch.patch, cur, parsedPatch.discountAuthorization);
+      if (!disc.ok) return deny(disc.code === 'SVC_DISCOUNT_ABSOLUTE_CAP' ? 400 : 403, disc.code, disc.error, true);
+      if (disc.override && parsedPatch.discountAuthorization) {
+        discountOverride = { percent: disc.percent, authorizedBy: parsedPatch.discountAuthorization.authorizedBy, reason: parsedPatch.discountAuthorization.reason };
+      }
+      keepServiceNote(parsedPatch.patch, cur);
+      const avisos = salesAgentEditWarnings(cur, gcProposalExportEnabled());
+      const resumo = `Via ${SALES_AGENT_ACTOR_NAME}: alterou ${parsedPatch.fields.filter((k) => k !== 'approvalJustification').join(', ')}.${statusNote}${discountOverride ? ` Desconto de ${discountOverride.percent.toFixed(1)}% autorizado por ${discountOverride.authorizedBy}: ${discountOverride.reason}` : ''}`;
+      body = {
+        ...parsedPatch.patch,
+        expectedUpdatedAt: parsedPatch.expectedUpdatedAt,
+        versionChangeSummary: resumo.slice(0, 600),
+      };
+      updateOutcome = `atualizado=${svcCurrentId}; campos=${parsedPatch.fields.join(',')}${avisos.length ? `; aviso=${avisos.join('|')}` : ''}`;
+    }
 
     const internalQuery: Record<string, string | undefined> = {};
+    // Autor das versoes/historico = a conta de servico (valor fixo do servidor; _svcActor e chave reservada).
+    internalQuery._svcActor = SALES_AGENT_ACTOR_NAME;
     for (const k of ['search', 'q', 'companyId', 'lifecycleStage', 'industry']) {
       const v = query[k];
       if (typeof v === 'string' && v.length <= 120) internalQuery[k] = v;
@@ -3027,12 +3109,22 @@ export class CrmApiRouter {
       raw.status,
       route.kind === 'CREATE' && raw.status === 201
         ? `criado=${String(((raw.body as { data?: { id?: string } })?.data || {}).id || '?')}`
-        : 'ok',
+        : route.kind === 'UPDATE' && raw.status === 200
+          ? updateOutcome
+          : 'ok',
       ip,
       true
     );
 
-    if (this.isSingletonRepo && isPostgresEnabled() && route.kind === 'CREATE' && raw.status >= 200 && raw.status < 400) {
+    if (route.kind === 'UPDATE' && raw.status === 200) {
+      if (statusAudit) {
+        this.auditSalesAgentEvent('SVC_STATUS', cleanPath, ip, `proposta=${svcCurrentId}; status_anterior=${statusAudit.from}; status_novo=${statusAudit.to}${statusAudit.to === 'APROVADA' ? `; justificativa=${statusAudit.justification.replace(/\s+/g, ' ')}` : ''}; efeitos=negocio->ganho/perda, fluxo de negocio ganho (se aplicavel), exportacao GC ${gcProposalExportEnabled() ? 'ligada' : 'desligada'}`);
+      }
+      if (discountOverride) {
+        this.auditSalesAgentEvent('SVC_DISCOUNT_OVERRIDE', cleanPath, ip, `proposta=${svcCurrentId}; desconto=${discountOverride.percent.toFixed(2)}%; autor_declarado=${discountOverride.authorizedBy}; motivo=${discountOverride.reason}`);
+      }
+    }
+    if (this.isSingletonRepo && isPostgresEnabled() && (route.kind === 'CREATE' || route.kind === 'UPDATE') && raw.status >= 200 && raw.status < 400) {
       const failed = await this.persistStateToPostgres();
       if (failed) return { status: failed.status, body: failed.body };
     }
@@ -4145,6 +4237,7 @@ export class CrmApiRouter {
   }
 
   private sessionActorName(query: Record<string, string | undefined>): string {
+    if (query._svcActor === SALES_AGENT_ACTOR_NAME && !query._sessionToken) return SALES_AGENT_ACTOR_NAME;
     const tok = query._sessionToken;
     if (tok) {
       const sess = this.repo.resolveSessionFromToken(tok);
@@ -4956,6 +5049,14 @@ export class CrmApiRouter {
         previousStatus,
         nextStatus: linked.status,
       });
+      if (outcome === 'WON' && linked.dealId) {
+        // Funis unificados: card em Negócios Fechados (idempotente por sourceDealId; sem valor/proposta).
+        try {
+          this.repo.ensureClosedDealCardForWonDeal(linked.dealId);
+        } catch (err) {
+          console.warn('[negocios-fechados] card não aberto:', err instanceof Error ? err.message : 'erro');
+        }
+      }
       if (outcome === 'WON') {
         await this.startWonWorkflowForProposal(linked, this.sessionActorName(query));
       } else if (linked.dealId) {
@@ -6295,7 +6396,9 @@ export class CrmApiRouter {
     const scope = this.proposalScope(query, ctx);
     const access = scope.kind === 'session' ? scope.access : null;
     const isAdmin = Boolean(access?.isAdmin);
-    const ownerAdmin = scope.kind === 'session' && scope.ownerAdmin;
+    // Conta de servico (Marcello 14/12): pode aprovar manualmente, com a MESMA justificativa obrigatoria; so entra por
+    // dispatchSalesAgent (allowlist + escopo). Sair de APROVADA/CONVERTIDA segue so de administrador.
+    const ownerAdmin = (scope.kind === 'session' && scope.ownerAdmin) || Boolean(ctx.serviceAccount);
     const deny = (status: number, code: string, error: string): { ok: false; response: ApiResponse } => {
       this.proposalStatusAudit(query, access, current?.id || '(nova)', 'PROPOSAL_STATUS_CHANGE', 'BLOCKED', `${code}: ${from || '(nova)'} -> ${requested}`);
       return { ok: false, response: { status, body: { error, code } } };
@@ -6393,9 +6496,9 @@ export class CrmApiRouter {
   ): void {
     try {
       this.repo.appendSecurityAuditLog({
-        actorEmail: access?.user.email || 'sem-sessao@sti-hub',
-        actorName: access?.user.name || 'Sem sessao',
-        actorRole: access?.user.roleId || 'NONE',
+        actorEmail: access?.user.email || (query._svcActor ? SALES_AGENT_ACTOR_EMAIL : 'sem-sessao@sti-hub'),
+        actorName: access?.user.name || (query._svcActor ? SALES_AGENT_ACTOR_NAME : 'Sem sessao'),
+        actorRole: access?.user.roleId || (query._svcActor ? 'SERVICE_ERP_COMMERCIAL' : 'NONE'),
         action,
         module: 'ERP',
         resource: `/api/erp/proposals/${String(proposalId).slice(0, 80)}`,
@@ -8638,8 +8741,8 @@ export class CrmApiRouter {
             };
           });
 
-          const openDeals = enrichedDeals.filter((d) => d.status === 'OPEN');
-          const wonDeals = enrichedDeals.filter((d) => d.status === 'WON');
+          const openDeals = enrichedDeals.filter((d) => d.status === 'OPEN' && !isClosedDealCard(d));
+          const wonDeals = enrichedDeals.filter((d) => d.status === 'WON' && !isClosedDealCard(d));
           const forecast = {
             totalOpenValue: openDeals.reduce((s, d) => s + d.value, 0),
             weightedOpenValue: openDeals.reduce((s, d) => s + d.weightedValue, 0),
@@ -8663,6 +8766,9 @@ export class CrmApiRouter {
         if (method === 'POST') {
           if (!body.title) {
             return { status: 400, body: { error: 'O campo "title" é obrigatório.' } };
+          }
+          if (isClosedPipelineEntryBlocked(this.repo.listPipelines(), body as Record<string, unknown>, null)) {
+            return { status: 400, body: { error: 'O funil Negócios Fechados é preenchido só pelo sistema, no ganho do negócio.', code: 'DEAL_PIPELINE_RESERVED' } };
           }
           const deal = this.repo.createDeal({
             ...(body as Record<string, unknown>),
@@ -8779,6 +8885,9 @@ export class CrmApiRouter {
         if (method === 'PATCH' || method === 'PUT') {
           const existing = this.repo.getDealById(id);
           if (!existing) return { status: 404, body: { error: 'Negócio não encontrado.' } };
+          if (isClosedPipelineEntryBlocked(this.repo.listPipelines(), body as Record<string, unknown>, existing)) {
+            return { status: 400, body: { error: 'Um negócio não pode ser movido para Negócios Fechados; o card é aberto pelo sistema no ganho.', code: 'DEAL_PIPELINE_RESERVED' } };
+          }
 
           const stageChanging = body.stageId && body.stageId !== existing.stageId;
           const updated = this.repo.updateDeal(id, body);
@@ -8793,7 +8902,8 @@ export class CrmApiRouter {
             });
             this.queueWorkflowEvent('PIPELINE_STAGE_CHANGED', updated.contactId, { dealId: updated.id, pipelineId: updated.pipelineId, fromStageId: existing.stageId, toStageId: updated.stageId });
           }
-          if (updated && existing.status !== updated.status && (updated.status === 'WON' || updated.status === 'LOST')) {
+          // Card de Negócios Fechados que vai a Concluído/Cancelado não é um novo ganho/perda: não dispara DEAL_WON/DEAL_LOST.
+          if (updated && existing.status !== updated.status && (updated.status === 'WON' || updated.status === 'LOST') && !isSystemClosedDealCard(updated)) {
             this.queueWorkflowEvent(updated.status === 'WON' ? 'DEAL_WON' : 'DEAL_LOST', updated.contactId, { dealId: updated.id }, `${updated.status === 'WON' ? 'DEAL_WON' : 'DEAL_LOST'}:${updated.id}`);
           }
 

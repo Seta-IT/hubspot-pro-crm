@@ -18,6 +18,15 @@ export const SERVICE_TOKEN_REGEX = /^stihub_svc_[A-Za-z0-9_-]{43}$/;
 export const SERVICE_MAX_BODY_BYTES = 32 * 1024;
 export const SERVICE_RATE_PER_MINUTE = 60;
 export const SERVICE_CREATES_PER_DAY = 500;
+/** Edicoes de proposta (PATCH) por dia, por token. */
+export const SERVICE_UPDATES_PER_DAY = 200;
+/**
+ * Alcada de desconto da conta de servico (%): a mesma do perfil VENDEDOR_SALES (rbac-seed, 10%).
+ * A conta nao tem erpPermissions proprias e o sistema nao tem LPU/tabela de preco para comparar.
+ */
+export const SERVICE_MAX_DISCOUNT_PERCENT = 10;
+/** Teto absoluto (com autorizacao do Marcello, discountAuthorization): preco nunca negativo. */
+export const SERVICE_ABSOLUTE_MAX_DISCOUNT_PERCENT = 100;
 export const SERVICE_LIST_DEFAULT_LIMIT = 25;
 export const SERVICE_LIST_MAX_LIMIT = 50;
 
@@ -66,7 +75,7 @@ const RESERVED_IDS = new Set(['merge', 'export', 'bulk', 'import', 'batch', 'all
 const ID_RE = /^[A-Za-z0-9._-]{1,80}$/;
 const isId = (s: string | undefined) => !!s && ID_RE.test(s) && !RESERVED_IDS.has(s.toLowerCase());
 
-export type ServiceRouteKind = 'READ' | 'CREATE';
+export type ServiceRouteKind = 'READ' | 'CREATE' | 'UPDATE';
 
 /**
  * Allowlist estrita (metodo + rota) do Assistente de Vendas. Qualquer outra combinacao => 403.
@@ -83,12 +92,13 @@ export function classifySalesAgentRoute(
   const seg = clean.split('/').filter(Boolean);
   if (seg[0] !== 'api') return { allowed: false };
 
-  // Propostas: GET/POST lista, GET :id, GET :id/acceptance-status
+  // Propostas: GET/POST lista, GET :id, PATCH :id (so RASCUNHO criado pela conta; ver router), GET :id/acceptance-status
   if (seg[1] === 'erp' && seg[2] === 'proposals') {
     if (seg.length === 3 && (m === 'GET' || m === 'POST')) {
       return { allowed: true, kind: m === 'POST' ? 'CREATE' : 'READ', resource: 'PROPOSAL' };
     }
     if (seg.length === 4 && m === 'GET' && isId(seg[3])) return { allowed: true, kind: 'READ', resource: 'PROPOSAL' };
+    if (seg.length === 4 && m === 'PATCH' && isId(seg[3])) return { allowed: true, kind: 'UPDATE', resource: 'PROPOSAL' };
     if (seg.length === 5 && m === 'GET' && isId(seg[3]) && seg[4] === 'acceptance-status') {
       return { allowed: true, kind: 'READ', resource: 'PROPOSAL' };
     }

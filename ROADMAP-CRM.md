@@ -22,8 +22,9 @@
 
 - **Funil Kanban Multi-Pipeline de Negócios (`DEALS_KANBAN`)**:
   - **3 Pipelines Comerciais Principais** (+ Pipeline de Cotações/Compras integrado):
-    1. `Pipeline 1: Locação & Serviços` (`pipeline-locacao-equipamentos` — Levantamento Técnico, Simulação MRR, Minuta de Locação/Comodato, Remessa NF-e CFOP 5.908, Locação Ativa).
-    2. `Pipeline 2: Vendas Enterprise B2B` (`pipe-enterprise-b2b` — Prospecção, SQL, Demonstração, Proposta Comercial, Negociação & Jurídico, Fechado Ganho/Perdido).
+    1. `Pipeline 1: Locação & Serviços` (`pipeline-locacao-equipamentos` — desde 11/12/2026 com as mesmas 9 etapas de Vendas, IDs `stage-loc-*`; etapas antigas migradas: Levantamento→Lead Gerado, Simulação MRR→Proposta Enviada, Minuta→Negociação, Ativa→Ganho, Remessa NF-e→Ganho + card em Expedição, Devolução→Perdido ou Ganho + card Cancelado se já ativou).
+    2. `Pipeline 2: Venda de Equipamentos` (`pipe-enterprise-b2b` — Lead Gerado, Reunião Agendada, Aguardando Proposta, Proposta Enviada, Negociação, FUP, Final FuP, Ganho, Perdido).
+    - `Negócios Fechados` (`pipeline-negocios-fechados` — etapas do fluxo de negócio ganho: Contrato, Compra, Separação, Faturamento, Expedição, Entrega e aceite, Pendências, Pausado, Concluído, Cancelado). Card aberto automaticamente na 1ª ida para Ganho em Vendas/Locação (idempotente por `sourceDealId`, sem valor/MRR/proposta, histórico por referência).
     3. `Pipeline 3: Expansão, Aditivos & Renovação` (`pipeline-expansao-renovacao` — Diagnóstico 90d, Proposta de Aditivo/Upgrade, Assinatura & Reajuste IPCA/IGP-M/IST, Renovado/Churn).
   - Cálculo automático de **MRR**, **TCV**, prazo contratual (`contractMonths`), probabilidade ponderada por estágio, **Deal Rotting** (alerta de negócios estagnados acima do SLA da etapa) e **Next Best Action** assistida por IA.
   - Conversão em 1 clique do card do Deal em **Proposta Comercial `#4695`** com link público `/proposta/[id]`.
