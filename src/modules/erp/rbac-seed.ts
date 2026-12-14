@@ -366,6 +366,31 @@ export function canEditCrmDealsKanban(
   return perm?.edit === true;
 }
 
+const CONTACTS_ITEM = "crm.contacts";
+
+/**
+ * POST/PATCH/PUT /api/contacts (e contatos do journal do navegador): admin IAM, SUPER_ADMIN,
+ * CRM_ADMIN e Full Control do CRM passam; caso contrário exige edit=true na matriz do item
+ * crm.contacts (do usuário ou do perfil). Sem a chave, recusa (fail-closed).
+ */
+export function canEditCrmContacts(
+  user: Partial<StiHubUserRecord> | null | undefined,
+  guards?: Partial<{ canManageUsersRbac: boolean }> | null,
+  role?: { crmItemPermissions?: Record<string, { edit?: boolean }>; itemPermissions?: Record<string, { edit?: boolean }> } | null
+): boolean {
+  if (!user) return false;
+  if (guards?.canManageUsersRbac) return true;
+  if (user.roleId === "SUPER_ADMIN") return true;
+  if (String(user.crmRole || "") === "CRM_ADMIN") return true;
+  if (isModuleFullControl(user, "CRM")) return true;
+  const perm =
+    user.crmItemPermissions?.[CONTACTS_ITEM] ||
+    user.itemPermissions?.[CONTACTS_ITEM] ||
+    role?.crmItemPermissions?.[CONTACTS_ITEM] ||
+    role?.itemPermissions?.[CONTACTS_ITEM];
+  return perm?.edit === true;
+}
+
 export function buildDefaultErpPermissionsForRole(roleId: StiHubRoleId): StiHubErpPermissions {
   switch (roleId) {
     case "SUPER_ADMIN":
