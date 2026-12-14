@@ -49,9 +49,13 @@ export function stiHubRefMarker(proposalId: string): string {
   return `[STI-hub ref: ${String(proposalId || '').trim()}]`;
 }
 
+function prepareStiHubText(text: string | null | undefined): string {
+  return String(text || '').normalize('NFKC').replace(/[ \t]{2,}/g, ' ');
+}
+
 export function stripStiHubRefs(text: string | null | undefined): string {
-  return String(text || '')
-    .replace(/[ \t]*\[STI-hub ref:[^\]]*\][ \t]*/g, ' ')
+  return prepareStiHubText(text)
+    .replace(/[ \t]*\[\s*sti-hub\s+ref:\s*[^\]]*\][ \t]*/gi, ' ')
     .replace(/[ \t]{2,}/g, ' ')
     .replace(/[ \t]+\n/g, '\n')
     .replace(/\n[ \t]+/g, '\n')
@@ -61,8 +65,12 @@ export function stripStiHubRefs(text: string | null | undefined): string {
 
 /** A marca só vale numa linha inteira, sem texto antes ou depois. */
 export function hasExactStiHubRef(text: string | null | undefined, proposalId: string): boolean {
-  const id = String(proposalId || '').trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  return new RegExp(`(?:^|\\n)\\[STI-hub ref: ${id}\\](?:\\n|$)`).test(String(text || ''));
+  const id = String(proposalId || '').trim().toLowerCase();
+  if (!id) return false;
+  return prepareStiHubText(text).split('\n').some((line) => {
+    const match = line.trim().match(/^\[\s*sti-hub\s+ref:\s*(.*?)\s*\]$/i);
+    return Boolean(match && match[1].trim().toLowerCase() === id);
+  });
 }
 
 export function gcPageCount(json: unknown): number {
@@ -78,7 +86,7 @@ export { gcProposalExportEnabled };
 export const GC_EXPORT_EMITTER = {
   lojaId: '118887',
   nomeLoja: 'Matriz',
-  cnpj: '14.806.925/0001-32',
+  cnpj: '09.449.088/0001-06',
 } as const;
 
 export const GC_EXPORT_BACKOFF_MS = [5_000, 30_000, 120_000, 600_000, 1_800_000] as const;
@@ -1455,6 +1463,21 @@ export function acquireGcExportLock(lockPath: string): { release: () => void } {
   };
 }
 
+type GcExportApplyResult = GcExportRunResult & { id: string; motivo: string | null; status?: string };
+
+function pendingSemDesfechoParaCodigo(
+  pending: Array<{ proposalId: string; ref: string }>,
+  rows: Array<{ id: string; code: string }>,
+  row: { id: string; code: string }
+): boolean {
+  const codeOf = new Map(rows.map((item) => [item.id, item.code]));
+  return pending.some((item) => {
+    if (item.proposalId === row.id) return true;
+    const code = codeOf.get(item.proposalId);
+    return Boolean(code) && code === row.code;
+  });
+}
+
 export async function applyGcExportPreview(
   rows: GcExportPreviewRow[],
   proposals: ErpCommercialProposal[],
@@ -1464,14 +1487,16 @@ export async function applyGcExportPreview(
     directory?: GcExportDirectory;
     proofs?: GcCargaProof[];
     pending?: Array<{ proposalId: string; ref: string }>;
+    resultadoAnterior?: unknown;
+    proofKey?: string | null;
     persistDb?: boolean;
     onProgress?: (snapshot: {
       proofs: GcCargaProof[];
-      results: Array<GcExportRunResult & { id: string; motivo: string | null }>;
+      results: GcExportApplyResult[];
       pending: Array<{ proposalId: string; ref: string }>;
     }) => void;
   } = {}
-): Promise<Array<GcExportRunResult & { id: string; motivo: string | null }>> {
+): Promise<GcExportApplyResult[]> {
   const byId = new Map(proposals.map((proposal) => [proposal.id, proposal]));
   const byRow = new Map(rows.map((row) => [row.id, row]));
   const store: ProposalGcExportStore = {
@@ -1495,8 +1520,11 @@ export async function applyGcExportPreview(
   };
   const proofs = [...(opts.proofs || [])];
   const sentCodeClient = new Set<string>();
-  const openPending = [...(opts.pending || [])];
-  const out: Array<GcExportRunResult & { id: string; motivo: string | null }> = [];
+  const pendingConfiavel = opts.resultadoAnterior !== undefined
+    ? readTrustedPending(opts.resultadoAnterior, opts.proofKey ?? null)
+    : [...(opts.pending || [])];
+  const openPending = pendingConfiavel.filter((item) => !proofs.some((proof) => proof.proposalId === item.proposalId));
+  const out: GcExportApplyResult[] = [];
   const snapshot = (extra: { proposalId: string; ref: string } | null = null) => {
     const pending = extra
       ? [...openPending.filter((item) => item.proposalId !== extra.proposalId), extra]
@@ -1549,6 +1577,11 @@ export async function applyGcExportPreview(
     }
     if (decision.action === 'SKIP') {
       out.push({ id: row.id, action: 'SKIP', motivo: decision.motivo });
+      snapshot();
+      continue;
+    }
+    if (decision.action === 'POST' && pendingSemDesfechoParaCodigo(openPending, rows, row)) {
+      out.push({ id: row.id, action: 'SKIP', status: 'revisao_manual', motivo: 'pending_sem_desfecho' });
       snapshot();
       continue;
     }
@@ -1638,12 +1671,11 @@ export async function runProposalGcExportCli(
   const creds = getEffectiveGestaoClickCredentials();
   const proofKey = deps.proofKey || (creds ? gcProofKey(creds.accessToken, creds.secretAccessToken) : null);
   let proofs: GcCargaProof[] = [];
-  let pending: Array<{ proposalId: string; ref: string }> = [];
+  let resultadoAnterior: unknown;
   if (fs.existsSync(outFile)) {
     try {
-      const previous = JSON.parse(fs.readFileSync(outFile, 'utf8')) as unknown;
-      proofs = readTrustedProofs(previous, proofKey);
-      pending = readTrustedPending(previous, proofKey).filter((item) => !proofs.some((proof) => proof.proposalId === item.proposalId));
+      resultadoAnterior = JSON.parse(fs.readFileSync(outFile, 'utf8')) as unknown;
+      proofs = readTrustedProofs(resultadoAnterior, proofKey);
     } catch {
       console.error('O arquivo de resultado anterior não pôde ser lido. Nada foi enviado.');
       return 2;
@@ -1653,7 +1685,8 @@ export async function runProposalGcExportCli(
   const results = await applyGcExportPreview(rows, proposals, {
     directory: sourceDirectory,
     proofs,
-    pending,
+    resultadoAnterior,
+    proofKey,
     persistDb: args.persistDb,
     onProgress: (snapshot) => writeGcExportResultFile(outFile, sealGcExportResult({
       apply: true,

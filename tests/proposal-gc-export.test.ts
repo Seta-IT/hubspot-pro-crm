@@ -29,6 +29,8 @@ import {
   readTrustedProofs,
   readTrustedPending,
   gcProofKey,
+  stripStiHubRefs,
+  hasExactStiHubRef,
   resolveListedOrcamentoHits,
   sealGcExportResult,
   resolveGcClienteForProposal,
@@ -148,7 +150,7 @@ test('mapeamento STI-hub → orçamento GC, com nota interna só em observacoes_
   assert.equal(payload.intervalo_dias, 30);
   assert.equal(payload.loja_id, GC_EXPORT_EMITTER.lojaId);
   assert.equal(payload.nome_loja, 'Matriz');
-  assert.equal(GC_EXPORT_EMITTER.cnpj, '14.806.925/0001-32');
+  assert.equal(GC_EXPORT_EMITTER.cnpj, '09.449.088/0001-06');
   assert.match(String(payload.observacoes_interna), /\[STI-hub ref: prop-sti-4745\]/);
   assert.equal(String(payload.observacoes_interna).includes(SECRET), true);
   assert.equal(payload.introducao, 'Introdução comercial');
@@ -948,7 +950,7 @@ test('listagem sem observacoes_interna exige GET e, sem o campo, pula', async ()
   assert.equal(comCampo[0].id, '78');
 });
 
-test('pending sem desfecho é lido e a busca acontece antes do POST', async () => {
+test('pending sem desfecho bloqueia novo POST do código até conferência', async () => {
   const key = gcProofKey('access', 'secret');
   const sealed = sealGcExportResult({
     proofs: [],
@@ -968,18 +970,59 @@ test('pending sem desfecho é lido e a busca acontece antes do POST', async () =
     },
   };
   const source = proposal({ id: 'prop-pend', code: '4862', companyId: 'comp-gc-55' });
-  const rows = await buildGcExportPreview([source], directory);
+  const outro = proposal({ id: 'prop-outro', code: '4862', companyId: 'comp-gc-55' });
+  const rows = await buildGcExportPreview([source, outro], directory);
   const calls: string[] = [];
-  await applyGcExportPreview(rows, [source], {
+  const results = await applyGcExportPreview(rows, [source, outro], {
     directory,
-    pending: readTrustedPending(sealed, key),
+    resultadoAnterior: sealed,
+    proofKey: key,
     transport: async (req) => {
-      assert.equal(searched, true);
       calls.push(req.method);
       return { ok: true, status: 201, id: '1', codigo: '4862', message: 'criado' };
     },
   });
-  assert.deepEqual(calls, ['POST']);
+  assert.equal(searched, true);
+  assert.deepEqual(calls, []);
+  assert.equal(results.every((row) => row.status === 'revisao_manual'), true);
+  assert.equal(results.every((row) => row.motivo === 'pending_sem_desfecho'), true);
+});
+
+test('pending sem desfecho não bloqueia PUT quando a referência válida aparece', async () => {
+  const key = gcProofKey('access', 'secret');
+  const sealed = sealGcExportResult({
+    proofs: [],
+    results: [],
+    propostas: [],
+    pending: [{ proposalId: 'prop-pend', ref: '[STI-hub ref: prop-pend]' }],
+  }, key);
+  const base = directoryFrom({ clientes: [{ id: '55', nome: 'Cliente Exemplo LTDA', cnpjDigits: '00000000000191' }] });
+  const directory: GcExportDirectory = {
+    ...base,
+    async findOrcamentosDaProposta(query) {
+      return [{
+        id: '88220',
+        codigo: '4862',
+        clienteId: query.clienteId,
+        observacoesInterna: `[STI-hub ref: ${query.proposalId}]`,
+      }];
+    },
+  };
+  const source = proposal({ id: 'prop-pend', code: '4862', companyId: 'comp-gc-55' });
+  const rows = await buildGcExportPreview([source], directory);
+  const calls: string[] = [];
+  const results = await applyGcExportPreview(rows, [source], {
+    directory,
+    resultadoAnterior: sealed,
+    proofKey: key,
+    transport: async (req) => {
+      calls.push(req.method);
+      return { ok: true, status: 200, id: '88220', codigo: '4862', message: 'atualizado' };
+    },
+  });
+  assert.deepEqual(calls, ['PUT']);
+  assert.equal(results[0].action, 'SYNCED');
+  assert.notEqual(results[0].motivo, 'pending_sem_desfecho');
 });
 
 test('marca colada pelo usuário sai do texto antes do payload', () => {
@@ -992,6 +1035,15 @@ test('marca colada pelo usuário sai do texto antes do payload', () => {
   assert.equal(payload.observacoes_interna, 'nota interna\n[STI-hub ref: p4860]');
   assert.equal(String(payload.introducao).includes('STI-hub ref'), false);
   assert.equal(String(payload.observacoes).includes('STI-hub ref'), false);
+});
+
+test('marca disfarçada com colchete fullwidth, espaços e caixa diferente também sai', () => {
+  const fullwidth = 'nota \uFF3Bsti-hub   REF:   p4860\uFF3D interna';
+  assert.equal(stripStiHubRefs(fullwidth), 'nota interna');
+  assert.equal(stripStiHubRefs('antes [STI-hub  ref: outro] depois'), 'antes depois');
+  assert.equal(hasExactStiHubRef('\uFF3Bsti-hub   ref:   p4860\uFF3D', 'p4860'), true);
+  assert.equal(hasExactStiHubRef('texto [STI-hub ref: p4860] no meio', 'p4860'), false);
+  assert.equal(hasExactStiHubRef('[sti-hub ref: P4860]', 'p4860'), true);
 });
 
 test('conflito de número também impede o segundo POST do mesmo código', async () => {
