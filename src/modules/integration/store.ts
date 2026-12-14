@@ -121,6 +121,47 @@ export interface RateLimitResult {
   windowStart: string;
 }
 
+/**
+ * Fase 2 / Lote 3: token de confirmacao (*_prepare -> *_commit). Guardado so o hash; uso unico,
+ * 5 min, preso a operacao + hash dos argumentos + credencial/usuario/autorizacao efetiva.
+ */
+export interface ConfirmationTokenRecord {
+  tokenHash: string;
+  operationId: string;
+  argsHash: string;
+  principalKey: string;
+  actorUserId: string;
+  createdAt: string;
+  expiresAt: string;
+  usedAt: string | null;
+}
+
+/** CISO 26/11 (Lote 3, 6): copia integral do registro gravada ANTES da exclusao (lixeira). */
+export interface DeletedRecordSnapshot {
+  id: string;
+  entity: string;
+  recordId: string;
+  operationId: string;
+  snapshot: Record<string, unknown>;
+  actorUserId: string;
+  credential: string;
+  deletedAt: string;
+}
+
+/**
+ * CISO 26/11 (Lote 3, 2): confirmacao do IAM para escopos perigosos via OAuth.
+ * subjectType 'client' (clientVerified = cliente DCR verificado pelo IAM) ou 'user'.
+ */
+export interface DangerousScopeConfirmationRecord {
+  subjectType: 'client' | 'user';
+  subjectId: string;
+  scopes: string[];
+  clientVerified: boolean;
+  confirmedByUserId: string;
+  confirmedAt: string;
+  revokedAt: string | null;
+}
+
 export interface IntegrationStore {
   readonly kind: 'postgres' | 'memory-test';
   // --- chaves de integracao ---
@@ -173,4 +214,19 @@ export interface IntegrationStore {
   /** Revoga o token se ainda ativo; retorna true se esta chamada revogou (rotacao atomica). */
   revokeTokenIfActive(id: string, at: string): Promise<boolean>;
   revokeTokensForGrant(clientId: string, userId: string, at: string): Promise<number>;
+  // --- Lote 3: confirmacao em duas etapas ---
+  insertConfirmation(rec: ConfirmationTokenRecord): Promise<void>;
+  /**
+   * Consome de forma ATOMICA o token do MESMO principal (marca usedAt). Retorna o registro antes do
+   * uso; `alreadyUsed` quando ja consumido; null se nao existe ou e de outro principal (sem oraculo).
+   */
+  consumeConfirmation(tokenHash: string, principalKey: string, at: string): Promise<{ record: ConfirmationTokenRecord; alreadyUsed: boolean } | null>;
+  // --- CISO 26/11 (Lote 3): lixeira e confirmacao do IAM (tabelas da migracao manual) ---
+  insertDeletedRecord(rec: DeletedRecordSnapshot): Promise<void>;
+  listDeletedRecords(entity?: string, recordId?: string): Promise<DeletedRecordSnapshot[]>;
+  getDangerousScopeConfirmation(subjectType: 'client' | 'user', subjectId: string): Promise<DangerousScopeConfirmationRecord | null>;
+  /** So o IAM (sessao 2FA + admin) chama. */
+  upsertDangerousScopeConfirmation(rec: DangerousScopeConfirmationRecord): Promise<void>;
+  revokeDangerousScopeConfirmation(subjectType: 'client' | 'user', subjectId: string, at: string): Promise<boolean>;
+  listDangerousScopeConfirmations(): Promise<DangerousScopeConfirmationRecord[]>;
 }

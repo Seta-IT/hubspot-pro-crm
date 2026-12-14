@@ -7129,15 +7129,17 @@ export class CrmApiRouter {
     ctx: { trustedInternal: boolean; serviceAccount?: boolean }
   ): ApiResponse {
     const ip = String(query._clientIp || 'sem-ip').slice(0, 64);
-    const token = ctx.serviceAccount ? null : query._sessionToken || null;
+    const integ = this.integrationActor(query, ctx);
+    const token = ctx.serviceAccount || integ ? null : query._sessionToken || null;
     const sess = token && verifyStiHubSessionToken(token).valid ? this.repo.resolveSessionFromToken(token) : null;
-    if (!token || !sess || !sess.authenticated || !sess.mfaVerified || this.isSessionOlderThanPasswordChange(token)) {
+    if (!integ && (!token || !sess || !sess.authenticated || !sess.mfaVerified || this.isSessionOlderThanPasswordChange(token))) {
       return {
         status: 401,
         body: { error: 'Acesso não autorizado. Autenticação corporativa STI-hub + MFA 2FA obrigatória.', code: 'MFA_AUTH_REQUIRED' },
       };
     }
-    const actor = { email: sess.user.email, name: sess.user.name, role: String(sess.user.roleId || '') };
+    const sessUser = integ || (sess as unknown as { user: { id: string; email: string; name: string; roleId?: string; scope?: string } }).user;
+    const actor = { email: sessUser.email, name: sessUser.name, role: String(sessUser.roleId || '') };
     const finPriv = this.financePaymentPrivilege(query, ctx);
     if (!finPriv.allowed) {
       this.invoiceLinkAudit(
@@ -7156,7 +7158,7 @@ export class CrmApiRouter {
         },
       };
     }
-    if (!this.proposalLinkLimiters.issuePerUser.hit(`u:${sess.user.id}`)) {
+    if (!this.proposalLinkLimiters.issuePerUser.hit(`u:${sessUser.id}`)) {
       return { status: 429, body: { ...PROPOSAL_TOO_MANY_BODY } };
     }
     if (!isInvoiceLinkConfigured()) {
@@ -7202,7 +7204,7 @@ export class CrmApiRouter {
           iat: signed.claims.iat,
           exp: signed.claims.exp,
           jti: signed.claims.jti,
-          createdBy: String(sess.user.email || sess.user.id || ''),
+          createdBy: String(sessUser.email || sessUser.id || ''),
           revokedAt: null,
         });
         shortUrl = buildShortInvoiceUrl(origin, code);
@@ -7539,17 +7541,19 @@ export class CrmApiRouter {
     ctx: { trustedInternal: boolean; serviceAccount?: boolean }
   ): ApiResponse {
     const ip = String(query._clientIp || 'sem-ip').slice(0, 64);
-    const token = ctx.serviceAccount ? null : query._sessionToken || null;
+    const integ = this.integrationActor(query, ctx);
+    const token = ctx.serviceAccount || integ ? null : query._sessionToken || null;
     const sess = token && verifyStiHubSessionToken(token).valid ? this.repo.resolveSessionFromToken(token) : null;
-    if (!token || !sess || !sess.authenticated || !sess.mfaVerified || this.isSessionOlderThanPasswordChange(token)) {
+    if (!integ && (!token || !sess || !sess.authenticated || !sess.mfaVerified || this.isSessionOlderThanPasswordChange(token))) {
       return {
         status: 401,
         body: { error: 'Acesso não autorizado. Autenticação corporativa STI-hub + MFA 2FA obrigatória.', code: 'MFA_AUTH_REQUIRED' },
       };
     }
     // M1: modulo ERP + acesso a propostas != NONE (mesma regra do GET completo).
+    const sessUser = integ || (sess as unknown as { user: { id: string; email: string; name: string; roleId?: string; scope?: string } }).user;
     const access = this.resolveProposalSessionAccess(query);
-    const roleId = String(sess.user.roleId || '');
+    const roleId = String(sessUser.roleId || '');
     const erpRole = access?.erpRole || 'ERP_NONE';
     const isAdmin = Boolean(access?.isAdmin);
     const proposalsAccess = access?.proposalsAccess || 'NONE';
@@ -7557,7 +7561,7 @@ export class CrmApiRouter {
       Boolean(access) &&
       (PROPOSAL_EDITOR_ERP_ROLES as readonly string[]).includes(erpRole) &&
       (proposalsAccess === 'FULL' || proposalsAccess === 'EDIT');
-    const actor = { email: sess.user.email, name: sess.user.name, role: roleId };
+    const actor = { email: sessUser.email, name: sessUser.name, role: roleId };
     const forbidden: ApiResponse = {
       status: 403,
       body: {
@@ -7565,11 +7569,12 @@ export class CrmApiRouter {
         code: 'PROPOSAL_LINK_FORBIDDEN',
       },
     };
-    if (!isAdmin && !canEdit) {
+    // Lote 3: ator do conector => alcada/permissao/carteira ja conferidas na API v1 antes da chamada.
+    if (!integ && !isAdmin && !canEdit) {
       this.proposalLinkAudit('PROPOSAL_LINK_ISSUE', 'BLOCKED', ip, pathId, `perfil sem alcada (${erpRole}/${proposalsAccess})`, actor);
       return forbidden;
     }
-    if (!this.proposalLinkLimiters.issuePerUser.hit(`u:${sess.user.id}`)) {
+    if (!this.proposalLinkLimiters.issuePerUser.hit(`u:${sessUser.id}`)) {
       return { status: 429, body: { ...PROPOSAL_TOO_MANY_BODY } };
     }
     const found = this.repo
@@ -7577,9 +7582,9 @@ export class CrmApiRouter {
       .find((p) => p.id === pathId || String(p.code || '').toLowerCase() === pathId.toLowerCase());
     if (!found) return { status: 404, body: { error: 'Proposta comercial não encontrada.' } };
     // M2: dono por sellerUserId (servidor) ou e-mail do vendedor; nunca pelo nome. EQUIPE = PROPRIOS.
-    if (!isAdmin && CrmApiRouter.isRestrictedProposalScope(String(sess.user.scope || 'PROPRIOS'))) {
-      if (!CrmApiRouter.isProposalOwnedBy(found, { id: String(sess.user.id || ''), email: String(sess.user.email || '') })) {
-        this.proposalLinkAudit('PROPOSAL_LINK_ISSUE', 'BLOCKED', ip, found.id, `proposta de outro vendedor (escopo ${String(sess.user.scope || 'PROPRIOS')})`, actor);
+    if (!integ && !isAdmin && CrmApiRouter.isRestrictedProposalScope(String(sessUser.scope || 'PROPRIOS'))) {
+      if (!CrmApiRouter.isProposalOwnedBy(found, { id: String(sessUser.id || ''), email: String(sessUser.email || '') })) {
+        this.proposalLinkAudit('PROPOSAL_LINK_ISSUE', 'BLOCKED', ip, found.id, `proposta de outro vendedor (escopo ${String(sessUser.scope || 'PROPRIOS')})`, actor);
         return forbidden;
       }
     }
@@ -7630,13 +7635,13 @@ export class CrmApiRouter {
         const sent = this.repo.updateProposal(found.id, {
           status: 'ENVIADA',
           statusObservation: 'Enviada ao cliente (link assinado emitido)',
-          updatedBy: sess.user.name || sess.user.email,
+          updatedBy: sessUser.name || sessUser.email,
         } as Partial<ErpCommercialProposal>);
         if (!sent) return { status: 404, body: { error: 'Proposta comercial não encontrada.' } };
         target = sent;
         this.proposalStatusAudit(
           query,
-          { user: { email: String(sess.user.email || ''), name: String(sess.user.name || ''), roleId } },
+          { user: { email: String(sessUser.email || ''), name: String(sessUser.name || ''), roleId } },
           sent.id,
           'PROPOSAL_STATUS_CHANGE',
           'SUCCESS',
@@ -7678,7 +7683,7 @@ export class CrmApiRouter {
           iat: signed.claims.iat,
           exp: signed.claims.exp,
           jti: signed.claims.jti,
-          createdBy: String(sess.user.email || sess.user.id || ''),
+          createdBy: String(sessUser.email || sessUser.id || ''),
           revokedAt: null,
         });
         shortUrl = buildShortProposalUrl(origin, code);
@@ -12703,6 +12708,21 @@ export class CrmApiRouter {
           // Pacote L (3): alterar fatura/NF existente exige a alcada fiscal (a mesma do /generate-invoice).
           const fisPriv = this.fiscalIssuancePrivilege(query, ctx);
           if (!fisPriv.allowed) return this.denyFiscalIssuance(method, cleanPath, query, fisPriv, 'alteracao de fatura/NF existente');
+          // CISO 26/11 (Lote 3, 5): cancelar a fatura cancela o recebivel vinculado na MESMA transacao.
+          if (typeof body.status === 'string' && body.status.trim().toUpperCase() === 'CANCELADA') {
+            const { status: _st, ...rest } = body as Record<string, unknown>;
+            if (Object.keys(rest).length > 0) {
+              return { status: 400, body: { error: 'Cancelamento de documento fiscal não aceita outros campos no mesmo pedido.', code: 'INVOICE_CANCEL_EXCLUSIVE' } };
+            }
+            const currentInv = this.repo.listInvoices().find((i) => i.id === invId || String(i.documentNumber || '').toLowerCase() === invId.toLowerCase());
+            if (!currentInv) return { status: 404, body: { error: 'Documento fiscal não encontrado.' } };
+            if (String(currentInv.status).toUpperCase() === 'PAGA' || currentInv.paidAt) {
+              return { status: 409, body: { error: 'Documento pago não pode ser cancelado.', code: 'INVOICE_PAID' } };
+            }
+            const cancelled = this.repo.cancelInvoiceWithReceivables(invId);
+            if (!cancelled) return { status: 404, body: { error: 'Documento fiscal não encontrado.' } };
+            return { status: 200, body: { data: cancelled.invoice, cancelledReceivableIds: cancelled.cancelledReceivableIds } };
+          }
           const updated = this.repo.updateInvoice(invId, body);
           if (!updated) return { status: 404, body: { error: 'Documento fiscal não encontrado.' } };
           return { status: 200, body: { data: updated } };
@@ -12862,6 +12882,7 @@ export class CrmApiRouter {
             .filter(
               (e) =>
                 e.status !== 'PAGO' &&
+                e.status !== 'CANCELADO' &&
                 !used.has(e.id) &&
                 e.type === wantType &&
                 Math.abs(Math.abs(t.amount) - e.amount) < 0.01,
@@ -12892,6 +12913,8 @@ export class CrmApiRouter {
           bankCode: bankId.toLowerCase().includes('ita') || bankId === '341' ? '341' : '077',
           transactions: Array.isArray(body.transactions) ? body.transactions : undefined,
           autoCreateMissing: body.autoCreateMissing !== false,
+          // CISO 26/11 (Lote 3, 4): autoPayMatched=false (conector sempre; tela desmarcada) => sem baixa.
+          markPaid: body.autoPayMatched !== false,
         });
         const effectiveMatched = Math.max(reconciledEntries.length, repoOfxResult.reconciledEntriesCount);
         return {
@@ -13403,6 +13426,10 @@ export class CrmApiRouter {
 
       const payFinMatch = cleanPath.match(/^\/api\/erp\/financial\/([^/]+)\/pay$/);
       if (payFinMatch && method === 'POST') {
+        const finTarget = (this.repo.getErpState().financialEntries || []).find((f) => f.id === payFinMatch[1]);
+        if (finTarget && finTarget.status === 'CANCELADO') {
+          return { status: 409, body: { error: 'Lançamento cancelado (fatura cancelada) não recebe baixa.', code: 'FINANCIAL_ENTRY_CANCELLED' } };
+        }
         const paid = this.repo.markFinancialEntryPaid(payFinMatch[1]);
         if (!paid) {
           return { status: 404, body: { error: 'Lançamento financeiro não encontrado.' } };

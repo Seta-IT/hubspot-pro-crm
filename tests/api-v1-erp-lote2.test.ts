@@ -266,7 +266,7 @@ describe('Lote 2: catalogo de escritas, escopos e OpenAPI', () => {
       assert.equal(isBlockedScope(s), false, s);
       assert.equal(validateRequestedScopes(`crm:contacts:read ${s}`).ok, true, s);
     }
-    for (const s of ['erp:fiscal:write', 'erp:invoices:write', 'erp:banks:write', 'crm:sequences:write', 'erp:gestaoclick:write', 'crm:contacts:delete']) {
+    for (const s of ['erp:fiscal:write', 'erp:invoices:write', 'erp:banks:delete', 'crm:sequences:write', 'erp:gestaoclick:write', 'crm:contacts:delete']) {
       assert.equal(validateRequestedScopes(`crm:contacts:read ${s}`).ok, false, s);
     }
     const doc = buildOpenApiDocument() as any;
@@ -1044,7 +1044,7 @@ describe('Lote 2 / CISO 26/11: correcoes de regressao', () => {
     assert.doesNotMatch(INTEGRATION_SCHEMA_SQL, /api_record_owners/);
     assert.doesNotMatch(fullSchemaDdl(), /api_record_owners/);
     assert.match(API_V1_MANUAL_MIGRATION_SQL, /CREATE TABLE IF NOT EXISTS api_record_owners/);
-    assert.deepEqual([...API_V1_MANUAL_TABLES], ['api_record_owners']);
+    assert.deepEqual([...API_V1_MANUAL_TABLES], ['api_record_owners', 'api_confirmation_tokens', 'api_deleted_records', 'api_dangerous_scope_confirmations']);
     const env = makeEnv();
     const key = await adminKey(env);
     env.store.manualMigrationApplied = false;
