@@ -1414,3 +1414,39 @@ export function createSeedRbacState(): StiHubRbacState {
     },
   };
 }
+
+
+/**
+ * Journal do navegador (CISO 14/12): edição por TIPO de cadastro. Passam: administração IAM
+ * (canManageUsersRbac), SUPER_ADMIN, perfil admin do módulo (CRM_ADMIN / ERP_ADMIN) e Full Control
+ * do módulo; senão exige edit=true em algum dos itens da matriz (usuário, na falta o perfil). Chave
+ * ausente no usuário e no perfil: usa a matriz-padrão do tipo de conta (nunca libera item que a
+ * matriz do usuário nega de forma explícita).
+ */
+export function canEditRbacItems(
+  user: Partial<StiHubUserRecord> | null | undefined,
+  guards: Partial<{ canManageUsersRbac: boolean }> | null | undefined,
+  role: { crmItemPermissions?: Record<string, { edit?: boolean }>; erpItemPermissions?: Record<string, { edit?: boolean }>; itemPermissions?: Record<string, { edit?: boolean }> } | null | undefined,
+  macro: StiHubMacroModule,
+  itemIds: readonly string[]
+): boolean {
+  if (!user) return false;
+  if (guards?.canManageUsersRbac) return true;
+  if (user.roleId === "SUPER_ADMIN") return true;
+  if (macro === "CRM" && String(user.crmRole || "") === "CRM_ADMIN") return true;
+  if (macro === "ERP" && String(user.erpRole || "") === "ERP_ADMIN") return true;
+  if (isModuleFullControl(user, macro)) return true;
+  const own = macro === "ERP" ? user.erpItemPermissions : user.crmItemPermissions;
+  const roleOwn = macro === "ERP" ? role?.erpItemPermissions : role?.crmItemPermissions;
+  const hasMatrix = Boolean(own && Object.keys(own).length > 0);
+  const defaults = hasMatrix
+    ? null
+    : macro === "ERP"
+      ? buildDefaultErpItemPermissions((String(user.erpRole || "") || "ERP_COMMERCIAL") as ErpAccountRole)
+      : buildDefaultCrmItemPermissions((String(user.crmRole || "") || "CRM_SALES_REP") as CrmAccountRole);
+  for (const id of itemIds) {
+    const perm = own?.[id] || user.itemPermissions?.[id] || roleOwn?.[id] || role?.itemPermissions?.[id] || defaults?.[id];
+    if (perm?.edit === true) return true;
+  }
+  return false;
+}
