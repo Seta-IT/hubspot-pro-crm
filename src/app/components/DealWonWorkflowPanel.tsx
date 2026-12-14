@@ -10,6 +10,7 @@ import {
   fieldsPatchFrom,
   groupTasks,
   isWorkflowClosed,
+  openFlowAvailability,
   stageMoveConfirmText,
   stageMoveOptions,
   WON_WORKFLOW_FREIGHT_PAID_BY_OPTIONS,
@@ -29,6 +30,10 @@ export interface DealWonWorkflowPanelProps {
   dealId: string;
   /** RBAC do item crm.deals_kanban (editar). Sem ele a tela é só leitura. */
   canEdit: boolean;
+  /** O negócio tem proposta do ERP vinculada (sem ela o fluxo não pode ser aberto). */
+  hasLinkedProposal?: boolean;
+  /** O negócio já está na etapa de ganho. */
+  dealWon?: boolean;
   onShowToast?: (msg: string) => void;
 }
 
@@ -56,8 +61,15 @@ export function WonWorkflowBlockedNotice({ reason, message }: { reason: 'migrati
   );
 }
 
-export default function DealWonWorkflowPanel({ dealId, canEdit, onShowToast }: DealWonWorkflowPanelProps) {
+export default function DealWonWorkflowPanel({
+  dealId,
+  canEdit,
+  hasLinkedProposal = true,
+  dealWon = true,
+  onShowToast,
+}: DealWonWorkflowPanelProps) {
   const access = wonWorkflowAccess(canEdit);
+  const openAvail = openFlowAvailability({ hasLinkedProposal, dealWon });
   const [state, setState] = useState<LoadState>({ kind: 'loading' });
   const [refreshing, setRefreshing] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -163,13 +175,19 @@ export default function DealWonWorkflowPanel({ dealId, canEdit, onShowToast }: D
         {header}
         <div className="rounded-lg border border-slate-200 p-4 text-xs text-slate-600" data-testid="won-workflow-empty">
           Este negócio ainda não tem fluxo de ganho. Ele é aberto automaticamente quando a proposta é aprovada.
+          {openAvail.guidance && (
+            <p className="mt-2 text-amber-800" data-testid="won-workflow-open-guidance">
+              {openAvail.guidance}
+            </p>
+          )}
           {access.canEdit && (
             <div className="mt-3">
               <button
                 type="button"
-                disabled={busy}
+                disabled={busy || !openAvail.enabled}
+                title={openAvail.guidance || undefined}
                 onClick={() => void run(() => wonWorkflowApi.open(fetch as never, dealId), 'Fluxo de ganho aberto.')}
-                className="px-3 py-1.5 rounded-md bg-accent text-white text-xs font-semibold cursor-pointer disabled:opacity-50"
+                className="px-3 py-1.5 rounded-md bg-accent text-white text-xs font-semibold cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
               >
                 Abrir fluxo agora
               </button>

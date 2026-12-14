@@ -187,6 +187,7 @@ import {
   sanitizeClientDealCustomProperties,
   type EnsureClosedDealCardResult,
 } from '../modules/deals/unified-pipelines';
+import { sanitizeJournalDeal } from '../modules/deals/deal-proposal-fields';
 import { deriveServerTotpSecret, isTotpPairingPinnedByServer, unsealIamRecord } from './iam-security';
 import { SALES_AGENT_SERVICE_ID } from '../app/lib/service-account';
 import type { StiHubServiceAccountRecord } from './types';
@@ -1729,8 +1730,10 @@ export class CrmRepository {
       : incomingContacts;
     upsertCollection(this.state.contacts, contactsForUpsert, deletedContacts);
     upsertCollection(this.state.pipelines, journal.upsertedPipelines);
-    // CISO 14/12 (CSR-4): o journal do navegador não cria ids deal-fechado-*, não forja nem apaga o
-    // vínculo do card (sourceDealId etc.) e não dá valor/proposta/outro funil a um card do servidor.
+    // CISO 14/12 (CSR-4 + CSR-9, encadeados): o journal do navegador não cria ids deal-fechado-*,
+    // não forja nem apaga o vínculo do card (sourceDealId etc.), não dá valor/proposta/outro funil a
+    // um card do servidor (protectClosedDealPatch) e edita número/link da proposta só se válidos,
+    // sem nunca trocar o vínculo proposalId (sanitizeJournalDeal). As duas proteções valem em toda gravação via journal.
     const dealsIncomingRaw = this.canonicalizeJournalIds(this.state.deals, journal.upsertedDeals);
     const dealsIncoming = Array.isArray(dealsIncomingRaw)
       ? dealsIncomingRaw.flatMap((d) => {
@@ -1740,9 +1743,16 @@ export class CrmRepository {
             if (d.id.trim().toLowerCase().startsWith(CLOSED_CARD_ID_PREFIX)) return [];
             // Negócio novo pelo journal não nasce no funil Negócios Fechados (só o servidor abre card).
             if (isClosedPipelineEntryBlocked(this.state.pipelines, d as unknown as Record<string, unknown>, null)) return [];
-            return [{ ...d, customProperties: sanitizeClientDealCustomProperties(null, d.customProperties as Record<string, unknown> | undefined) } as Deal];
+            const fresh = { ...d, customProperties: sanitizeClientDealCustomProperties(null, d.customProperties as Record<string, unknown> | undefined) };
+            return [sanitizeJournalDeal(fresh as unknown as Record<string, unknown>, undefined) as unknown as Deal];
           }
-          return [protectClosedDealPatch(current, d) as Deal];
+          const protectedPatch = protectClosedDealPatch(current, d);
+          return [
+            sanitizeJournalDeal(
+              protectedPatch as unknown as Record<string, unknown>,
+              current as unknown as Record<string, unknown>
+            ) as unknown as Deal,
+          ];
         })
       : dealsIncomingRaw;
     upsertCollection(this.state.deals, dealsIncoming, deletedDeals);

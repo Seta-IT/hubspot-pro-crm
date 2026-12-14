@@ -533,6 +533,7 @@ import {
 import { isProposalFollowupEnabled } from '../modules/deals/proposal-followup-config';
 import { dealLinkedProposalId, linkProposalToCrmDeal, wantsCreateCrmDeal } from '../modules/deals/create-deal-from-proposal';
 import { resolveProposalEmailLinks } from '../modules/deals/proposal-deal-link';
+import { checkDealPlacement, sanitizeDealWriteBody } from '../modules/deals/deal-proposal-fields';
 import { proposalOutcomeForStatus, syncDealStageForProposalStatus } from '../modules/deals/proposal-deal-stage-sync';
 import {
   getDefaultWonWorkflowStore,
@@ -5197,7 +5198,11 @@ export class CrmApiRouter {
         if (!sub && method === 'POST') {
           // Abertura manual (negócio ganho antes da regra 5 ou aprovação fora do sistema).
           const proposalId = String((deal.customProperties || {}).proposalId || deal.proposalId || '');
-          const proposal = proposalId ? this.repo.listProposals().find((p) => p.id === proposalId) : undefined;
+          // Vínculo nos dois sentidos (mesma regra da tela): o negócio aponta para a proposta (proposalId)
+          // OU a proposta aponta para o negócio (dealId). Número/link exibidos NÃO são vínculo.
+          const proposal = proposalId
+            ? this.repo.listProposals().find((p) => p.id === proposalId)
+            : this.repo.listProposals().find((p) => p.dealId === deal.id);
           // CISO 02/12: a proposta também precisa estar na carteira de propostas da sessão e ser deste negócio
           // (o vínculo do negócio pode ter sido editado pelo usuário: nunca abre fluxo com proposta alheia).
           const pScope = this.proposalScope(query, ctx);
@@ -8767,15 +8772,24 @@ export class CrmApiRouter {
           if (!body.title) {
             return { status: 400, body: { error: 'O campo "title" é obrigatório.' } };
           }
+          const placementCreate = checkDealPlacement(this.repo.listPipelines(), body as Record<string, unknown>, null);
+          if (!placementCreate.ok) {
+            return { status: 400, body: { error: placementCreate.error, code: placementCreate.code } };
+          }
           if (isClosedPipelineEntryBlocked(this.repo.listPipelines(), body as Record<string, unknown>, null)) {
             return { status: 400, body: { error: 'O funil Negócios Fechados é preenchido só pelo sistema, no ganho do negócio.', code: 'DEAL_PIPELINE_RESERVED' } };
           }
+          // Número e Link da Proposta são editáveis, com validação (inválido => 400). O vínculo proposalId segue protegido.
+          const safeCreate = sanitizeDealWriteBody(body as Record<string, unknown>);
+          if (safeCreate.error) {
+            return { status: 400, body: { error: safeCreate.error, code: safeCreate.code } };
+          }
           const deal = this.repo.createDeal({
-            ...(body as Record<string, unknown>),
+            ...safeCreate.body,
             title: String(body.title),
             value: Number(body.value ?? 0),
           });
-          return { status: 201, body: { data: deal } };
+          return { status: 201, body: { data: deal, ...(safeCreate.ignored.length ? { ignoredFields: safeCreate.ignored } : {}) } };
         }
       }
 
@@ -8885,12 +8899,23 @@ export class CrmApiRouter {
         if (method === 'PATCH' || method === 'PUT') {
           const existing = this.repo.getDealById(id);
           if (!existing) return { status: 404, body: { error: 'Negócio não encontrado.' } };
+          const placementPatch = checkDealPlacement(this.repo.listPipelines(), body as Record<string, unknown>, existing);
+          if (!placementPatch.ok) {
+            return { status: 400, body: { error: placementPatch.error, code: placementPatch.code } };
+          }
+
           if (isClosedPipelineEntryBlocked(this.repo.listPipelines(), body as Record<string, unknown>, existing)) {
             return { status: 400, body: { error: 'Um negócio não pode ser movido para Negócios Fechados; o card é aberto pelo sistema no ganho.', code: 'DEAL_PIPELINE_RESERVED' } };
           }
 
           const stageChanging = body.stageId && body.stageId !== existing.stageId;
-          const updated = this.repo.updateDeal(id, body);
+          // Número e Link da Proposta são editáveis, com validação (link só http/https; inválido => 400).
+          // O vínculo proposalId continua protegido contra troca pelo cliente.
+          const safePatch = sanitizeDealWriteBody(body as Record<string, unknown>, existing);
+          if (safePatch.error) {
+            return { status: 400, body: { error: safePatch.error, code: safePatch.code } };
+          }
+          const updated = this.repo.updateDeal(id, safePatch.body);
           let workflowExecutions: WorkflowExecution[] = [];
 
           if (updated && stageChanging) {
@@ -8909,7 +8934,7 @@ export class CrmApiRouter {
 
           return {
             status: 200,
-            body: { data: updated, workflowExecutions },
+            body: { data: updated, workflowExecutions, ...(safePatch.ignored.length ? { ignoredFields: safePatch.ignored } : {}) },
           };
         }
 
