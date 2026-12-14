@@ -15,7 +15,12 @@ import { IdSchema, notFound, text, UseCaseError, type UseCaseContext, type UseCa
 const enc = encodeURIComponent;
 const crmBase = { tag: 'CRM' as const, requiredModule: 'crm' as const, domain: 'crm' as const };
 const erpBase = { tag: 'ERP' as const, requiredModule: 'erp' as const, domain: 'erp' as const };
-const Email = z.string().trim().toLowerCase().email().max(200);
+const Email = z.string().trim().toLowerCase().email().max(200).refine((e) => !/[\r\n\u0000-\u001f,;<>]/.test(e), 'endereco invalido');
+// CISO 14/12 (f): e-mail do conector so em TEXTO PURO. Assunto em uma linha (sem CR/LF nem controle:
+// nada de injecao de cabecalho); corpo texto sem caracteres de controle (exceto \t \n \r). O app escapa
+// o texto ao montar o HTML (escapeHtml em buildTrackedEmailBody); HTML do agente nunca e aceito.
+export const EMAIL_SUBJECT_BAD = /[\u0000-\u001f\u007f-\u009f\u2028\u2029\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]/;
+export const EMAIL_BODY_BAD = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069\ufeff]/;
 
 function requireErpEdit(ctx: UseCaseContext, area: 'proposals' | 'contracts' | 'finance'): void {
   if (!userHasErpAccess(ctx.owner, area, 'EDIT')) throw new UseCaseError(403, 'OWNER_ACCESS_INSUFFICIENT', `O usuario dono nao tem edicao na area ${area} do ERP.`, { area });
@@ -48,15 +53,21 @@ const commsEmailSend = defineDangerous({
   op: 'send',
   summary: 'Enviar e-mail pela caixa do usuario',
   description:
-    `Envia e-mail pela caixa do Outlook JA conectada pelo proprio usuario dono da credencial (nunca outra caixa) e registra na ficha. Destinatarios (to/cc) SO contatos cadastrados na carteira do usuario; bcc so para usuarios internos ativos; corpo ate ${EMAIL_BODY_MAX_CHARS} caracteres; ate 10 destinatarios; ${EMAIL_DAILY_LIMIT_PER_USER} envios/dia por usuario; sem anexos.`,
+    `Envia e-mail pela caixa do Outlook JA conectada pelo proprio usuario dono da credencial (nunca outra caixa) e registra na ficha. Destinatarios (to/cc) SO contatos cadastrados na carteira do usuario; bcc so para usuarios internos ativos; corpo ate ${EMAIL_BODY_MAX_CHARS} caracteres; ate 10 destinatarios; ${EMAIL_DAILY_LIMIT_PER_USER} envios/dia por usuario; sem anexos; SO TEXTO PURO (sem HTML; assunto em uma linha).`,
   inputSchema: z
     .object({
       to: z.array(Email).min(1).max(10),
       cc: z.array(Email).max(10).default([]),
       bcc: z.array(Email).max(10).default([]),
-      subject: text(200).min(1),
-      body: z.string().max(EMAIL_BODY_MAX_CHARS),
-      bodyFormat: z.enum(['text', 'html']).default('text'),
+      subject: z
+        .string()
+        .max(200)
+        .refine((v) => !EMAIL_SUBJECT_BAD.test(v), 'assunto em uma linha, sem quebra de linha nem caractere de controle')
+        .transform((v) => v.trim())
+        .refine((v) => v.length >= 1, 'assunto obrigatorio'),
+      body: z.string().max(EMAIL_BODY_MAX_CHARS).refine((v) => !EMAIL_BODY_BAD.test(v), 'corpo com caractere de controle invalido'),
+      /** So texto puro (HTML recusado). */
+      bodyFormat: z.literal('text').default('text'),
       contactId: IdSchema.optional(),
       companyId: IdSchema.optional(),
       dealId: IdSchema.optional(),
@@ -100,7 +111,7 @@ const commsEmailSend = defineDangerous({
       run: async () => {
         // Cota diaria POR USUARIO (todas as credenciais somadas), consumida antes de enviar.
         await ctx.quota.consumeDaily('comms_email_send', EMAIL_DAILY_LIMIT_PER_USER);
-        const payload: Record<string, unknown> = { to: input.to, cc: input.cc, bcc: input.bcc, subject: input.subject, body: input.body, bodyFormat: input.bodyFormat };
+        const payload: Record<string, unknown> = { to: input.to, cc: input.cc, bcc: input.bcc, subject: input.subject, body: input.body, bodyFormat: 'text' };
         for (const k of ['contactId', 'companyId', 'dealId'] as const) if (input[k]) payload[k] = input[k];
         const r = unwrapDangerous(await ctx.data.dangerous('POST', '/api/mailbox/send', payload, { actorUserId: ctx.owner.id }), 'Caixa');
         return { sent: true, recipients: total, messageId: str(r?.id || r?.messageId) || null };

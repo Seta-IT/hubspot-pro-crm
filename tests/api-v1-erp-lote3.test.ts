@@ -1222,3 +1222,89 @@ describe('CISO 14/12 (e): escopo perigoso por intersecao, nunca uniao', () => {
     assert.equal(body(await prepare(env, f.token!, path)).code, 'DANGEROUS_SCOPE_NOT_CONFIRMED');
   });
 });
+
+// ---------------------------------------------------------------------------
+// CISO 14/12 (f): e-mail do conector so em texto puro; cabecalhos sem injecao de CRLF
+// ---------------------------------------------------------------------------
+describe('CISO 14/12 (f): e-mail do conector so texto puro, sem injecao de cabecalho', () => {
+  it('prepare recusa HTML, CR/LF ou controle no assunto/destinatario e controle no corpo; texto com quebras passa', async () => {
+    const env = makeEnv();
+    const key = await dangerAdminKey(env);
+    const base = { to: ['cliente.ana@empresa-a.com.br'], subject: 'Proposta', body: 'Ola,\nsegue.\r\nAbs', contactId: env.ids.cAna };
+    const send = (p: Record<string, unknown>) => prepare(env, key, '/api/v1/comms/email/send', { ...base, ...p });
+    assert.equal((await send({})).status, 200);
+    assert.equal((await send({ bodyFormat: 'text' })).status, 200);
+    for (const bad of [
+      { bodyFormat: 'html', body: '<b>oi</b>' },
+      { subject: 'Oi\r\nBcc: espiao@externo.com' },
+      { subject: 'Oi\nX-Header: 1' },
+      { subject: 'Oi\rX' },
+      { subject: 'Oi\u0000' },
+      { subject: 'Oi\u2028Bcc: x@y.com' },
+      { subject: '   ' },
+      { to: ['cliente.ana@empresa-a.com.br\r\nBcc: espiao@externo.com'] },
+      { cc: ['a@b.com\nbcc:c@d.com'] },
+      { body: 'texto\u0007com BEL' },
+      { body: 'texto\u001b[31m' },
+    ]) {
+      const r = await send(bad);
+      assert.equal(r.status, 400, `${JSON.stringify(bad)} => ${r.status} ${JSON.stringify(r.body).slice(0, 200)}`);
+    }
+  });
+
+  it('commit entrega ao app so texto puro (bodyFormat text, sem anexo/imagem/conta) e o app escapa o texto no HTML', async () => {
+    const env = makeEnv();
+    const key = await dangerAdminKey(env);
+    const seen: Array<Record<string, unknown>> = [];
+    const orig = env.router.dispatch.bind(env.router);
+    (env.router as any).dispatch = (r: any) => {
+      if (r.path === '/api/mailbox/send') seen.push({ ...(r.body || {}), _q: r.query });
+      return orig(r);
+    };
+    const args = { to: ['cliente.ana@empresa-a.com.br'], subject: 'Proposta <b>', body: '<script>alert(1)</script>\nlinha 2', contactId: env.ids.cAna };
+    const p = await prepare(env, key, '/api/v1/comms/email/send', args);
+    assert.equal(p.status, 200, JSON.stringify(p.body));
+    await commit(env, key, '/api/v1/comms/email/send', args, body(p).data.confirmationToken);
+    assert.equal(seen.length, 1);
+    const sent = seen[0];
+    assert.equal(sent.bodyFormat, 'text');
+    assert.deepEqual(Object.keys(sent).filter((k) => k !== '_q').sort(), ['bcc', 'body', 'bodyFormat', 'cc', 'contactId', 'subject', 'to']);
+    // o app monta o HTML a partir do texto com escape completo
+    const { buildTrackedEmailBody } = await import('../src/modules/email/mail-tracking');
+    const built = buildTrackedEmailBody({ body: String(sent.body), bodyFormat: 'text' });
+    assert.ok(!built.html.includes('<script>'), built.html.slice(0, 200));
+    assert.match(built.html, /&lt;script&gt;/);
+  });
+
+  it('defesa em profundidade: data-port e rota da caixa recusam HTML, anexos e CR/LF vindos do conector', async () => {
+    const { assertSafeDangerousBody } = await import('../src/modules/integration/data-port');
+    const ok = { to: ['a@b.com'], cc: [], bcc: [], subject: 'Oi', body: 'x', bodyFormat: 'text', contactId: 'c1' };
+    assert.doesNotThrow(() => assertSafeDangerousBody('POST', '/api/mailbox/send', ok));
+    for (const bad of [
+      { ...ok, bodyFormat: 'html' },
+      { ...ok, bodyFormat: undefined },
+      { ...ok, attachments: [{ filename: 'a.pdf' }] },
+      { ...ok, inlineImages: [{}] },
+      { ...ok, accountId: 'outra-caixa' },
+      { ...ok, subject: 'Oi\r\nBcc: x@y.com' },
+      { ...ok, to: ['a@b.com\r\nBcc: x@y.com'] },
+      { ...ok, bcc: ['x@y.com, z@w.com'] },
+    ]) {
+      assert.throws(() => assertSafeDangerousBody('POST', '/api/mailbox/send', bad as never), JSON.stringify(bad));
+    }
+    // rota da caixa: envio marcado como do conector com HTML/anexo => 400 antes de qualquer envio
+    const env = makeEnv();
+    const { TRUSTED_INTERNAL_CONTEXT } = await import('../src/api/router');
+    for (const extra of [{ bodyFormat: 'html' }, { attachments: [{ filename: 'a.txt', contentType: 'text/plain', contentBase64: 'eA==' }] }, { accountId: 'x' }]) {
+      const r = await env.router.dispatch({
+        method: 'POST',
+        path: '/api/mailbox/send',
+        query: { _integrationActorId: ADMIN.uid, _integrationMailboxSend: '1' },
+        body: { to: ['cliente.ana@empresa-a.com.br'], subject: 'Oi', body: '<b>x</b>', contactId: env.ids.cAna, ...extra },
+        context: TRUSTED_INTERNAL_CONTEXT,
+      } as never);
+      assert.equal(r.status, 400, `${JSON.stringify(extra)} => ${r.status} ${JSON.stringify(r.body).slice(0, 200)}`);
+      assert.equal((r.body as any).code, 'MAILBOX_INTEGRATION_TEXT_ONLY');
+    }
+  });
+});

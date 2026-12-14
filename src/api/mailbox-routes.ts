@@ -490,6 +490,15 @@ export async function handleMailboxRoute(
   if (query._integrationMailboxSend === '1' && (m !== 'POST' || cleanPath.slice(MAILBOX_PATH_PREFIX.length) !== '/send')) {
     return { status: 403, body: { error: 'Recurso disponível só para usuários.', code: 'MAILBOX_USER_ONLY' } };
   }
+  // CISO 14/12 (f): envio pelo conector (API v1/MCP) so em texto puro, sem anexo/imagem/conta escolhida
+  // (conferido antes de qualquer outra coisa; o assunto/destinatarios seguem o schema sem CR/LF).
+  if (query._integrationMailboxSend === '1') {
+    const ib = (body && typeof body === 'object' && !Array.isArray(body) ? body : {}) as Record<string, unknown>;
+    const has = (k: string) => ib[k] !== undefined && ib[k] !== null && !(Array.isArray(ib[k]) && (ib[k] as unknown[]).length === 0);
+    if ((ib.bodyFormat !== undefined && ib.bodyFormat !== 'text') || has('attachments') || has('inlineImages') || has('accountId')) {
+      return { status: 400, body: { error: 'Envio pelo conector: só texto puro, sem anexos.', code: 'MAILBOX_INTEGRATION_TEXT_ONLY' } };
+    }
+  }
   const actorOrErr = resolveActor(deps.repo, query, ctx);
   if ('status' in actorOrErr) return actorOrErr;
   const actor = actorOrErr;

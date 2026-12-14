@@ -373,6 +373,16 @@ export function assertSafeDangerousBody(method: string, path: string, body: Reco
   if (method === 'POST' && path === '/api/erp/records/bankAccounts' && Number(body.balance) !== 0) {
     throw new Error('Conta bancaria pelo conector nasce com saldo zero.');
   }
+  // CISO 14/12 (f): e-mail pelo conector so texto puro, sem anexo/imagem/conta escolhida; assunto e
+  // destinatarios sem CR/LF (injecao de cabecalho). Allowlist das chaves do corpo.
+  if (method === 'POST' && path === '/api/mailbox/send') {
+    const allowed = new Set(['to', 'cc', 'bcc', 'subject', 'body', 'bodyFormat', 'contactId', 'companyId', 'dealId']);
+    if (Object.keys(body).some((k) => !allowed.has(k))) throw new Error('E-mail pelo conector: campo nao permitido (sem anexo, imagem ou conta).');
+    if (body.bodyFormat !== 'text') throw new Error('E-mail pelo conector: so texto puro.');
+    if (typeof body.subject !== 'string' || /[\r\n\u0000-\u001f\u007f]/.test(body.subject)) throw new Error('E-mail pelo conector: assunto com quebra de linha/controle.');
+    const addrs = ([] as unknown[]).concat(body.to ?? [], body.cc ?? [], body.bcc ?? []);
+    if (addrs.some((a) => typeof a !== 'string' || /[\r\n\u0000-\u001f,;<>]/.test(a))) throw new Error('E-mail pelo conector: destinatario invalido.');
+  }
   if (method === 'PATCH' && /^\/api\/erp\/invoices\//.test(path)) {
     const keys = Object.keys(body);
     if (keys.length !== 1 || body.status !== 'CANCELADA') throw new Error('Documento fiscal pelo conector: so cancelamento (status CANCELADA).');
