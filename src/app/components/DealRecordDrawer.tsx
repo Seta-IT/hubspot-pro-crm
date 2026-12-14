@@ -256,7 +256,8 @@ export interface DealRecordDrawerProps {
   generatingProposal: boolean;
   onClose: () => void;
   onChangeDeal: (next: EnrichedDeal) => void;
-  onStageChange: (dealId: string, stageId: string) => Promise<void>;
+  /** Devolve false quando a etapa não foi gravada (ex.: 403 DEAL_NOT_OWNER); a ficha mantém a etapa anterior. */
+  onStageChange: (dealId: string, stageId: string) => Promise<boolean | void>;
   onUpdateDeal?: (dealId: string, patch: Record<string, unknown>, options?: { silent?: boolean }) => Promise<void>;
   onDelete?: () => Promise<void>;
   canEditDeal?: boolean;
@@ -545,7 +546,11 @@ export default function DealRecordDrawer({
     if (!canEditRecord || stageId === deal.stageId) return;
     const st = stageOptions.find((s) => s.id === stageId);
     if (!st) return;
-    await onStageChange(deal.id, st.id);
+    const moved = await onStageChange(deal.id, st.id);
+    if (moved === false) {
+      // Recusado pelo servidor: não aplica a etapa nova; o seletor inline mostra o erro e volta à etapa anterior.
+      throw new Error('Não foi possível mudar a etapa do negócio.');
+    }
     onChangeDeal({
       ...deal,
       stageId: st.id,
@@ -1125,7 +1130,10 @@ export default function DealRecordDrawer({
                     data-testid="deal-stage-select"
                     value={deal.stageId}
                     title={dash(stageName)}
-                    onChange={(e) => void saveStage(e.target.value)}
+                    onChange={(e) => {
+                      // Falha já avisada (toast); o seletor é controlado por deal.stageId e volta à etapa anterior.
+                      saveStage(e.target.value).catch(() => undefined);
+                    }}
                     className="min-w-0 max-w-[60%] truncate px-2 py-1 rounded-md border border-slate-200 bg-white text-slate-800 text-[11px]"
                   >
                     {stageOptions.map((st) => (

@@ -132,7 +132,8 @@ interface DealsKanbanTabProps {
   financialEntries?: ErpFinancialEntry[];
   canViewChamados?: boolean;
   canViewFinance?: boolean;
-  onMoveDealStage: (dealId: string, newStageId: string) => Promise<void>;
+  /** Devolve false quando o servidor recusou a mudança de etapa (a tela mantém a etapa anterior). */
+  onMoveDealStage: (dealId: string, newStageId: string) => Promise<boolean | void>;
   onCreateDeal: (payload: {
     title: string;
     value: number;
@@ -506,17 +507,20 @@ export default function DealsKanbanTab({
   };
 
   /** Trava por proprietário: o cartão só arrasta e a etapa só muda se o usuário pode editar este negócio. */
-  const canEditThisDeal = (deal: { ownerId?: string | null } | null | undefined) => canEditDealAsOwner(deal, dealEditActor);
+  const canEditThisDeal = (deal: { ownerId?: string | null } | null | undefined) =>
+    Boolean(canEditDeal) && canEditDealAsOwner(deal, dealEditActor);
 
-  const handleStageChange = async (dealId: string, targetStageId: string) => {
+  /** true só quando a etapa foi realmente gravada no servidor. */
+  const handleStageChange = async (dealId: string, targetStageId: string): Promise<boolean> => {
     const target = deals.find((d) => d.id === dealId) || (selectedDeal && selectedDeal.id === dealId ? selectedDeal : null);
     if (target && !canEditThisDeal(target)) {
       onShowToast?.(DEAL_NOT_OWNER_HINT);
-      return;
+      return false;
     }
     setUpdatingDealId(dealId);
     try {
-      await onMoveDealStage(dealId, targetStageId);
+      const moved = await onMoveDealStage(dealId, targetStageId);
+      if (moved === false) return false;
       if (selectedDeal && selectedDeal.id === dealId) {
         const res = await fetch(`/api/deals/${dealId}`);
         if (res.ok) {
@@ -524,6 +528,9 @@ export default function DealsKanbanTab({
           setDealTimeline(json.data?.timeline || []);
         }
       }
+      return true;
+    } catch {
+      return false; // falha de rede ou erro já avisado: mantém a etapa anterior
     } finally {
       setUpdatingDealId(null);
     }

@@ -502,7 +502,7 @@ export default function HubSpotProCrmApp() {
       const errJson = await res.json().catch(() => ({}));
       showToast(dealSaveErrorMessage(res.status, errJson, 'Não foi possível mudar a etapa do negócio.'));
       await fetchAllCrmData();
-      return;
+      return false; // recusado (ex.: 403 DEAL_NOT_OWNER): a tela não aplica a etapa nova
     }
     if (res.ok) {
       const json = await res.json();
@@ -515,6 +515,7 @@ export default function HubSpotProCrmApp() {
       );
       await fetchAllCrmData();
     }
+    return true;
   };
 
   const handleCreateDeal = async (payload: {
