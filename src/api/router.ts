@@ -8779,8 +8779,11 @@ export class CrmApiRouter {
           if (isClosedPipelineEntryBlocked(this.repo.listPipelines(), body as Record<string, unknown>, null)) {
             return { status: 400, body: { error: 'O funil Negócios Fechados é preenchido só pelo sistema, no ganho do negócio.', code: 'DEAL_PIPELINE_RESERVED' } };
           }
-          // Número e Link da Proposta só vêm do vínculo com a proposta do ERP: ignorados se vierem do usuário.
+          // Número e Link da Proposta são editáveis, com validação (inválido => 400). O vínculo proposalId segue protegido.
           const safeCreate = sanitizeDealWriteBody(body as Record<string, unknown>);
+          if (safeCreate.error) {
+            return { status: 400, body: { error: safeCreate.error, code: safeCreate.code } };
+          }
           const deal = this.repo.createDeal({
             ...safeCreate.body,
             title: String(body.title),
@@ -8905,8 +8908,12 @@ export class CrmApiRouter {
             return { status: 400, body: { error: placementPatch.error, code: placementPatch.code } };
           }
           const stageChanging = body.stageId && body.stageId !== existing.stageId;
-          // Número e Link da Proposta são somente leitura: o valor do servidor é preservado.
+          // Número e Link da Proposta são editáveis, com validação (link só http/https; inválido => 400).
+          // O vínculo proposalId continua protegido contra troca pelo cliente.
           const safePatch = sanitizeDealWriteBody(body as Record<string, unknown>, existing);
+          if (safePatch.error) {
+            return { status: 400, body: { error: safePatch.error, code: safePatch.code } };
+          }
           const updated = this.repo.updateDeal(id, safePatch.body);
           let workflowExecutions: WorkflowExecution[] = [];
 

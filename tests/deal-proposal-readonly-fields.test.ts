@@ -1,6 +1,8 @@
 // ============================================================================
-// STI-hub — "Número da Proposta" e "Link da Proposta" do negócio são somente leitura
-// (só o vínculo com a proposta do ERP os preenche) + abertura do fluxo de ganho só com vínculo real.
+// STI-hub — "Número da Proposta" e "Link da Proposta" do negócio são EDITÁVEIS (Marcéllo 14/12:
+// "so leitura? deve ser editavel"), com validação no servidor, mantendo as proteções do CISO
+// (vínculo proposalId, link só http/https, customProperties inválido, pipeline/etapa)
+// + abertura do fluxo de ganho só com vínculo real.
 // Sem rede, sem Postgres, sem e-mail real.
 // ============================================================================
 import assert from 'node:assert/strict';
@@ -10,7 +12,7 @@ import { after, before, describe, it } from 'node:test';
 import { signStiHubSessionToken } from '../src/app/lib/auth';
 import { CrmApiRouter } from '../src/api/router';
 import { createInMemoryRepository } from '../src/db/repository';
-import { DEAL_PROPOSAL_DERIVED_KEYS, sanitizeDealWriteBody } from '../src/modules/deals/deal-proposal-fields';
+import { DEAL_PROPOSAL_DERIVED_KEYS, sanitizeDealWriteBody, validateDealProposalLink, validateDealProposalNumber } from '../src/modules/deals/deal-proposal-fields';
 import { MemoryWonWorkflowStore } from '../src/modules/deals/won-workflow';
 import { openFlowAvailability } from '../src/app/lib/won-workflow-ui';
 import { collectAssociatedContacts } from '../src/app/lib/assoc-record-card';
@@ -45,97 +47,124 @@ function setup() {
   return { repo, call };
 }
 
-describe('sanitizeDealWriteBody (puro)', () => {
-  it('descarta as 7 grafias no topo e em customProperties', () => {
+describe('sanitizeDealWriteBody (puro): número/link editáveis e validados', () => {
+  it('aceita as 7 grafias exatas no topo e em customProperties quando válidas', () => {
     const body: Record<string, unknown> = { title: 'x' };
     const cp: Record<string, unknown> = { solutionTag: 'PABX' };
     for (const k of DEAL_PROPOSAL_DERIVED_KEYS) {
-      body[k] = 'FORJADO';
-      cp[k] = 'FORJADO';
+      const link = /link/i.test(k);
+      body[k] = link ? 'https://exemplo.com/p' : '4712';
+      cp[k] = link ? 'http://exemplo.com/p' : '4713';
     }
     body.customProperties = cp;
     const r = sanitizeDealWriteBody(body, { customProperties: {} });
-    for (const k of DEAL_PROPOSAL_DERIVED_KEYS) assert.equal(k in r.body, false, k);
-    assert.deepEqual(r.body.customProperties, { solutionTag: 'PABX' });
-    assert.equal(r.ignored.length, DEAL_PROPOSAL_DERIVED_KEYS.length * 2);
-  });
-
-  it('preserva o valor do servidor (updateDeal substitui customProperties inteiro)', () => {
-    const r = sanitizeDealWriteBody(
-      { customProperties: { proposalNumber: '9999', link_da_proposta: 'http://evil', outro: 1 } },
-      { customProperties: { proposalNumber: '4711', link_da_proposta: '/proposta/p1', outro: 0 } }
-    );
-    assert.deepEqual(r.body.customProperties, { outro: 1, proposalNumber: '4711', link_da_proposta: '/proposta/p1' });
-    assert.deepEqual(r.ignored.sort(), ['customProperties.link_da_proposta', 'customProperties.proposalNumber']);
-  });
-
-  it('reenviar o mesmo valor (a tela manda o objeto inteiro) não conta como tentativa', () => {
-    const r = sanitizeDealWriteBody(
-      { customProperties: { proposalNumber: '4711', x: 2 } },
-      { customProperties: { proposalNumber: '4711' } }
-    );
+    assert.equal(r.error, undefined);
+    for (const k of DEAL_PROPOSAL_DERIVED_KEYS) assert.equal(k in r.body, true, k);
+    assert.equal((r.body.customProperties as Record<string, unknown>).solutionTag, 'PABX');
     assert.deepEqual(r.ignored, []);
-    assert.deepEqual(r.body.customProperties, { proposalNumber: '4711', x: 2 });
+  });
+
+  it('link malicioso é recusado (erro) e número inválido também', () => {
+    for (const bad of ['javascript:alert(1)', 'data:text/html,x', 'vbscript:x', '//evil.com', '/proposta/p9', 'ftp://x.com/a']) {
+      const r = sanitizeDealWriteBody({ customProperties: { link_da_proposta: bad } }, { customProperties: {} });
+      assert.equal(r.code, 'DEAL_PROPOSAL_LINK_INVALID', bad);
+    }
+    for (const bad of ['<script>', 'a'.repeat(65), { x: 1 }, 'PROP 1; drop']) {
+      const r = sanitizeDealWriteBody({ proposalNumber: bad }, { customProperties: {} });
+      assert.equal(r.code, 'DEAL_PROPOSAL_NUMBER_INVALID', JSON.stringify(bad));
+    }
+  });
+
+  it('reenviar o mesmo valor já gravado (caminho interno legado) não é recusado', () => {
+    const r = sanitizeDealWriteBody(
+      { customProperties: { proposalNumber: '4711', link_da_proposta: '/proposta/p1', x: 2 } },
+      { customProperties: { proposalNumber: '4711', link_da_proposta: '/proposta/p1' } }
+    );
+    assert.equal(r.error, undefined);
+    assert.deepEqual(r.body.customProperties, { proposalNumber: '4711', link_da_proposta: '/proposta/p1', x: 2 });
   });
 
   it('corpo sem customProperties não ganha customProperties', () => {
     const r = sanitizeDealWriteBody({ title: 'a' }, { customProperties: { proposalNumber: '1' } });
     assert.equal('customProperties' in r.body, false);
   });
+
+  it('validadores puros', () => {
+    assert.deepEqual(validateDealProposalNumber(' 4735-A/1 '), { ok: true, value: '4735-A/1' });
+    assert.equal(validateDealProposalNumber(4711).value, '4711');
+    assert.equal(validateDealProposalNumber('').value, '');
+    assert.equal(validateDealProposalLink('https://sti-hub.setatelecom.com.br/proposta/p1').ok, true);
+    assert.equal(validateDealProposalLink('http://exemplo.com/x').ok, true);
+    assert.equal(validateDealProposalLink('https://user:pw@exemplo.com/x').ok, false);
+  });
 });
 
-describe('API de negócios ignora Número/Link da Proposta vindos do usuário', () => {
-  it('POST /api/deals: campos ignorados e não gravados', async () => {
+describe('API de negócios: Número/Link da Proposta editáveis, com validação', () => {
+  it('POST /api/deals: número/link válidos são gravados; link malicioso => 400', async () => {
     const { call } = setup();
     const r = await call('POST', '/api/deals', {
-      title: 'Novo', value: 100, proposalNumber: '1234', proposalLink: 'https://x',
-      customProperties: { numero_da_proposta: '1234', link_da_proposta: 'https://x', solutionTag: 'A' },
+      title: 'Novo', value: 100, proposalNumber: '1234',
+      customProperties: { numero_da_proposta: '1234', link_da_proposta: 'https://x.com/p', solutionTag: 'A' },
     });
     assert.equal(r.status, 201, JSON.stringify(r.body));
-    const body = r.body as { data: { id: string; customProperties: Record<string, unknown> } & Record<string, unknown>; ignoredFields?: string[] };
-    assert.equal('proposalNumber' in body.data, false);
-    assert.equal('proposalLink' in body.data, false);
-    assert.equal(body.data.customProperties.numero_da_proposta, undefined);
-    assert.equal(body.data.customProperties.link_da_proposta, undefined);
-    assert.equal(body.data.customProperties.solutionTag, 'A');
-    assert.ok((body.ignoredFields || []).includes('customProperties.link_da_proposta'));
+    const body = r.body as { data: { customProperties: Record<string, unknown> } & Record<string, unknown> };
+    assert.equal(body.data.customProperties.numero_da_proposta, '1234');
+    assert.equal(body.data.customProperties.link_da_proposta, 'https://x.com/p');
+    const bad = await call('POST', '/api/deals', { title: 'Novo 2', customProperties: { link_da_proposta: 'javascript:alert(1)' } });
+    assert.equal(bad.status, 400);
   });
 
-  it('PATCH/PUT /api/deals/:id: valores do servidor preservados, edição de outros campos segue funcionando', async () => {
+  it('PATCH/PUT /api/deals/:id: edita número/link e os outros campos seguem funcionando', async () => {
     const { repo, call } = setup();
     const deal = repo.createDeal({
       title: 'Com vínculo', value: 10,
       customProperties: { proposalNumber: '4711', link_da_proposta: '/proposta/p1', solutionTag: 'A' },
     } as never);
     const patch = await call('PATCH', `/api/deals/${deal.id}`, {
-      title: 'Renomeado', proposalNumber: '0001', proposalLink: 'http://evil',
-      customProperties: { proposalNumber: '0001', link_da_proposta: 'http://evil', solutionTag: 'B' },
+      title: 'Renomeado',
+      customProperties: { proposalNumber: '4712', link_da_proposta: 'https://sti-hub.setatelecom.com.br/proposta/p2', solutionTag: 'B' },
     });
     assert.equal(patch.status, 200, JSON.stringify(patch.body));
     const after1 = repo.getDealById(deal.id)!;
     assert.equal(after1.title, 'Renomeado');
     assert.equal(after1.customProperties?.solutionTag, 'B');
-    assert.equal(after1.customProperties?.proposalNumber, '4711');
-    assert.equal(after1.customProperties?.link_da_proposta, '/proposta/p1');
-    assert.equal('proposalNumber' in (after1 as unknown as Record<string, unknown>), false);
-    assert.ok(((patch.body as { ignoredFields?: string[] }).ignoredFields || []).length >= 2);
+    assert.equal(after1.customProperties?.proposalNumber, '4712');
+    assert.equal(after1.customProperties?.link_da_proposta, 'https://sti-hub.setatelecom.com.br/proposta/p2');
 
-    const put = await call('PUT', `/api/deals/${deal.id}`, { customProperties: { proposalCode: '7', solutionTag: 'C' } });
-    assert.equal(put.status, 200);
+    const put = await call('PUT', `/api/deals/${deal.id}`, { customProperties: { ...after1.customProperties, proposalCode: '4713', solutionTag: 'C' } });
+    assert.equal(put.status, 200, JSON.stringify(put.body));
     const after2 = repo.getDealById(deal.id)!;
-    assert.equal(after2.customProperties?.proposalCode, undefined);
-    assert.equal(after2.customProperties?.proposalNumber, '4711');
+    assert.equal(after2.customProperties?.proposalCode, '4713');
     assert.equal(after2.customProperties?.solutionTag, 'C');
   });
 
-  it('negócio sem número/link: PATCH não cria os campos', async () => {
+  it('PATCH com link malicioso ou número inválido => 400 e nada é gravado', async () => {
+    const { repo, call } = setup();
+    const deal = repo.createDeal({ title: 'G', value: 10, customProperties: { proposalNumber: '4711', link_da_proposta: '/proposta/p1' } } as never);
+    for (const bad of ['javascript:alert(1)', ' javascript:alert(1)', 'data:text/html,<script>1</script>', 'vbscript:x', '//evil.com/x']) {
+      const r = await call('PATCH', `/api/deals/${deal.id}`, { title: 'Mudou', customProperties: { link_da_proposta: bad } });
+      assert.equal(r.status, 400, bad);
+      assert.equal((r.body as { code?: string }).code, 'DEAL_PROPOSAL_LINK_INVALID', bad);
+    }
+    const top = await call('PUT', `/api/deals/${deal.id}`, { proposalLink: 'javascript:alert(1)' });
+    assert.equal(top.status, 400);
+    const num = await call('PATCH', `/api/deals/${deal.id}`, { customProperties: { proposalNumber: '<img src=x>' } });
+    assert.equal(num.status, 400);
+    assert.equal((num.body as { code?: string }).code, 'DEAL_PROPOSAL_NUMBER_INVALID');
+    const d = repo.getDealById(deal.id)!;
+    assert.equal(d.title, 'G');
+    assert.equal(d.customProperties?.link_da_proposta, '/proposta/p1');
+    assert.equal(d.customProperties?.proposalNumber, '4711');
+  });
+
+  it('negócio sem número/link: PATCH pode preencher os campos', async () => {
     const { repo, call } = setup();
     const deal = repo.createDeal({ title: 'Sem vínculo', value: 10 } as never);
-    const r = await call('PATCH', `/api/deals/${deal.id}`, { customProperties: { link_da_proposta: 'http://evil', proposalNumber: '1' } });
-    assert.equal(r.status, 200);
+    const r = await call('PATCH', `/api/deals/${deal.id}`, { customProperties: { link_da_proposta: 'https://exemplo.com/p', proposalNumber: '1' } });
+    assert.equal(r.status, 200, JSON.stringify(r.body));
     const d = repo.getDealById(deal.id)!;
-    assert.equal(d.customProperties?.link_da_proposta, undefined);
-    assert.equal(d.customProperties?.proposalNumber, undefined);
+    assert.equal(d.customProperties?.link_da_proposta, 'https://exemplo.com/p');
+    assert.equal(d.customProperties?.proposalNumber, '1');
   });
 });
 
@@ -175,10 +204,12 @@ describe('Ficha do negócio (código-fonte)', () => {
     assert.equal(/proposals\[0\]/.test(drawer), false);
     assert.match(drawer, /resolveDealLinkedProposal\(deal, proposals\)/);
   });
-  it('linhas Número/Link da Proposta são somente leitura', () => {
+  it('linhas Número/Link da Proposta são editáveis para quem pode editar o negócio', () => {
     const block = drawer.slice(drawer.indexOf('{aboutRowsAll.map'), drawer.indexOf('fieldKey="description"'));
-    assert.match(block, /readOnly/);
-    assert.doesNotMatch(block, /onSave/);
+    assert.match(block, /readOnly=\{!editable\}/);
+    assert.match(block, /onSave=/);
+    assert.match(block, /saveProposalField/);
+    assert.equal(/^\s*readOnly\s*$/m.test(block), false);
   });
   it('selects de pipeline e etapa têm title e truncam', () => {
     for (const id of ['deal-pipeline-select', 'deal-stage-select']) {
@@ -227,8 +258,8 @@ import { safeDealProposalHref, checkDealPlacement } from '../src/modules/deals/d
 
 const fut = () => new Date(Date.now() + 60_000).toISOString();
 
-describe('CISO 14/12: journal do navegador não altera Número/Link/vínculo da proposta', () => {
-  it('reconcile: upsertedDeals não troca número/link nem proposalId de negócio existente', async () => {
+describe('Journal do navegador: edita Número/Link válidos, nunca o vínculo da proposta', () => {
+  it('reconcile: upsertedDeals pode trocar número (válido), descarta link malicioso e nunca troca proposalId', async () => {
     const { repo, call } = setup();
     const deal = repo.createDeal({
       title: 'Ganho', value: 10, proposalId: 'prop-ok',
@@ -238,27 +269,29 @@ describe('CISO 14/12: journal do navegador não altera Número/Link/vínculo da 
     const r1 = await call('POST', '/api/state/reconcile', { journal: { upsertedDeals: [forged] } });
     assert.equal(r1.status, 200);
     const d1 = repo.getDealById(deal.id)!;
-    assert.equal(d1.customProperties?.proposalNumber, '4711');
+    assert.equal(d1.customProperties?.proposalNumber, '0001');
     assert.equal(d1.customProperties?.link_da_proposta, '/proposta/p1');
     assert.equal(d1.customProperties?.proposalId, 'prop-ok');
     assert.equal(d1.proposalId, 'prop-ok');
     assert.equal(d1.customProperties?.solutionTag, 'Z');
-    // Journal levado junto num PATCH (_reconcileJournal) também não passa.
-    const r2 = await call('PATCH', `/api/deals/${deal.id}`, { title: 'Ganho 2', _reconcileJournal: { upsertedDeals: [{ ...forged, updatedAt: new Date(Date.now() + 120_000).toISOString() }] } });
+    // Journal levado junto num PATCH (_reconcileJournal): link válido entra, vínculo não muda.
+    const okLink = { ...forged, customProperties: { ...forged.customProperties, link_da_proposta: 'https://exemplo.com/p3' } };
+    const r2 = await call('PATCH', `/api/deals/${deal.id}`, { title: 'Ganho 2', _reconcileJournal: { upsertedDeals: [{ ...okLink, updatedAt: new Date(Date.now() + 120_000).toISOString() }] } });
     assert.equal(r2.status, 200);
     const d2 = repo.getDealById(deal.id)!;
-    assert.equal(d2.customProperties?.link_da_proposta, '/proposta/p1');
+    assert.equal(d2.customProperties?.link_da_proposta, 'https://exemplo.com/p3');
     assert.equal(d2.proposalId, 'prop-ok');
+    assert.equal(d2.customProperties?.proposalId, 'prop-ok');
   });
 
-  it('journal não cria negócio novo com número/link/vínculo forjados', async () => {
+  it('journal não cria negócio novo com link malicioso/vínculo forjados', async () => {
     const { repo, call } = setup();
     const r = await call('POST', '/api/bootstrap', { _reconcileJournal: { upsertedDeals: [{ id: 'deal-novo-journal', title: 'N', value: 1, updatedAt: fut(), proposalId: 'prop-x', customProperties: { proposalId: 'prop-x', link_da_proposta: 'javascript:alert(2)', proposalNumber: '9' } }] } });
     assert.equal(r.status, 200);
     const d = repo.getDealById('deal-novo-journal');
     if (d) {
       assert.equal(d.customProperties?.link_da_proposta, undefined);
-      assert.equal(d.customProperties?.proposalNumber, undefined);
+      assert.equal(d.customProperties?.proposalNumber, '9');
       assert.equal(d.customProperties?.proposalId, undefined);
       assert.equal(d.proposalId ?? null, null);
     }
@@ -315,11 +348,12 @@ describe('CISO 14/12: PATCH não contorna o somente leitura', () => {
   });
 });
 
-describe('CISO 14/12: Link da Proposta só interno ou https', () => {
-  it('aceita caminho interno e https; bloqueia javascript:, data:, http e //', () => {
+describe('Link da Proposta exibido: interno, https ou http', () => {
+  it('aceita caminho interno, https e http; bloqueia javascript:, data: e //', () => {
     assert.equal(safeDealProposalHref('/proposta/p1'), '/proposta/p1');
     assert.equal(safeDealProposalHref('https://sti-hub.setatelecom.com.br/proposta/p1'), 'https://sti-hub.setatelecom.com.br/proposta/p1');
-    for (const bad of ['javascript:alert(1)', ' javascript:alert(1)', 'JaVaScRiPt:alert(1)', 'data:text/html,<script>1</script>', 'http://exemplo.com/x', '//evil.com/x', '/\\evil.com', 'vbscript:x', '', null, 42]) {
+    assert.equal(safeDealProposalHref('http://exemplo.com/x'), 'http://exemplo.com/x');
+    for (const bad of ['javascript:alert(1)', ' javascript:alert(1)', 'JaVaScRiPt:alert(1)', 'data:text/html,<script>1</script>', '//evil.com/x', '/\\evil.com', 'vbscript:x', '', null, 42]) {
       assert.equal(safeDealProposalHref(bad), null, String(bad));
     }
   });

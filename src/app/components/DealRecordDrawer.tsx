@@ -74,6 +74,7 @@ import {
   shouldShowLostReason,
   shouldShowWonReason,
   toDateInputValue,
+  buildDealProposalFieldPatch,
   type DealFieldKey,
   type DealOwnerOption,
 } from '../lib/deal-sidebar-edit';
@@ -440,7 +441,7 @@ export default function DealRecordDrawer({
     return Array.from(map.entries());
   }, [filteredTimeline]);
 
-  // Número/Link da Proposta são somente leitura e vêm só da proposta do ERP vinculada a ESTE negócio
+  // Número/Link da Proposta são editáveis; quando vazios, mostram o valor da proposta do ERP vinculada a ESTE negócio
   // (`proposals` também traz propostas da mesma empresa: nunca tratar a primeira da lista como se fosse do negócio).
   const linkedProposal = resolveDealLinkedProposal(deal, proposals);
   const proposalLinkRaw =
@@ -518,6 +519,16 @@ export default function DealRecordDrawer({
         patch.nextBestAction !== undefined
           ? (patch.nextBestAction as EnrichedDeal['nextBestAction'])
           : deal.nextBestAction,
+    });
+  };
+
+  const saveProposalField = async (kind: 'number' | 'link', raw: string) => {
+    if (!canEdit || !onUpdateDeal) return;
+    const patch = buildDealProposalFieldPatch(kind, raw, deal);
+    await onUpdateDeal(deal.id, patch, { silent: true });
+    onChangeDeal({
+      ...deal,
+      customProperties: patch.customProperties as EnrichedDeal['customProperties'],
     });
   };
 
@@ -1194,17 +1205,24 @@ export default function DealRecordDrawer({
                     readOnly={!canEdit}
                     onSave={(raw) => saveDealField('title', raw)}
                   />
-                  {aboutRowsAll.map((row) => (
-                    <DealInlineProperty
-                      key={row.key}
-                      fieldKey={row.key}
-                      label={row.label}
-                      displayValue={row.value}
-                      editValue={row.value === '--' ? '' : row.value}
-                      readOnly
-                      href={row.href}
-                    />
-                  ))}
+                  {aboutRowsAll.map((row) => {
+                    // Número/Link da Proposta são editáveis (Marcéllo 14/12); o servidor valida
+                    // (link só http/https) e o vínculo com a proposta continua protegido.
+                    const isNumber = row.key === 'proposal_number';
+                    const editable = Boolean(canEdit && onUpdateDeal);
+                    return (
+                      <DealInlineProperty
+                        key={row.key}
+                        fieldKey={row.key}
+                        label={row.label}
+                        displayValue={row.value}
+                        editValue={row.value === '--' ? '' : row.value}
+                        readOnly={!editable}
+                        href={editable ? undefined : row.href}
+                        onSave={editable ? (raw) => saveProposalField(isNumber ? 'number' : 'link', raw) : undefined}
+                      />
+                    );
+                  })}
                   <DealInlineProperty
                     fieldKey="description"
                     label="Descrição do negócio"
