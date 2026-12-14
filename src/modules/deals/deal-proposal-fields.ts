@@ -85,7 +85,8 @@ export function validateDealProposalNumber(raw: unknown): ProposalFieldCheck {
   if (s.length > DEAL_PROPOSAL_NUMBER_MAX) {
     return { ok: false, error: `Número da Proposta deve ter até ${DEAL_PROPOSAL_NUMBER_MAX} caracteres.` };
   }
-  if (!/^[\p{L}\p{N}][\p{L}\p{N} ._\/-]*$/u.test(s)) {
+  // CISO 14/12: só ASCII (o requisito é [A-Za-z0-9 ._/-]); \p{L}/\p{N} aceitavam letras/dígitos Unicode.
+  if (!/^[A-Za-z0-9][A-Za-z0-9 ._\/-]*$/.test(s)) {
     return { ok: false, error: 'Número da Proposta aceita só letras, números, espaço e . _ / -.' };
   }
   return { ok: true, value: s };
@@ -102,7 +103,9 @@ export function validateDealProposalLink(raw: unknown): ProposalFieldCheck {
   if (!s) return { ok: true, value: '' };
   const bad = { ok: false, error: 'Link da Proposta deve ser um endereço http:// ou https:// válido.' };
   if (s.length > DEAL_PROPOSAL_LINK_MAX) return bad;
-  if (/[\u0000-\u001F\u007F\s\\]/.test(s)) return bad;
+  // CISO 14/12: além de controles/espaços/barra invertida, recusa controles C1 e caracteres de formatação
+  // invisíveis (bidi U+202A-202E/2066-2069, U+200B-200F, U+FEFF), que permitem disfarçar o destino exibido.
+  if (/[\u0000-\u001F\u007F-\u009F\s\\]/u.test(s) || /\p{Cf}/u.test(s)) return bad;
   if (!/^https?:\/\//i.test(s)) return bad;
   try {
     const u = new URL(s);
@@ -186,9 +189,11 @@ export function sanitizeDealWriteBody(
   const exTop = existing ? (existing as unknown as Record<string, unknown>) : {};
   for (const k of Object.keys(src)) {
     if (k === 'customProperties') continue;
-    if (isUpdate && isLinkKey(k)) {
+    if (isLinkKey(k)) {
+      // CISO 14/12: o vínculo proposalId é do servidor também na CRIAÇÃO (POST /api/deals):
+      // antes o cliente podia criar um negócio já vinculado a uma proposta (proposal.dealId vazio).
       delete out[k];
-      if (!sameValue(exTop[k], src[k])) ignored.push(k);
+      if (!isUpdate || !sameValue(exTop[k], src[k])) ignored.push(k);
       continue;
     }
     handle(k, src[k], exTop[k], k, (nv) => { out[k] = nv; }, () => { delete out[k]; });
@@ -209,9 +214,9 @@ export function sanitizeDealWriteBody(
       const incoming = src.customProperties;
       const cp: Record<string, unknown> = {};
       for (const [k, v] of Object.entries(incoming)) {
-        if (isUpdate && isLinkKey(k)) {
+        if (isLinkKey(k)) {
           const had = Object.keys(existingCp).find((e) => normalizeKey(e) === normalizeKey(k));
-          if (!sameValue(had === undefined ? undefined : existingCp[had], v)) ignored.push(`customProperties.${k}`);
+          if (!isUpdate || !sameValue(had === undefined ? undefined : existingCp[had], v)) ignored.push(`customProperties.${k}`);
           continue;
         }
         const handled = handle(
@@ -312,7 +317,7 @@ export function safeDealProposalHref(raw: unknown): string | null {
   if (typeof raw !== 'string') return null;
   const s = raw.trim();
   if (!s || s.length > 2048) return null;
-  if (/[\u0000-\u001F\u007F\s\\]/.test(s)) return null;
+  if (/[\u0000-\u001F\u007F-\u009F\s\\]/u.test(s) || /\p{Cf}/u.test(s)) return null;
   if (s.startsWith('/')) {
     if (s.startsWith('//')) return null;
     return s;

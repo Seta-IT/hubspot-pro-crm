@@ -8899,14 +8899,15 @@ export class CrmApiRouter {
         if (method === 'PATCH' || method === 'PUT') {
           const existing = this.repo.getDealById(id);
           if (!existing) return { status: 404, body: { error: 'Negócio não encontrado.' } };
-          if (isClosedPipelineEntryBlocked(this.repo.listPipelines(), body as Record<string, unknown>, existing)) {
-            return { status: 400, body: { error: 'Um negócio não pode ser movido para Negócios Fechados; o card é aberto pelo sistema no ganho.', code: 'DEAL_PIPELINE_RESERVED' } };
-          }
-
           const placementPatch = checkDealPlacement(this.repo.listPipelines(), body as Record<string, unknown>, existing);
           if (!placementPatch.ok) {
             return { status: 400, body: { error: placementPatch.error, code: placementPatch.code } };
           }
+
+          if (isClosedPipelineEntryBlocked(this.repo.listPipelines(), body as Record<string, unknown>, existing)) {
+            return { status: 400, body: { error: 'Um negócio não pode ser movido para Negócios Fechados; o card é aberto pelo sistema no ganho.', code: 'DEAL_PIPELINE_RESERVED' } };
+          }
+
           const stageChanging = body.stageId && body.stageId !== existing.stageId;
           // Número e Link da Proposta são editáveis, com validação (link só http/https; inválido => 400).
           // O vínculo proposalId continua protegido contra troca pelo cliente.

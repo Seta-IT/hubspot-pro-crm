@@ -487,7 +487,8 @@ export default function DealRecordDrawer({
       key: `cp:${k}`,
       label: humanizePropKey(k),
       value: formatCustomValue(v),
-      href: typeof v === 'string' && /^https?:\/\//i.test(v) ? v : undefined,
+      // CISO 14/12: grafias alternativas de número/link (ex.: 'ProposalLink') caem aqui; mesma sanitização do Link da Proposta.
+      href: typeof v === 'string' && /^https?:\/\//i.test(v) ? safeDealProposalHref(v) ?? undefined : undefined,
     }));
 
   const ABOUT_PREVIEW_LIMIT = 30;
