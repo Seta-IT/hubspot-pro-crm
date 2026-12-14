@@ -21,6 +21,8 @@ import {
   buildGcExportPreview,
   createGcExportLookupCache,
   resolveGcClienteForProposal,
+  resolveGcItemForExport,
+  resolveGcItemsForProposal,
   runProposalGcExport,
   runProposalGcExportCli,
   sanitizeGcExportMessage,
@@ -143,10 +145,10 @@ test('mapeamento STI-hub → orçamento GC, com nota interna só em observacoes_
   assert.equal(String(payload.introducao).includes(SECRET), false);
   const produtos = payload.produtos as Array<{ produto: Record<string, unknown> }>;
   const servicos = payload.servicos as Array<{ servico: Record<string, unknown> }>;
-  assert.equal(produtos[0].produto.produto_id, '101');
+  assert.equal(produtos[0].produto.produto_id, undefined);
   assert.equal(produtos[0].produto.detalhes, 'porta 24');
   assert.equal(produtos[0].produto.nome_produto, 'Switch');
-  assert.equal(servicos[0].servico.servico_id, '900');
+  assert.equal(servicos[0].servico.servico_id, undefined);
   assert.equal(servicos[0].servico.detalhes, 'no térreo');
   assert.equal(JSON.stringify(payload).includes('dealId'), false);
   assert.equal(mapProposalStatusToGcSituacao('CONCRETIZADA'), 'Concretizado');
@@ -368,6 +370,13 @@ function directoryFrom(seed: {
       const found = (seed.orcamentos || []).find((orcamento) => orcamento.codigo === codigo);
       return found ? { id: found.id, codigo: found.codigo, clienteId: found.clienteId } : null;
     },
+    getProduto: async () => null,
+    getServico: async () => null,
+    findProdutosByCodigo: async () => [],
+    findServicosByCodigo: async () => [],
+    findProdutosByCodigoBarra: async () => [],
+    findProdutosByNome: async () => [],
+    findServicosByNome: async () => [],
   };
 }
 
@@ -491,4 +500,98 @@ test('--exclude pula os códigos e o dry-run mostra cliente, método e motivo', 
   } finally {
     globalThis.fetch = original;
   }
+});
+
+test('produto e serviço: id confirmado, código, nome e item sem vínculo', async () => {
+  const counts = { produto: 0, servico: 0, codigo: 0 };
+  const raw: GcExportDirectory = {
+    ...directoryFrom({ clientes: [{ id: '55', nome: 'Cliente Exemplo LTDA', cnpjDigits: '00000000000191' }] }),
+    async getProduto(id) {
+      counts.produto += 1;
+      return id === '900' ? { id: '900', nome: 'Switch', codigo: 'SW-1', codigoBarra: '7891234567895' } : null;
+    },
+    async getServico(id) {
+      counts.servico += 1;
+      return id === '44' ? { id: '44', nome: 'Instalação', codigo: 'INST', codigoBarra: '' } : null;
+    },
+    async findProdutosByCodigo(codigo) {
+      counts.codigo += 1;
+      return codigo === 'SW-2' ? [{ id: '901', nome: 'Switch 2', codigo: 'SW-2', codigoBarra: '' }] : [];
+    },
+    async findProdutosByCodigoBarra(codigo) {
+      return codigo === '7891234567895' ? [{ id: '902', nome: 'Leitor', codigo: 'LEI', codigoBarra: '7891234567895' }] : [];
+    },
+    async findProdutosByNome(nome) {
+      return nome === 'Patch cord' ? [{ id: '903', nome: 'Patch cord', codigo: 'PC', codigoBarra: '' }] : [];
+    },
+    async findServicosByNome() {
+      return [{ id: '45', nome: 'Visita técnica', codigo: 'VIS', codigoBarra: '' }];
+    },
+  };
+  const directory = createGcExportLookupCache(raw);
+  const byId = await resolveGcItemForExport(
+    { id: 'it-sw', sku: 'SW-1', description: 'Switch', itemType: 'PRODUCT', fiscalNature: 'VENDA_EQUIPAMENTO', ncmOrServiceCode: '', quantity: 1, unitPrice: 10, discountPercent: 0, isRecurring: false, totalMonthly: 10 },
+    [{ id: 'cat-1', gestaoClickId: '900', gestaoClickCode: 'SW-1' }],
+    directory
+  );
+  assert.equal(byId.gcId, '900');
+  assert.equal(byId.metodo, 'id');
+  await resolveGcItemForExport(
+    { id: 'it-sw-2', sku: 'SW-1', description: 'Switch', itemType: 'PRODUCT', fiscalNature: 'VENDA_EQUIPAMENTO', ncmOrServiceCode: '', quantity: 1, unitPrice: 10, discountPercent: 0, isRecurring: false, totalMonthly: 10 },
+    [{ id: 'cat-1', gestaoClickId: '900', gestaoClickCode: 'SW-1' }],
+    directory
+  );
+  assert.equal(counts.produto, 1, 'o GET do produto entra no cache');
+
+  const byCode = await resolveGcItemForExport(
+    { id: 'it-code', sku: 'SW-2', description: 'Outro', itemType: 'PRODUCT', fiscalNature: 'VENDA_EQUIPAMENTO', ncmOrServiceCode: '', quantity: 1, unitPrice: 10, discountPercent: 0, isRecurring: false, totalMonthly: 10 },
+    [{ id: 'cat-2', gestaoClickId: '777', gestaoClickCode: 'SW-2' }],
+    directory
+  );
+  assert.equal(byCode.metodo, 'codigo');
+  assert.equal(byCode.gcId, '901');
+  assert.notEqual(byCode.gcId, '777');
+
+  const byBarcode = await resolveGcItemForExport(
+    { id: 'it-bar', sku: 'SEM-CODIGO', description: 'Leitor', itemType: 'PRODUCT', fiscalNature: 'VENDA_EQUIPAMENTO', ncmOrServiceCode: '', quantity: 1, unitPrice: 10, discountPercent: 0, isRecurring: false, totalMonthly: 10 },
+    [{ id: 'cat-3', gestaoClickCode: 'SEM-CODIGO', barcodeEan: '7891234567895' }],
+    directory
+  );
+  assert.equal(byBarcode.metodo, 'codigo_barra');
+  assert.equal(byBarcode.gcId, '902');
+
+  const byName = await resolveGcItemForExport(
+    { id: 'it-nome', sku: 'nao-existe', description: 'Visita Técnica', itemType: 'SERVICE', fiscalNature: 'SERVICO_TECNICO_TI_TELECOM', ncmOrServiceCode: '', quantity: 1, unitPrice: 10, discountPercent: 0, isRecurring: false, totalMonthly: 10 },
+    [],
+    directory
+  );
+  assert.equal(byName.metodo, 'nome');
+  assert.equal(byName.gcId, '45');
+  assert.equal(byName.tipo, 'servico');
+
+  const missing = await resolveGcItemForExport(
+    { id: 'it-miss', sku: '101', description: 'Sem cadastro', itemType: 'PRODUCT', fiscalNature: 'VENDA_EQUIPAMENTO', ncmOrServiceCode: '', quantity: 1, unitPrice: 10, discountPercent: 0, isRecurring: false, totalMonthly: 10 },
+    [],
+    directory
+  );
+  assert.equal(missing.motivo, 'item_sem_vinculo');
+  assert.equal(missing.gcId, null);
+
+  const payload = buildGcOrcamentoPayload(proposal({ id: 'prop-itens', companyId: 'comp-gc-55' }), {
+    clienteId: '55',
+    itemLinks: [{ itemId: 'it-1', gcId: null }, { itemId: 'it-2', gcId: '44' }],
+  });
+  const produtos = payload.produtos as Array<{ produto: Record<string, unknown> }>;
+  const servicos = payload.servicos as Array<{ servico: Record<string, unknown> }>;
+  assert.equal(produtos[0].produto.produto_id, undefined);
+  assert.equal(produtos[0].produto.nome_produto, 'Switch');
+  assert.equal(servicos[0].servico.servico_id, '44');
+
+  const preview = await buildGcExportPreview(
+    [proposal({ id: 'prop-itens', code: '4748', companyId: 'comp-gc-55' })],
+    directory
+  );
+  assert.ok(preview[0].itens.some((item) => item.motivo === 'item_sem_vinculo' || item.gcId));
+  const links = await resolveGcItemsForProposal(proposal({ id: 'prop-itens' }), [], directory);
+  assert.ok(links.length >= 1);
 });

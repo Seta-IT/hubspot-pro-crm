@@ -31,11 +31,18 @@ const LOG_LIMIT = 20;
 
 export type GcExportTransport = (req: GcOrcamentoWriteRequest) => Promise<GcOrcamentoWriteResult>;
 
+export interface GcItemLinkRef {
+  itemId: string;
+  gcId: string | null;
+}
+
 export interface GcExportLookups {
   clienteId?: string | null;
   /** Número já usado no GC por outro cliente: o POST não manda `codigo`. */
   omitCodigo?: boolean;
-  catalog?: Array<Pick<ErpCatalogItem, 'id' | 'gestaoClickId' | 'gestaoClickCode'>>;
+  catalog?: Array<Pick<ErpCatalogItem, 'id' | 'gestaoClickId' | 'gestaoClickCode' | 'barcodeEan'>>;
+  /** Ids já confirmados no GC. Sem isto, o item sai só com nome e valor. */
+  itemLinks?: GcItemLinkRef[];
 }
 
 export interface ProposalGcExportStore {
@@ -111,12 +118,45 @@ export interface GcOrcamentoHit {
   clienteId: string | null;
 }
 
-/** Leitura do GC usada só para achar cliente e número. Os testes injetam um mock. */
+export type GcItemMetodo = 'id' | 'codigo' | 'codigo_barra' | 'nome';
+
+export interface GcItemHit {
+  id: string;
+  nome: string;
+  codigo: string;
+  codigoBarra: string;
+}
+
+export interface GcCatalogRef {
+  id: string;
+  gestaoClickId?: string | null;
+  gestaoClickCode?: string | null;
+  barcodeEan?: string | null;
+  name?: string | null;
+}
+
+export interface GcItemLink {
+  itemId: string;
+  descricao: string;
+  tipo: 'produto' | 'servico';
+  gcId: string | null;
+  metodo: GcItemMetodo | null;
+  motivo: 'item_sem_vinculo' | null;
+}
+
+/** Leitura do GC usada só para achar cliente, número, produto e serviço. Os testes injetam um mock. */
 export interface GcExportDirectory {
   getCliente(id: string): Promise<GcClienteHit | null>;
   findClientesByCnpj(digits: string): Promise<GcClienteHit[]>;
   findClientesByNome(nome: string): Promise<GcClienteHit[]>;
   findOrcamentoByCodigo(codigo: string): Promise<GcOrcamentoHit | null>;
+  getProduto(id: string): Promise<GcItemHit | null>;
+  getServico(id: string): Promise<GcItemHit | null>;
+  findProdutosByCodigo(codigo: string): Promise<GcItemHit[]>;
+  findServicosByCodigo(codigo: string): Promise<GcItemHit[]>;
+  findProdutosByCodigoBarra(codigo: string): Promise<GcItemHit[]>;
+  findProdutosByNome(nome: string): Promise<GcItemHit[]>;
+  findServicosByNome(nome: string): Promise<GcItemHit[]>;
 }
 
 export interface GcClienteResolution {
@@ -135,6 +175,7 @@ export interface GcExportPreviewRow {
   pulada: boolean;
   motivo: string | null;
   orcamentoId: string | null;
+  itens: GcItemLink[];
 }
 
 export function normalizeGcClienteNome(value: string | null | undefined): string {
@@ -184,6 +225,13 @@ export function createGcExportLookupCache(directory: GcExportDirectory): GcExpor
   const cnpjs = new Map<string, Promise<GcClienteHit[]>>();
   const nomes = new Map<string, Promise<GcClienteHit[]>>();
   const orcamentos = new Map<string, Promise<GcOrcamentoHit | null>>();
+  const produtos = new Map<string, Promise<GcItemHit | null>>();
+  const servicos = new Map<string, Promise<GcItemHit | null>>();
+  const produtoCodigos = new Map<string, Promise<GcItemHit[]>>();
+  const servicoCodigos = new Map<string, Promise<GcItemHit[]>>();
+  const produtoBarras = new Map<string, Promise<GcItemHit[]>>();
+  const produtoNomes = new Map<string, Promise<GcItemHit[]>>();
+  const servicoNomes = new Map<string, Promise<GcItemHit[]>>();
   return {
     getCliente(id) {
       const key = String(id || '').trim();
@@ -221,7 +269,34 @@ export function createGcExportLookupCache(directory: GcExportDirectory): GcExpor
       }
       return pending;
     },
+    getProduto: (id) => cachedItem(produtos, `id:${id}`, () => directory.getProduto(id)),
+    getServico: (id) => cachedItem(servicos, `id:${id}`, () => directory.getServico(id)),
+    findProdutosByCodigo: (codigo) => cachedList(produtoCodigos, codigo, () => directory.findProdutosByCodigo(codigo)),
+    findServicosByCodigo: (codigo) => cachedList(servicoCodigos, codigo, () => directory.findServicosByCodigo(codigo)),
+    findProdutosByCodigoBarra: (codigo) => cachedList(produtoBarras, codigo, () => directory.findProdutosByCodigoBarra(codigo)),
+    findProdutosByNome: (nome) => cachedList(produtoNomes, normalizeGcClienteNome(nome), () => directory.findProdutosByNome(nome)),
+    findServicosByNome: (nome) => cachedList(servicoNomes, normalizeGcClienteNome(nome), () => directory.findServicosByNome(nome)),
   };
+}
+
+function cachedItem(map: Map<string, Promise<GcItemHit | null>>, key: string, load: () => Promise<GcItemHit | null>): Promise<GcItemHit | null> {
+  const id = String(key || '').trim();
+  let pending = map.get(id);
+  if (!pending) {
+    pending = load();
+    map.set(id, pending);
+  }
+  return pending;
+}
+
+function cachedList(map: Map<string, Promise<GcItemHit[]>>, key: string, load: () => Promise<GcItemHit[]>): Promise<GcItemHit[]> {
+  const id = String(key || '').trim();
+  let pending = map.get(id);
+  if (!pending) {
+    pending = load();
+    map.set(id, pending);
+  }
+  return pending;
 }
 
 export function offlineGcExportDirectory(): GcExportDirectory {
@@ -230,6 +305,13 @@ export function offlineGcExportDirectory(): GcExportDirectory {
     findClientesByCnpj: async () => [],
     findClientesByNome: async () => [],
     findOrcamentoByCodigo: async () => null,
+    getProduto: async () => null,
+    getServico: async () => null,
+    findProdutosByCodigo: async () => [],
+    findServicosByCodigo: async () => [],
+    findProdutosByCodigoBarra: async () => [],
+    findProdutosByNome: async () => [],
+    findServicosByNome: async () => [],
   };
 }
 
@@ -299,7 +381,44 @@ export function liveGcExportDirectory(): GcExportDirectory {
       const clienteId = String(row.cliente_id || '').trim();
       return { id, codigo: String(row.codigo || codigo), clienteId: clienteId || null };
     },
+    async getProduto(id) {
+      return itemHit(rowsOf(await gcGetJson(`/produtos/${encodeURIComponent(id)}`))[0]);
+    },
+    async getServico(id) {
+      return itemHit(rowsOf(await gcGetJson(`/servicos/${encodeURIComponent(id)}`))[0]);
+    },
+    async findProdutosByCodigo(codigo) {
+      return itemHits(await gcGetJson(`/produtos?codigo=${encodeURIComponent(codigo)}`));
+    },
+    async findServicosByCodigo(codigo) {
+      return itemHits(await gcGetJson(`/servicos?codigo=${encodeURIComponent(codigo)}`));
+    },
+    async findProdutosByCodigoBarra(codigo) {
+      return itemHits(await gcGetJson(`/produtos?codigo_barra=${encodeURIComponent(codigo)}`));
+    },
+    async findProdutosByNome(nome) {
+      return itemHits(await gcGetJson(`/produtos?nome=${encodeURIComponent(nome)}`));
+    },
+    async findServicosByNome(nome) {
+      return itemHits(await gcGetJson(`/servicos?nome=${encodeURIComponent(nome)}`));
+    },
   };
+}
+
+function itemHit(row: Record<string, unknown> | null | undefined): GcItemHit | null {
+  if (!row) return null;
+  const id = String(row.id || '').trim();
+  if (!id) return null;
+  return {
+    id,
+    nome: String(row.nome || '').trim(),
+    codigo: String(row.codigo_interno || row.codigo || '').trim(),
+    codigoBarra: String(row.codigo_barra || row.codigo_barras || '').replace(/\D+/g, ''),
+  };
+}
+
+function itemHits(json: unknown): GcItemHit[] {
+  return rowsOf(json).map((row) => itemHit(row)).filter((hit): hit is GcItemHit => Boolean(hit));
 }
 
 export async function resolveGcClienteForProposal(
@@ -343,10 +462,95 @@ export async function assessGcNumeroConflict(
   return { conflito: true, existingId: null };
 }
 
+function catalogRefFor(item: ErpProposalItem, catalog: GcCatalogRef[]): GcCatalogRef | undefined {
+  const sku = String(item.sku || '').trim();
+  if (!sku) return undefined;
+  return catalog.find((entry) => entry && (entry.gestaoClickCode === sku || entry.id === sku || (entry.barcodeEan && entry.barcodeEan === sku)));
+}
+
+function savedGcItemId(item: ErpProposalItem, catalog: GcCatalogRef[]): string | null {
+  const fromCatalog = String(catalogRefFor(item, catalog)?.gestaoClickId || '').trim();
+  if (fromCatalog) return fromCatalog;
+  const prefixed = String(item.sku || '').trim().match(/^cat-gc-(?:prod|srv)-(\d+)$/);
+  return prefixed ? prefixed[1] : null;
+}
+
+function uniqueTexts(values: Array<string | null | undefined>): string[] {
+  const out: string[] = [];
+  for (const value of values) {
+    const text = String(value || '').trim();
+    if (text && !out.includes(text)) out.push(text);
+  }
+  return out;
+}
+
+function oneExact(hits: GcItemHit[], accept: (hit: GcItemHit) => boolean): GcItemHit | null {
+  const found = hits.filter(accept);
+  return found.length === 1 ? found[0] : null;
+}
+
+export async function resolveGcItemForExport(
+  item: ErpProposalItem,
+  catalog: GcCatalogRef[],
+  directory: GcExportDirectory
+): Promise<GcItemLink> {
+  const service = isServiceItem(item);
+  const tipo = service ? 'servico' : 'produto';
+  const descricao = String(item.description || '').trim();
+  const linked = (gcId: string, metodo: GcItemMetodo): GcItemLink => ({
+    itemId: item.id,
+    descricao,
+    tipo,
+    gcId,
+    metodo,
+    motivo: null,
+  });
+  const savedId = savedGcItemId(item, catalog);
+  if (savedId) {
+    const confirmed = await (service ? directory.getServico(savedId) : directory.getProduto(savedId));
+    if (confirmed?.id) return linked(confirmed.id, 'id');
+  }
+  const catalogRow = catalogRefFor(item, catalog);
+  const codes = uniqueTexts([item.sku, catalogRow?.gestaoClickCode]).filter((code) => !code.startsWith('cat-gc-'));
+  for (const codigo of codes) {
+    const hits = await (service ? directory.findServicosByCodigo(codigo) : directory.findProdutosByCodigo(codigo));
+    const found = oneExact(hits, (hit) => hit.codigo === codigo);
+    if (found) return linked(found.id, 'codigo');
+  }
+  if (!service) {
+    const barras = uniqueTexts([catalogRow?.barcodeEan, /^\d{8,}$/.test(String(item.sku || '').trim()) ? item.sku : '']).map((value) => value.replace(/\D+/g, '')).filter(Boolean);
+    for (const barra of uniqueTexts(barras)) {
+      const hits = await directory.findProdutosByCodigoBarra(barra);
+      const found = oneExact(hits, (hit) => hit.codigoBarra === barra);
+      if (found) return linked(found.id, 'codigo_barra');
+    }
+  }
+  if (descricao) {
+    const wanted = normalizeGcClienteNome(descricao);
+    const hits = await (service ? directory.findServicosByNome(descricao) : directory.findProdutosByNome(descricao));
+    const found = oneExact(hits, (hit) => normalizeGcClienteNome(hit.nome) === wanted);
+    if (found) return linked(found.id, 'nome');
+  }
+  return { itemId: item.id, descricao, tipo, gcId: null, metodo: null, motivo: 'item_sem_vinculo' };
+}
+
+export async function resolveGcItemsForProposal(
+  proposal: ErpCommercialProposal,
+  catalog: GcCatalogRef[],
+  directory: GcExportDirectory
+): Promise<GcItemLink[]> {
+  const links: GcItemLink[] = [];
+  for (const item of proposal.items || []) {
+    if (!item) continue;
+    links.push(await resolveGcItemForExport(item, catalog, directory));
+  }
+  return links;
+}
+
 export async function buildGcExportPreview(
   proposals: ErpCommercialProposal[],
   directory: GcExportDirectory,
-  opts: { only?: Set<string>; exclude?: Set<string> } = {}
+  opts: { only?: Set<string>; exclude?: Set<string>; catalog?: GcCatalogRef[] } = {}
 ): Promise<GcExportPreviewRow[]> {
   const only = opts.only || new Set<string>();
   const exclude = opts.exclude || new Set<string>();
@@ -362,6 +566,7 @@ export async function buildGcExportPreview(
       metodo: null as GcClienteMetodo | null,
       conflitoNumero: false,
       orcamentoId: knownGcOrcamentoId(proposal),
+      itens: [] as GcItemLink[],
     };
     if (only.size > 0 && !only.has(code)) {
       rows.push({ ...base, acao: 'SKIP', pulada: true, motivo: 'fora de --only' });
@@ -379,9 +584,10 @@ export async function buildGcExportPreview(
       rows.push({ ...base, acao: 'SKIP', pulada: true, motivo: 'id do GestãoClick já visto nesta carga' });
       continue;
     }
+    const itens = await resolveGcItemsForProposal(proposal, opts.catalog || [], directory);
     const resolved = await resolveGcClienteForProposal(proposal, null, directory);
     if (!resolved.clienteId) {
-      rows.push({ ...base, acao: 'SKIP', pulada: true, motivo: 'cliente_nao_encontrado' });
+      rows.push({ ...base, itens, acao: 'SKIP', pulada: true, motivo: 'cliente_nao_encontrado' });
       continue;
     }
     const numero = await assessGcNumeroConflict(code, resolved.clienteId, base.orcamentoId, directory);
@@ -392,6 +598,7 @@ export async function buildGcExportPreview(
         acao: 'SKIP',
         clienteId: resolved.clienteId,
         metodo: resolved.metodo,
+        itens,
         pulada: true,
         motivo: 'id do GestãoClick já visto nesta carga',
       });
@@ -407,6 +614,7 @@ export async function buildGcExportPreview(
       pulada: false,
       motivo: null,
       orcamentoId,
+      itens,
     });
   }
   return rows;
@@ -455,12 +663,9 @@ function isServiceItem(item: ErpProposalItem): boolean {
   return item.fiscalNature === 'SERVICO_TECNICO_TI_TELECOM' || item.fiscalNature === 'SERVICO_COMUNICACAO_SCM_SVA';
 }
 
-function gcCatalogId(item: ErpProposalItem, lookups: GcExportLookups): string | undefined {
-  const sku = String(item.sku || '').trim();
-  const found = (lookups.catalog || []).find((c) => c && (c.gestaoClickCode === sku || c.id === sku));
-  if (found?.gestaoClickId) return String(found.gestaoClickId);
-  if (/^\d+$/.test(sku)) return sku;
-  return undefined;
+function confirmedItemId(item: ErpProposalItem, lookups: GcExportLookups): string | undefined {
+  const link = (lookups.itemLinks || []).find((entry) => entry.itemId === item.id && entry.gcId);
+  return link?.gcId || undefined;
 }
 
 function lineDetails(item: ErpProposalItem): string {
@@ -529,7 +734,7 @@ export function buildGcOrcamentoPayload(
     const unit = Number(item.unitPrice || 0);
     const total = Number(item.subtotal ?? item.totalMonthly ?? qty * unit);
     const details = lineDetails(item);
-    const gcId = gcCatalogId(item, lookups);
+    const gcId = confirmedItemId(item, lookups);
     const row: Record<string, unknown> = {
       ...(gcId ? (isServiceItem(item) ? { servico_id: gcId } : { produto_id: gcId }) : {}),
       ...(isServiceItem(item) ? { nome_servico: item.description } : { nome_produto: item.description }),
@@ -845,7 +1050,12 @@ export async function applyGcExportPreview(
     listProposals: () => [...byId.values()],
     lookupsFor: (proposal) => {
       const row = byRow.get(proposal.id);
-      return { clienteId: row?.clienteId || null, omitCodigo: row?.conflitoNumero === true, catalog: [] };
+      return {
+        clienteId: row?.clienteId || null,
+        omitCodigo: row?.conflitoNumero === true,
+        itemLinks: (row?.itens || []).map((item) => ({ itemId: item.itemId, gcId: item.gcId })),
+        catalog: [],
+      };
     },
     recordProposalGcExport: (id, state, orcamentoId) => {
       const found = byId.get(id);
