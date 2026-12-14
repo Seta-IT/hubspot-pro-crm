@@ -1,7 +1,7 @@
 # ROADMAP-ERP — Matriz Oficial de 10 Pilares do SETA ERP (`SETA | IT`)
 
 > **Documento Oficial de Governança, Arquitetura e Status de Implementação do Módulo ERP**
-> - **Empresa:** Seta Telecom LTDA (`SETA | IT`) — **CNPJ Matriz:** `14.806.925/0001-32`
+> - **Empresa:** Seta Telecom LTDA (`SETA | IT`) — **CNPJ Matriz:** `09.449.088/0001-06`
 > - **Unidade Operacional:** Loja Matriz `#118887` (Conector Ao Vivo `ERP-GROK` • API REST + MCP)
 > - **Plataforma Unificada:** `STI-hub | Seta Telecom CRM & ERP` (`/workspace/hubspot-pro-crm`)
 > - **Agente Responsável:** `ERP - Supervisor & Roadmap`
@@ -62,7 +62,7 @@
 ### 1.5. Limpeza de Dados Fictícios, Base 100% Real da Loja Matriz `#118887` e Sincronização Diária Incremental (`/api/erp/daily-sync`)
 - **Status:** 100% Concluído (`src/modules/erp/daily-sync-service.ts`, `src/db/repository.ts`, `src/api/router.ts`)
 - **Governança de Dados:**
-  - Expurgo integral de mocks fictícios legados (`fictitiousDataPurged: true`) mantendo exclusivamente a base 100% real sincronizada da **Loja Matriz `#118887` (`SETA TELECOM LTDA` — CNPJ `14.806.925/0001-32`)**.
+  - Expurgo integral de mocks fictícios legados (`fictitiousDataPurged: true`) mantendo exclusivamente a base 100% real sincronizada da **Loja Matriz `#118887` (`SETA TELECOM LTDA` — CNPJ `09.449.088/0001-06`)**.
   - Rotas `GET /api/erp/daily-sync` e `POST /api/erp/daily-sync` habilitadas para sincronização diária incremental automatizada (`modificado_em > cursorTimestamp`) com checklist de homologação dos 11 módulos operacionais.
 
 ---
@@ -193,7 +193,7 @@
   - `src/app/components/GestaoClickDashboard.tsx`
   - `src/app/components/ErpGestaoClickTab.tsx`
 - **Rotas de API:**
-  - `POST /api/erp/financial/reconcile-ofx` (Parseia blocos `<STMTTRN>` de arquivos `.OFX` do Banco Inter `077` e Banco Itaú `341`, concilia e baixa títulos em aberto da Seta Telecom LTDA CNPJ `14.806.925/0001-32` e atualiza o saldo bancário)
+  - `POST /api/erp/financial/reconcile-ofx` (Parseia blocos `<STMTTRN>` de arquivos `.OFX` do Banco Inter `077` e Banco Itaú `341`, concilia e baixa títulos em aberto da Seta Telecom LTDA CNPJ `09.449.088/0001-06` e atualiza o saldo bancário)
   - `GET /api/erp/financial/dre` (Demonstrativo de Resultado do Exercício vertical completo com Receita Bruta separada em Locação SV 31 STF 0% ISS, Serviços LC 116 01.07 e Vendas Hardware, Deduções, Economia Tributária SV 31 STF, Custos, Margem Bruta, Despesas, EBITDA e Lucro Líquido — Mensal e Acumulado)
   - `GET / POST / PATCH / DELETE /api/erp/financial` & `POST /api/erp/financial/:id/pay`
 - **Entregas Concluídas:**

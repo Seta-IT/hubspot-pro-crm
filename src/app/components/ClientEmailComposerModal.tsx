@@ -183,7 +183,7 @@ Ficamos à inteira disposição para quaisquer esclarecimentos técnicos ou come
 Atenciosamente,
 Marcelo Lopes Mira
 Diretoria Comercial • SETA TELECOM LTDA (SETA | IT)
-CNPJ 14.806.925/0001-32 • Tel: (11) 3958-4929`;
+CNPJ 09.449.088/0001-06 • Tel: (11) 3958-4929`;
   }
 
   if (docType === 'TICKET_REPLY') {
@@ -230,7 +230,7 @@ ${pdfLink}`}
 
 Atenciosamente,
 Departamento Financeiro • SETA TELECOM LTDA (SETA | IT)
-CNPJ 14.806.925/0001-32 • financeiro@setatelecom.com.br`;
+CNPJ 09.449.088/0001-06 • financeiro@setatelecom.com.br`;
   }
 
   if (docType === 'RENTAL_RECEIPT') {
@@ -251,12 +251,12 @@ ${pdfLink}`}
 
 Atenciosamente,
 Faturamento & Contratos • SETA TELECOM LTDA (SETA | IT)
-CNPJ 14.806.925/0001-32`;
+CNPJ 09.449.088/0001-06`;
   }
 
   return `Olá, ${contact} — Departamento Fiscal (${comp}),
 
-Encaminhamos a Nota Fiscal Eletrônica Nº ${code} emitida pela SETA TELECOM LTDA (CNPJ 14.806.925/0001-32):
+Encaminhamos a Nota Fiscal Eletrônica Nº ${code} emitida pela SETA TELECOM LTDA (CNPJ 09.449.088/0001-06):
 
 • Documento Fiscal Nº: ${code}
 • Tomador / Destinatário: ${comp} ${p.companyCnpj ? `(CNPJ: ${p.companyCnpj})` : ''}
@@ -269,7 +269,7 @@ ${pdfLink}`}
 
 Atenciosamente,
 Departamento Fiscal • SETA TELECOM LTDA (SETA | IT)
-CNPJ 14.806.925/0001-32 • fiscal@setatelecom.com.br`;
+CNPJ 09.449.088/0001-06 • fiscal@setatelecom.com.br`;
 }
 
 function initialContractAttach(payload: ClientEmailInitialPayload): ContractAttachmentState {

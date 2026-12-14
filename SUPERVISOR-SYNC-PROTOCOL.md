@@ -1,6 +1,6 @@
 # Protocolo Oficial de Governança e Sincronização entre Supervisores (STI-hub)
 
-**Projeto:** STI-hub — Seta Telecom LTDA (`CNPJ 14.806.925/0001-32` • Loja Matriz `#118887` • HubSpot Portal `#4369067`)  
+**Projeto:** STI-hub — Seta Telecom LTDA (`CNPJ 09.449.088/0001-06` • Loja Matriz `#118887` • HubSpot Portal `#4369067`)  
 **Domínio Oficial em Produção:** [https://sti-hub.setatelecom.com.br](https://sti-hub.setatelecom.com.br)
 
 ---

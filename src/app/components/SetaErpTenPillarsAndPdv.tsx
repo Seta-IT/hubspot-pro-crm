@@ -716,7 +716,7 @@ export function SetaErpPdvPosView({
               <div className="text-center border-b border-dashed border-slate-300 pb-3">
                 <div className="font-semibold text-sm">SETA TELECOM LTDA (SETA | IT)</div>
                 <div className="text-[10px] text-slate-500" data-testid="doc-issuer-address">{defaultIssuerAddressLine()}</div>
-                <div>CNPJ 14.806.925/0001-32 • Loja Matriz #118887</div>
+                <div>CNPJ 09.449.088/0001-06 • Loja Matriz #118887</div>
                 <div>Documento Auxiliar NFC-e: {emittedReceipt.nfceNumber}</div>
                 <div>Data: {emittedReceipt.date}</div>
               </div>
@@ -792,7 +792,7 @@ const SAMPLE_SEFAZ_NFE_XML = `<?xml version="1.0" encoding="UTF-8"?>
         <xFant>AGIS DISTRIBUIDORA TI &amp; TELECOM</xFant>
       </emit>
       <dest>
-        <CNPJ>14806925000132</CNPJ>
+        <CNPJ>09449088000106</CNPJ>
         <xNome>SETA TELECOM LTDA</xNome>
       </dest>
       <det nItem="1">

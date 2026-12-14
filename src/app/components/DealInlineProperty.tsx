@@ -168,7 +168,7 @@ export default function DealInlineProperty({
         <a
           href={href}
           target="_blank"
-          rel="noreferrer"
+          rel="noopener noreferrer"
           className="inline-flex items-center gap-1 text-xs font-semibold text-sky-700 hover:underline break-all"
         >
           <span className="break-all">{displayValue}</span>
