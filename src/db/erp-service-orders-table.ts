@@ -3,7 +3,7 @@
 // ----------------------------------------------------------------------------
 // Piloto da base comum (erp-table-store.ts). payload.erp.serviceOrders -> erp_service_orders.
 // Regras da Trava Fiscal nas OS:
-//  - cnpj_emitente: CHAR(14) com CHECK; padrao Seta Telecom (14.806.925/0001-32); o registro pode
+//  - cnpj_emitente: CHAR(14) com CHECK; padrao Seta Telecom (09.449.088/0001-06); o registro pode
 //    trazer cnpjEmitente, que precisa ser um CNPJ valido (Modulo 11), senao a gravacao e recusada;
 //  - cliente_cnpj: so digitos, sem UNIQUE e NUNCA usado para casar/mesclar registros;
 //  - upsert sempre por id; no sync do GestaoClick, CNPJ do cliente diferente do ja gravado vira

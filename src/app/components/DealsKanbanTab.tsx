@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import {
   Plus,
   Building2,
@@ -64,6 +64,15 @@ import {
   isInCloseDateRange,
   isInPastDateRange,
 } from '../lib/deals-kanban-format';
+import {
+  OWNER_FILTER_ALL,
+  OWNER_FILTER_NONE,
+  OWNER_FILTER_STORAGE_KEY,
+  buildOwnerFilterOptions,
+  dealMatchesOwnerFilter,
+  ownerFilterLabel,
+  sanitizeOwnerFilterValue,
+} from '../lib/deals-owner-filter';
 
 export type DealsViewMode =
   | 'KANBAN'
@@ -156,6 +165,9 @@ interface DealsKanbanTabProps {
   onRefreshDeals?: () => Promise<boolean | void> | void;
   /** Nome do usuário autenticado, para a aba salva “Meus negócios”. */
   currentOwnerName?: string | null;
+  /** Id/e-mail do usuário autenticado, para o filtro “Meus negócios” por proprietário. */
+  currentOwnerId?: string | null;
+  currentOwnerEmail?: string | null;
   /** RBAC do item (crm.contacts / crm.companies edit): "Criar novo" do painel de associação. */
   canCreateContact?: boolean;
   canCreateCompany?: boolean;
@@ -226,6 +238,8 @@ export default function DealsKanbanTab({
   onRefreshAll,
   onRefreshDeals,
   currentOwnerName = null,
+  currentOwnerId = null,
+  currentOwnerEmail = null,
   canCreateContact = false,
   canCreateCompany = false,
   onOpenContact,
@@ -298,7 +312,24 @@ export default function DealsKanbanTab({
   }, [initialSelectedDealId, deals]);
 
   const [filterRottingOnly, setFilterRottingOnly] = useState(false);
-  const [filterOwner, setFilterOwner] = useState<string>('ALL');
+  // Filtro visual por proprietário (persistido no navegador, como o modo de visualização).
+  const [filterOwner, setFilterOwnerState] = useState<string>(() => {
+    if (typeof window !== 'undefined') {
+      try {
+        return sanitizeOwnerFilterValue(window.localStorage.getItem(OWNER_FILTER_STORAGE_KEY));
+      } catch {}
+    }
+    return OWNER_FILTER_ALL;
+  });
+  const setFilterOwner = (value: string) => {
+    const next = sanitizeOwnerFilterValue(value);
+    setFilterOwnerState(next);
+    if (typeof window !== 'undefined') {
+      try {
+        window.localStorage.setItem(OWNER_FILTER_STORAGE_KEY, next);
+      } catch {}
+    }
+  };
   const [filterPriority, setFilterPriority] = useState<string>('ALL');
   const [searchQuery, setSearchQuery] = useState('');
   const [savedView, setSavedView] = useState<'MINE' | 'ALL'>('ALL');
@@ -556,6 +587,23 @@ export default function DealsKanbanTab({
     ])
   );
 
+  // Filtro "Proprietário do negócio": usuários do sistema (RBAC ativos) + proprietários presentes nos negócios.
+  const currentOwnerUser = useMemo(
+    () =>
+      currentOwnerName || currentOwnerId
+        ? { id: currentOwnerId || '', name: currentOwnerName || '', email: currentOwnerEmail || null }
+        : null,
+    [currentOwnerId, currentOwnerName, currentOwnerEmail]
+  );
+  const ownerFilterOptions = useMemo(
+    () => buildOwnerFilterOptions({ users: ownerOptions, deals, currentUser: currentOwnerUser }),
+    [ownerOptions, deals, currentOwnerUser]
+  );
+  const ownerFilterCtx = useMemo(
+    () => ({ currentUser: currentOwnerUser, users: ownerOptions }),
+    [currentOwnerUser, ownerOptions]
+  );
+
   const normDealStr = (v: unknown) =>
     String(v ?? '')
       .normalize('NFD')
@@ -580,7 +628,7 @@ export default function DealsKanbanTab({
         return false;
       }
       if (filterRottingOnly && !d.isRotting) return false;
-      if (filterOwner !== 'ALL' && !ownerMatches(d.ownerName || 'Marcelo Lopes Mira', filterOwner)) {
+      if (filterOwner !== 'ALL' && !dealMatchesOwnerFilter(d, filterOwner, ownerFilterCtx)) {
         return false;
       }
       if (filterPriority !== 'ALL') {
@@ -927,7 +975,14 @@ export default function DealsKanbanTab({
           </label>
 
           {[
-            { id: 'owner', label: 'Proprietário do negócio', active: filterOwner !== 'ALL' },
+            {
+              id: 'owner',
+              label:
+                filterOwner !== 'ALL'
+                  ? `Proprietário do negócio: ${ownerFilterLabel(filterOwner, ownerFilterOptions)}`
+                  : 'Proprietário do negócio',
+              active: filterOwner !== 'ALL',
+            },
             { id: 'created', label: 'Data de criação', active: filterCreatedRange !== 'ALL' },
             { id: 'activity', label: 'Data da última atividade', active: filterActivityRange !== 'ALL' },
             { id: 'close', label: 'Data de fechamento', active: filterCloseRange !== 'ALL' },
@@ -947,9 +1002,18 @@ export default function DealsKanbanTab({
               </button>
               {openChip === chip.id && chip.id === 'owner' && (
                 <div className="absolute z-30 mt-1 w-56 rounded-[6px] border border-[#cbd6e2] bg-white shadow-lg p-1">
-                  <button type="button" className="w-full text-left px-2 py-1.5 text-xs hover:bg-[#f5f8fa] cursor-pointer" onClick={() => { setFilterOwner('ALL'); setOpenChip(null); }}>Todos</button>
-                  {availableOwners.map((owner) => (
-                    <button key={owner} type="button" className="w-full text-left px-2 py-1.5 text-xs hover:bg-[#f5f8fa] cursor-pointer" onClick={() => { setFilterOwner(owner); setOpenChip(null); }}>{owner}</button>
+                  <button type="button" onClick={() => { setFilterOwner('ALL'); setOpenChip(null); }} className={`w-full text-left px-2 py-1.5 text-xs hover:bg-[#f5f8fa] cursor-pointer ${filterOwner === 'ALL' ? 'font-semibold text-[#0091ae]' : ''}`}>Todos</button>
+                  {ownerFilterOptions.filter((o) => o.value !== 'ALL').map((option) => (
+                    <button
+                      key={option.value}
+                      type="button"
+                      data-testid={`deals-owner-filter-${option.value}`}
+                      aria-pressed={filterOwner === option.value}
+                      className={`w-full text-left px-2 py-1.5 text-xs hover:bg-[#f5f8fa] cursor-pointer ${filterOwner === option.value ? 'font-semibold text-[#0091ae]' : ''} ${option.value === OWNER_FILTER_NONE ? 'border-t border-[#eaf0f6] mt-1 pt-2' : ''}`}
+                      onClick={() => { setFilterOwner(option.value); setOpenChip(null); }}
+                    >
+                      {option.label}
+                    </button>
                   ))}
                 </div>
               )}

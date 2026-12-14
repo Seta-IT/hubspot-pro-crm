@@ -21,7 +21,7 @@ export { gcProposalExportEnabled };
 export const GC_EXPORT_EMITTER = {
   lojaId: '118887',
   nomeLoja: 'Matriz',
-  cnpj: '14.806.925/0001-32',
+  cnpj: '09.449.088/0001-06',
 } as const;
 
 export const GC_EXPORT_BACKOFF_MS = [5_000, 30_000, 120_000, 600_000, 1_800_000] as const;

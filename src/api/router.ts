@@ -533,6 +533,7 @@ import {
 import { isProposalFollowupEnabled } from '../modules/deals/proposal-followup-config';
 import { dealLinkedProposalId, linkProposalToCrmDeal, wantsCreateCrmDeal } from '../modules/deals/create-deal-from-proposal';
 import { resolveProposalEmailLinks } from '../modules/deals/proposal-deal-link';
+import { checkDealPlacement, sanitizeDealWriteBody } from '../modules/deals/deal-proposal-fields';
 import { proposalOutcomeForStatus, syncDealStageForProposalStatus } from '../modules/deals/proposal-deal-stage-sync';
 import {
   getDefaultWonWorkflowStore,
@@ -3559,7 +3560,7 @@ export class CrmApiRouter {
       } },
       deletedDealIds: { module: 'CRM', allow: (ref) => {
         const d = this.repo.getDealById(ref);
-        return Boolean(d) && crmSee({ dealId: d!.id }) && !inUse('deal', { id: d!.id });
+        return Boolean(d) && crmSee({ dealId: d!.id }) && this.sessionCanEditDealRecord(d!, query, ctx) && !inUse('deal', { id: d!.id });
       } },
       deletedTaskIds: { module: 'CRM', allow: (ref) => {
         const t = (this.repo.getState().tasks || []).find((x) => x && x.id === ref);
@@ -3951,6 +3952,80 @@ export class CrmApiRouter {
     return dropped;
   }
 
+  /**
+   * CISO 14/12 (decisão do Marcéllo: "cada um edita só os seus"): todos continuam VENDO todos os
+   * negócios, mas só EDITAM/EXCLUEM os próprios (isOwnedBy: id ou e-mail do dono). Editam qualquer
+   * negócio: admin (canManageUsersRbac), escopo TODOS, perfil DIRETORIA/SUPER_ADMIN. Contexto interno,
+   * conta de serviço e automações do servidor (won workflow, card de Negócios Fechados, chamada em
+   * processo sem HTTP) não passam por aqui e seguem sem bloqueio.
+   */
+  private sessionDealEditScope(
+    query: Record<string, string | undefined>,
+    ctx: { trustedInternal: boolean; serviceAccount?: boolean }
+  ): { kind: 'unrestricted' } | { kind: 'owner'; actor: { id: string; email: string; name: string; roleId: string } } | { kind: 'denied' } {
+    if (ctx.trustedInternal || ctx.serviceAccount) return { kind: 'unrestricted' };
+    if (query._fromHttpBridge !== '1' && !query._sessionToken) return { kind: 'unrestricted' }; // em processo, sem HTTP
+    const token = query._sessionToken;
+    const sess = token ? this.repo.resolveSessionFromToken(token) : null;
+    if (!sess || !sess.authenticated || !sess.mfaVerified || !sess.user) return { kind: 'denied' };
+    const roleId = String(sess.user.roleId || '').toUpperCase();
+    const scope = String((sess.user as { scope?: string }).scope || 'PROPRIOS').toUpperCase();
+    if (sess.effectiveActionGuards?.canManageUsersRbac === true || scope === 'TODOS' || roleId === 'DIRETORIA' || roleId === 'SUPER_ADMIN') {
+      return { kind: 'unrestricted' };
+    }
+    return {
+      kind: 'owner',
+      actor: { id: String(sess.user.id || ''), email: String(sess.user.email || '').toLowerCase(), name: String(sess.user.name || sess.user.email || ''), roleId },
+    };
+  }
+
+  /** true se a sessão pode editar/excluir ESTE negócio (dono, ou admin/TODOS/DIRETORIA, ou servidor). */
+  private sessionCanEditDealRecord(
+    deal: Pick<Deal, 'ownerId'>,
+    query: Record<string, string | undefined>,
+    ctx: { trustedInternal: boolean; serviceAccount?: boolean }
+  ): boolean {
+    const scope = this.sessionDealEditScope(query, ctx);
+    if (scope.kind === 'unrestricted') return true;
+    if (scope.kind === 'denied') return false;
+    return isOwnedBy(deal.ownerId, scope.actor);
+  }
+
+  /** 403 DEAL_NOT_OWNER (a pessoa VÊ o negócio, então não é 404), com auditoria sem dado pessoal do negócio. */
+  private rejectDealNotOwner(
+    deal: Pick<Deal, 'id' | 'ownerId'>,
+    method: string,
+    cleanPath: string,
+    query: Record<string, string | undefined>,
+    ctx: { trustedInternal: boolean; serviceAccount?: boolean }
+  ): { status: number; body: Record<string, unknown> } | null {
+    const scope = this.sessionDealEditScope(query, ctx);
+    if (scope.kind === 'unrestricted') return null;
+    if (scope.kind === 'denied') {
+      return { status: 401, body: { error: 'Sessão corporativa STI-hub com 2FA obrigatória.', code: 'MFA_AUTH_REQUIRED' } };
+    }
+    if (isOwnedBy(deal.ownerId, scope.actor)) return null;
+    try {
+      this.repo.appendSecurityAuditLog({
+        actorEmail: scope.actor.email,
+        actorName: scope.actor.name,
+        actorRole: scope.actor.roleId || 'sessao',
+        action: 'CRM_DEAL_EDIT_NOT_OWNER',
+        module: 'CRM',
+        resource: (method + ' ' + cleanPath).slice(0, 200),
+        status: 'BLOCKED',
+        ipAddress: String(query._clientIp || 'sem-ip').slice(0, 64),
+        details: 'Edição/exclusão de negócio de outro proprietário recusada (só o dono, admin, escopo TODOS ou diretoria editam).',
+      });
+    } catch {
+      // auditoria nunca derruba a resposta
+    }
+    return {
+      status: 403,
+      body: { error: 'Você pode ver este negócio, mas só o proprietário (ou admin/diretoria) pode editá-lo.', code: 'DEAL_NOT_OWNER' },
+    };
+  }
+
   /** Sessão HTTP com edição no item Negócios (crm.deals_kanban), a mesma regra do PATCH /api/deals/:id. */
   private sessionCanEditCrmDeals(query: Record<string, string | undefined>): boolean {
     const token = query._sessionToken;
@@ -3983,6 +4058,8 @@ export class CrmApiRouter {
     if (query._fromHttpBridge !== '1' && !query._sessionToken) return 0; // chamada em processo, sem HTTP
     const guard = this.crmActivityRowGuard(query, ctx, {});
     const mayWrite = guard.ok && this.sessionCanEditCrmDeals(query);
+    // CISO 14/12: só o dono edita negócio existente; admin, escopo TODOS e diretoria editam qualquer um.
+    const editScope = this.sessionDealEditScope(query, ctx);
     const current = this.repo.listDeals();
     const pipelines = this.repo.listPipelines();
     const str = (v: unknown): string => (typeof v === 'string' ? v.trim() : '');
@@ -4003,8 +4080,12 @@ export class CrmApiRouter {
         dropped++;
         continue;
       }
-      if (existing && guard.restricted && guard.actor && !isOwnedBy(existing.ownerId, guard.actor)) {
+      if (existing && guard.restricted && guard.actor && !isOwnedBy(existing.ownerId, guard.actor) && editScope.kind !== 'unrestricted') {
         if (!echo) dropped++;
+        continue;
+      }
+      if (existing && editScope.kind !== 'unrestricted' && (editScope.kind === 'denied' || !isOwnedBy(existing.ownerId, editScope.actor))) {
+        if (!echo) dropped++; // negócio de outro dono: descartado sem derrubar o lote; o eco idêntico passa
         continue;
       }
       const item = { ...raw } as Deal & Record<string, unknown>;
@@ -5197,7 +5278,11 @@ export class CrmApiRouter {
         if (!sub && method === 'POST') {
           // Abertura manual (negócio ganho antes da regra 5 ou aprovação fora do sistema).
           const proposalId = String((deal.customProperties || {}).proposalId || deal.proposalId || '');
-          const proposal = proposalId ? this.repo.listProposals().find((p) => p.id === proposalId) : undefined;
+          // Vínculo nos dois sentidos (mesma regra da tela): o negócio aponta para a proposta (proposalId)
+          // OU a proposta aponta para o negócio (dealId). Número/link exibidos NÃO são vínculo.
+          const proposal = proposalId
+            ? this.repo.listProposals().find((p) => p.id === proposalId)
+            : this.repo.listProposals().find((p) => p.dealId === deal.id);
           // CISO 02/12: a proposta também precisa estar na carteira de propostas da sessão e ser deste negócio
           // (o vínculo do negócio pode ter sido editado pelo usuário: nunca abre fluxo com proposta alheia).
           const pScope = this.proposalScope(query, ctx);
@@ -8767,15 +8852,24 @@ export class CrmApiRouter {
           if (!body.title) {
             return { status: 400, body: { error: 'O campo "title" é obrigatório.' } };
           }
+          const placementCreate = checkDealPlacement(this.repo.listPipelines(), body as Record<string, unknown>, null);
+          if (!placementCreate.ok) {
+            return { status: 400, body: { error: placementCreate.error, code: placementCreate.code } };
+          }
           if (isClosedPipelineEntryBlocked(this.repo.listPipelines(), body as Record<string, unknown>, null)) {
             return { status: 400, body: { error: 'O funil Negócios Fechados é preenchido só pelo sistema, no ganho do negócio.', code: 'DEAL_PIPELINE_RESERVED' } };
           }
+          // Número e Link da Proposta são editáveis, com validação (inválido => 400). O vínculo proposalId segue protegido.
+          const safeCreate = sanitizeDealWriteBody(body as Record<string, unknown>);
+          if (safeCreate.error) {
+            return { status: 400, body: { error: safeCreate.error, code: safeCreate.code } };
+          }
           const deal = this.repo.createDeal({
-            ...(body as Record<string, unknown>),
+            ...safeCreate.body,
             title: String(body.title),
             value: Number(body.value ?? 0),
           });
-          return { status: 201, body: { data: deal } };
+          return { status: 201, body: { data: deal, ...(safeCreate.ignored.length ? { ignoredFields: safeCreate.ignored } : {}) } };
         }
       }
 
@@ -8885,12 +8979,25 @@ export class CrmApiRouter {
         if (method === 'PATCH' || method === 'PUT') {
           const existing = this.repo.getDealById(id);
           if (!existing) return { status: 404, body: { error: 'Negócio não encontrado.' } };
+          const notOwner = this.rejectDealNotOwner(existing, method, cleanPath, query, ctx);
+          if (notOwner) return notOwner;
+          const placementPatch = checkDealPlacement(this.repo.listPipelines(), body as Record<string, unknown>, existing);
+          if (!placementPatch.ok) {
+            return { status: 400, body: { error: placementPatch.error, code: placementPatch.code } };
+          }
+
           if (isClosedPipelineEntryBlocked(this.repo.listPipelines(), body as Record<string, unknown>, existing)) {
             return { status: 400, body: { error: 'Um negócio não pode ser movido para Negócios Fechados; o card é aberto pelo sistema no ganho.', code: 'DEAL_PIPELINE_RESERVED' } };
           }
 
           const stageChanging = body.stageId && body.stageId !== existing.stageId;
-          const updated = this.repo.updateDeal(id, body);
+          // Número e Link da Proposta são editáveis, com validação (link só http/https; inválido => 400).
+          // O vínculo proposalId continua protegido contra troca pelo cliente.
+          const safePatch = sanitizeDealWriteBody(body as Record<string, unknown>, existing);
+          if (safePatch.error) {
+            return { status: 400, body: { error: safePatch.error, code: safePatch.code } };
+          }
+          const updated = this.repo.updateDeal(id, safePatch.body);
           let workflowExecutions: WorkflowExecution[] = [];
 
           if (updated && stageChanging) {
@@ -8909,13 +9016,15 @@ export class CrmApiRouter {
 
           return {
             status: 200,
-            body: { data: updated, workflowExecutions },
+            body: { data: updated, workflowExecutions, ...(safePatch.ignored.length ? { ignoredFields: safePatch.ignored } : {}) },
           };
         }
 
         if (method === 'DELETE') {
           const existing = this.repo.getDealById(id);
           if (!existing) return { status: 404, body: { error: 'Negócio não encontrado.' } };
+          const notOwnerDel = this.rejectDealNotOwner(existing, method, cleanPath, query, ctx);
+          if (notOwnerDel) return notOwnerDel;
           const blocked = this.rejectIfRecordInUse('deal', { id: existing.id });
           if (blocked) return blocked;
           const deleted = this.repo.deleteDeal(id);

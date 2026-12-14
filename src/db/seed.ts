@@ -2561,7 +2561,7 @@ Sucesso do Cliente & Expansão • SETA TELECOM LTDA`,
       name: "Dados Faturamento & PIX Seta Telecom",
       category: "Financeiro",
       content:
-        "Dados Corporativos para Faturamento / Pagamento:\n• Razão Social: SETA TELECOM LTDA (SETA | IT)\n• CNPJ: 14.806.925/0001-32\n• Chave PIX (E-mail): financeiro@setatelecom.com.br\n• Banco Inter (077) / Itaú Unibanco (341) — Boleto Registrado com QR Code PIX integrado.",
+        "Dados Corporativos para Faturamento / Pagamento:\n• Razão Social: SETA TELECOM LTDA (SETA | IT)\n• CNPJ: 09.449.088/0001-06\n• Chave PIX (E-mail): financeiro@setatelecom.com.br\n• Banco Inter (077) / Itaú Unibanco (341) — Boleto Registrado com QR Code PIX integrado.",
       usageCount: 41,
       createdAt: daysAgoIso(40),
       updatedAt: daysAgoIso(3),

@@ -124,7 +124,7 @@ export function buildContractEmailBody(input: {
     '',
     'Atenciosamente,',
     'Faturamento & Contratos • SETA TELECOM LTDA (SETA | IT)',
-    'CNPJ 14.806.925/0001-32'
+    'CNPJ 09.449.088/0001-06'
   );
   return lines.join('\n');
 }

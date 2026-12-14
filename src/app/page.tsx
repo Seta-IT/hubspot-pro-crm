@@ -2990,6 +2990,8 @@ export default function HubSpotProCrmApp() {
                     }}
                     onRefreshDeals={async () => refreshCrmListing('deals')}
                     currentOwnerName={activeRbacUser?.name || null}
+                    currentOwnerId={activeRbacUser?.id || null}
+                    currentOwnerEmail={activeRbacUser?.email || null}
                     canCreateContact={canCreateContactInPanel}
                     canCreateCompany={canCreateCompanyInPanel}
                     onOpenContact={openContactRecord}
