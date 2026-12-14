@@ -68,7 +68,7 @@ import { copySignedProposalLink } from '../lib/proposal-link-client';
 import { CrmEmailComposerModal } from './email/CrmRecordEmailSection';
 import type { EnrichedDeal } from './DealsKanbanTab';
 import DealInlineProperty from './DealInlineProperty';
-import { canEditDealAsOwner, DEAL_NOT_OWNER_HINT, type DealEditActor } from '../lib/deal-owner-edit';
+import { canEditDealAsOwner, DEAL_NOT_OWNER_HINT, DEAL_NOT_OWNER_MESSAGE, type DealEditActor } from '../lib/deal-owner-edit';
 import {
   buildDealFieldPatch,
   distinctLastContactAt,
@@ -548,8 +548,8 @@ export default function DealRecordDrawer({
     if (!st) return;
     const moved = await onStageChange(deal.id, st.id);
     if (moved === false) {
-      // Recusado pelo servidor: não aplica a etapa nova; o seletor inline mostra o erro e volta à etapa anterior.
-      throw new Error('Não foi possível mudar a etapa do negócio.');
+      // Recusado pelo servidor: não aplica a etapa nova; o seletor inline mostra o texto de dono e volta à etapa anterior.
+      throw new Error(DEAL_NOT_OWNER_MESSAGE);
     }
     onChangeDeal({
       ...deal,

@@ -11,7 +11,7 @@ import React from 'react';
 import { createInMemoryRepository } from '../src/db/repository';
 import type { DealEditActor } from '../src/app/lib/deal-owner-edit';
 
-// jsdom é carregado só aqui (npm install --no-save jsdom@24); se faltar, os testes são pulados com aviso.
+// jsdom é devDependency fixa (24.1.3). Se faltar: no CI (variável CI definida) o teste FALHA; fora do CI é pulado com aviso.
 let JSDOM: (new (html: string, opts?: Record<string, unknown>) => { window: Window & typeof globalThis }) | null = null;
 try {
   JSDOM = (require('jsdom') as { JSDOM: new (html: string, opts?: Record<string, unknown>) => { window: Window & typeof globalThis } }).JSDOM;
@@ -25,7 +25,10 @@ const g = globalThis as unknown as Record<string, unknown>;
 const saved: Record<string, unknown> = {};
 
 before(() => {
-  if (!JSDOM) return;
+  if (!JSDOM) {
+    if (process.env.CI !== undefined) throw new Error('jsdom não instalado no CI: rode npm ci com as devDependencies');
+    return;
+  }
   dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'http://localhost/', pretendToBeVisual: true });
   const w = dom.window as unknown as Record<string, unknown>;
   for (const k of ['window', 'document', 'navigator', 'localStorage', 'HTMLElement', 'HTMLSelectElement', 'HTMLInputElement', 'Element', 'Node', 'Event', 'MouseEvent', 'getComputedStyle', 'MutationObserver', 'CustomEvent']) {
@@ -129,7 +132,7 @@ async function mountDrawer(opts: { stageResult: boolean; actor?: DealEditActor; 
   return { host, s1, s2, calls, changes, setSelect, unmount, act };
 }
 
-describe('ficha do negócio: etapa recusada (403) não é aplicada', { skip: JSDOM ? false : 'jsdom não instalado' }, () => {
+describe('ficha do negócio: etapa recusada (403) não é aplicada', { skip: JSDOM || process.env.CI !== undefined ? false : 'jsdom não instalado' }, () => {
   it('seletor de etapa do cabeçalho volta para a etapa anterior quando o servidor recusa', async () => {
     const m = await mountDrawer({ stageResult: false });
     const sel = m.host.querySelector('[data-testid="deal-stage-select"]') as HTMLSelectElement;
@@ -184,7 +187,7 @@ describe('ficha do negócio: etapa recusada (403) não é aplicada', { skip: JSD
   });
 });
 
-describe('ficha do negócio: edição desabilitada', { skip: JSDOM ? false : 'jsdom não instalado' }, () => {
+describe('ficha do negócio: edição desabilitada', { skip: JSDOM || process.env.CI !== undefined ? false : 'jsdom não instalado' }, () => {
   it('quem não é dono vê a ficha sem seletores de etapa e com o aviso', async () => {
     const m = await mountDrawer({ stageResult: true, actor: other });
     assert.equal(m.host.querySelector('[data-testid="deal-stage-select"]'), null);
@@ -249,7 +252,7 @@ async function mountKanban(opts: { actor: DealEditActor; canEditDeal: boolean; v
   };
 }
 
-describe('Kanban e lista: arrastar e mudar etapa seguem perfil + dono', { skip: JSDOM ? false : 'jsdom não instalado' }, () => {
+describe('Kanban e lista: arrastar e mudar etapa seguem perfil + dono', { skip: JSDOM || process.env.CI !== undefined ? false : 'jsdom não instalado' }, () => {
   it('dono com permissão de edição: cartão arrastável', async () => {
     const k = await mountKanban({ actor: owner, canEditDeal: true });
     const card = k.host.querySelector('[data-testid="deals-kanban-card"]') as HTMLElement;

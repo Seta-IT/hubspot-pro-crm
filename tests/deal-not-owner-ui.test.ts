@@ -115,7 +115,7 @@ describe('edição desabilitada para quem não é dono', () => {
     const kanban = src('src/app/components/DealsKanbanTab.tsx');
     assert.match(kanban, /draggable=\{canEditThisDeal\(deal\)\}/);
     assert.equal((kanban.match(/disabled=\{!canEditThisDeal\(deal\)\}/g) || []).length, 2);
-    assert.equal((kanban.match(/title=\{!canEditThisDeal\(deal\) \? DEAL_NOT_OWNER_HINT : undefined\}/g) || []).length, 2);
+    assert.equal((kanban.match(/title=\{!canEditThisDeal\(deal\) \? dealLockHint\(\) : undefined\}/g) || []).length, 2);
     assert.match(kanban, /if \(target && !canEditThisDeal\(target\)\)/);
     assert.match(kanban, /dealEditActor=\{dealEditActor\}/);
   });

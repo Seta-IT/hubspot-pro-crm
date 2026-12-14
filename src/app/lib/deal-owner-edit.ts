@@ -15,6 +15,10 @@ export const DEAL_NOT_OWNER_MESSAGE =
   'Só o dono deste negócio pode editá-lo. Fale com o responsável ou com um administrador.';
 
 /** Motivo mostrado no tooltip/aviso quando a edição fica desabilitada. */
+/** Motivo mostrado quando o perfil não tem permissão de editar negócios (crm.deals_kanban edit). */
+export const DEAL_PROFILE_NO_EDIT_HINT =
+  'Somente leitura: seu perfil não tem permissão de editar negócios.';
+
 export const DEAL_NOT_OWNER_HINT =
   'Somente leitura: só o dono deste negócio (ou admin/diretoria) pode editá-lo.';
 
