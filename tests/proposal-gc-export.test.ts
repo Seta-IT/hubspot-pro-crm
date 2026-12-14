@@ -128,7 +128,7 @@ test('mapeamento STI-hub → orçamento GC, com nota interna só em observacoes_
   assert.equal(payload.intervalo_dias, 30);
   assert.equal(payload.loja_id, GC_EXPORT_EMITTER.lojaId);
   assert.equal(payload.nome_loja, 'Matriz');
-  assert.equal(GC_EXPORT_EMITTER.cnpj, '14.806.925/0001-32');
+  assert.equal(GC_EXPORT_EMITTER.cnpj, '09.449.088/0001-06');
   assert.equal(payload.observacoes_interna, SECRET);
   assert.equal(payload.introducao, 'Introdução comercial');
   assert.match(String(payload.observacoes), /Observação ao cliente/);
