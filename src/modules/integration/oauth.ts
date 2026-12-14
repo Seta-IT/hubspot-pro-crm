@@ -12,7 +12,7 @@
 import { createHmac } from 'node:crypto';
 import { resolveStiHubSigningSecret } from '../../app/lib/auth';
 import { verifyMfaSession } from './auth-context';
-import { iamConfirmedDangerousScopes } from './dangerous-grants';
+import { effectiveDangerousScopes } from './dangerous-grants';
 import { exposedScopes, fiscalOpsEnabled, isFiscalScope } from './flags';
 import { audit, checkRateLimit, newRequestId } from './executor';
 import { json, NO_STORE_HEADERS, postgresUnavailable, readSessionToken, type IntegrationHttpRequest, type IntegrationHttpResponse } from './http';
@@ -531,7 +531,8 @@ async function handleAuthorize(
   };
   // CISO 26/11 (Lote 3, 2): perigoso so com confirmacao do IAM (cliente verificado + cliente/usuario);
   // fiscal so com INTEGRATION_ENABLE_FISCAL_OPS. Fora disso: omitido (nunca concedido).
-  const iamDangerous = await iamConfirmedDangerousScopes(store, v.client.clientId, user.id);
+  // CISO 14/12 (e): intersecao pedido ∩ cliente registrado ∩ IAM(cliente verificado) ∩ IAM(usuario).
+  const iamDangerous = await effectiveDangerousScopes(store, { clientId: v.client.clientId, userId: user.id, requested: v.scopes });
   const iamDenied = (s: string) => LOTE3_DANGEROUS_SCOPES.has(s) && !iamDangerous.has(s);
   const fiscalDenied = (s: string) => isFiscalScope(s) && !fiscalOpsEnabled();
   const denied = (s: string) => lote1Denied(s) || iamDenied(s) || fiscalDenied(s);

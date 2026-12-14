@@ -520,6 +520,9 @@ describe('Lote 3: consentimento OAuth, IAM e MCP', () => {
     if (iamScopes) {
       const conf = await handleIamIntegrationKeys(req('POST', '/api/iam/integration-keys/dangerous-confirmations', { session: session(ADMIN), body: { subjectType: 'client', subjectId: clientId, scopes: iamScopes, clientVerified: true, confirmDangerousScopes: true } }), env.deps);
       assert.equal(conf.status, 200, JSON.stringify(conf.body));
+      // CISO 14/12 (e): intersecao — o usuario tambem precisa da confirmacao do IAM para o mesmo escopo.
+      const confU = await handleIamIntegrationKeys(req('POST', '/api/iam/integration-keys/dangerous-confirmations', { session: session(ADMIN), body: { subjectType: 'user', subjectId: ADMIN.uid, scopes: iamScopes, confirmDangerousScopes: true } }), env.deps);
+      assert.equal(confU.status, 200, JSON.stringify(confU.body));
     }
     const { verifier, challenge } = pkcePair();
     const q = { response_type: 'code', client_id: clientId, redirect_uri: redirect, scope, state: 's1', code_challenge: challenge, code_challenge_method: 'S256' };
@@ -942,8 +945,12 @@ describe('Lote 3 / CISO 26/11: correcoes de regressao', () => {
     // IAM sem confirmDangerousScopes => 400
     const noConfirm = await handleIamIntegrationKeys(req('POST', '/api/iam/integration-keys/dangerous-confirmations', { session: session(ADMIN), body: { subjectType: 'client', subjectId: c1.clientId, scopes: [], clientVerified: true } }), env.deps);
     assert.equal(noConfirm.status, 400);
-    // cliente verificado (sem escopos proprios) + confirmacao do usuario => concedido
+    // CISO 14/12 (e): cliente verificado SEM o escopo + confirmacao do usuario => continua negado (intersecao, nunca uniao)
     assert.equal((await iamConfirm(env, { subjectType: 'client', subjectId: c1.clientId, scopes: [], clientVerified: true })).status, 200);
+    const cNo = await oauthFlow(env, c1.clientId, c1.redirect, 'crm:contacts:read crm:delete', { grant_crm_delete: '1' });
+    assert.deepEqual(cNo.scopes, ['crm:contacts:read']);
+    // cliente verificado COM o escopo + usuario com o escopo => concedido
+    assert.equal((await iamConfirm(env, { subjectType: 'client', subjectId: c1.clientId, scopes: ['crm:delete'], clientVerified: true })).status, 200);
     const c = await oauthFlow(env, c1.clientId, c1.redirect, 'crm:contacts:read crm:delete', { grant_crm_delete: '1' });
     assert.deepEqual(c.scopes, ['crm:contacts:read', 'crm:delete']);
     const path = `/api/v1/crm/tasks/${env.ids.tAna}/delete`;
@@ -1168,5 +1175,50 @@ describe('Lote 3 / CISO 26/11: reajuste de contrato no commit exige a alcada de 
     const ok = await twoStep(env, key, path, args);
     assert.equal(ok.c.status, 200, JSON.stringify(ok.c.body));
     assert.equal(value(), 525);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// CISO 14/12 (e): escopo perigoso por INTERSECAO (pedido ∩ cliente ∩ IAM cliente ∩ IAM usuario)
+// ---------------------------------------------------------------------------
+describe('CISO 14/12 (e): escopo perigoso por intersecao, nunca uniao', () => {
+  it('consentimento e execucao concedem so pedido ∩ registrado no cliente ∩ IAM do cliente ∩ IAM do usuario', async () => {
+    const env = makeEnv();
+    grant(env, ADMIN.uid, ALL_GUARDS);
+    grantMarketing(env, ADMIN.uid);
+    const redirect = 'https://client.example/callback';
+    // cliente registrado SEM comms:send
+    const reg = await handleOAuth(req('POST', '/api/oauth/register', { body: { client_name: 'Agente intersecao', redirect_uris: [redirect], scope: 'crm:contacts:read crm:tasks:read crm:delete crm:merge erp:records:delete' } }), env.deps);
+    assert.equal(reg.status, 201, JSON.stringify(reg.body));
+    const clientId = body(reg).client_id as string;
+    // IAM: cliente {crm:delete, erp:records:delete, comms:send}; usuario {crm:delete, crm:merge, comms:send}
+    assert.equal((await iamConfirm(env, { subjectType: 'client', subjectId: clientId, scopes: ['crm:delete', 'erp:records:delete', 'comms:send'], clientVerified: true })).status, 200);
+    assert.equal((await iamConfirm(env, { subjectType: 'user', subjectId: ADMIN.uid, scopes: ['crm:delete', 'crm:merge', 'comms:send'] })).status, 200);
+    const all = { grant_crm_delete: '1', grant_crm_merge: '1', grant_erp_records_delete: '1' };
+    const f = await oauthFlow(env, clientId, redirect, 'crm:contacts:read crm:tasks:read crm:delete crm:merge erp:records:delete', all);
+    // crm:merge: so o usuario confirmou; erp:records:delete: so o cliente confirmou => ambos negados
+    assert.deepEqual(f.scopes, ['crm:contacts:read', 'crm:delete', 'crm:tasks:read'].sort());
+    const store = env.deps.store!;
+    const { effectiveDangerousScopes } = await import('../src/modules/integration/dangerous-grants');
+    const eff = await effectiveDangerousScopes(store, { clientId, userId: ADMIN.uid, requested: ['crm:delete', 'crm:merge', 'erp:records:delete', 'comms:send'] });
+    assert.deepEqual([...eff], ['crm:delete'], 'comms:send: confirmado nos dois, mas fora do registro do cliente');
+    // pedido menor que o confirmado: so o pedido
+    assert.deepEqual([...(await effectiveDangerousScopes(store, { clientId, userId: ADMIN.uid, requested: [] }))], []);
+    // execucao: crm:delete funciona; revogar a confirmacao do CLIENTE derruba (usuario sozinho nao basta)
+    const path = `/api/v1/crm/tasks/${env.ids.tAna}/delete`;
+    assert.equal((await prepare(env, f.token!, path)).status, 200);
+    const rv = await handleIamIntegrationKeys(req('POST', `/api/iam/integration-keys/dangerous-confirmations/client/${clientId}/revoke`, { session: session(ADMIN) }), env.deps);
+    assert.equal(rv.status, 200);
+    const denied = await prepare(env, f.token!, path);
+    assert.equal(denied.status, 403);
+    assert.equal(body(denied).code, 'DANGEROUS_SCOPE_NOT_CONFIRMED');
+    // cliente reconfirmado SEM crm:delete => continua negado mesmo com o usuario confirmado
+    assert.equal((await iamConfirm(env, { subjectType: 'client', subjectId: clientId, scopes: ['erp:records:delete'], clientVerified: true })).status, 200);
+    assert.equal(body(await prepare(env, f.token!, path)).code, 'DANGEROUS_SCOPE_NOT_CONFIRMED');
+    // sem confirmacao do usuario => nada
+    assert.equal((await iamConfirm(env, { subjectType: 'client', subjectId: clientId, scopes: ['crm:delete'], clientVerified: true })).status, 200);
+    assert.equal((await prepare(env, f.token!, path)).status, 200);
+    await handleIamIntegrationKeys(req('POST', `/api/iam/integration-keys/dangerous-confirmations/user/${ADMIN.uid}/revoke`, { session: session(ADMIN) }), env.deps);
+    assert.equal(body(await prepare(env, f.token!, path)).code, 'DANGEROUS_SCOPE_NOT_CONFIRMED');
   });
 });

@@ -9,7 +9,7 @@ import type { AuditChannel, AuditAuthType, IntegrationStore } from './store';
 import { randomBytes } from 'node:crypto';
 import { generateId, sha256Hex } from './tokens';
 import { isIntegrationStoreUnavailable } from './store-errors';
-import { iamConfirmedDangerousScopes } from './dangerous-grants';
+import { effectiveDangerousScopes } from './dangerous-grants';
 import { isUseCaseEnabled, UseCaseError, type UseCaseDefinition } from './use-cases';
 import type { ConfirmationPort, QuotaPort, TrashPort, WriteAuditTrail } from './use-cases/types';
 import { ownerMeetsScope } from './use-cases/common';
@@ -83,7 +83,8 @@ export async function executeUseCase(def: UseCaseDefinition, rawInput: unknown, 
       if (!deps.store) return { ok: false, status: 503, code: 'INTEGRATION_STORE_UNAVAILABLE', title: 'Armazenamento indisponivel (Postgres). Tente novamente.' };
       // CISO 26/11 (Lote 3, 2): escopo perigoso via OAuth reconferido no IAM a cada chamada (revogacao vale na hora).
       if (auth.authType === 'oauth') {
-        const allowed = await iamConfirmedDangerousScopes(deps.store, auth.oauthClientId, auth.actorUserId);
+        // CISO 14/12 (e): intersecao token ∩ cliente registrado ∩ IAM(cliente verificado) ∩ IAM(usuario).
+        const allowed = await effectiveDangerousScopes(deps.store, { clientId: auth.oauthClientId, userId: auth.actorUserId, requested: [...auth.scopes].filter((s) => s === def.requiredScope) });
         if (!allowed.has(def.requiredScope)) {
           return { ok: false, status: 403, code: 'DANGEROUS_SCOPE_NOT_CONFIRMED', title: 'Escopo perigoso sem confirmacao vigente do IAM para este aplicativo/usuario.' };
         }
