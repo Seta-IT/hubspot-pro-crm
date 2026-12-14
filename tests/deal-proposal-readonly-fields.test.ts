@@ -359,9 +359,12 @@ describe('CISO 14/12: pipeline/etapa validados no servidor', () => {
       assert.equal(d.pipelineId, before.p);
       assert.equal(d.stageId, before.s);
     }
-    const ok = await call('PATCH', `/api/deals/${deal.id}`, { pipelineId: 'pipeline-locacao-equipamentos', stageId: 'stage-loc-ativa' });
+    // Etapa escolhida do próprio pipeline de destino (o CSR-4 renomeia as etapas da Locação).
+    const loc = repo.listPipelines().find((p) => p.id === 'pipeline-locacao-equipamentos')!;
+    const ok = await call('PATCH', `/api/deals/${deal.id}`, { pipelineId: loc.id, stageId: loc.stages[1].id });
     assert.equal(ok.status, 200, JSON.stringify(ok.body));
-    assert.equal(repo.getDealById(deal.id)!.pipelineId, 'pipeline-locacao-equipamentos');
+    assert.equal(repo.getDealById(deal.id)!.pipelineId, loc.id);
+    assert.equal(repo.getDealById(deal.id)!.stageId, loc.stages[1].id);
     const c = await call('POST', '/api/deals', { title: 'X', pipelineId: 'nao-existe', stageId: 'nada' });
     assert.equal(c.status, 400);
   });
