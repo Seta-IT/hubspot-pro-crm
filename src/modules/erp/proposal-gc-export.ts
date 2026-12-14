@@ -12,10 +12,50 @@ import type {
   ErpProposalItem,
   ErpProposalStatus,
 } from '../../db/types';
+import fs from 'fs';
 import type { GcOrcamentoWriteRequest, GcOrcamentoWriteResult } from './gestaoclick-orcamento-write';
 import { gcExportNetworkBlocked, gcProposalExportEnabled, postOrPutGestaoClickOrcamento } from './gestaoclick-orcamento-write';
 import { getEffectiveGestaoClickCredentials } from './gestaoclick-client';
 import { gestaoClickFetch } from './gestaoclick-http';
+
+/** Leitura do GC sem resposta utilizável (erro, 429, timeout). Não é "não existe". */
+export class GcReadIndeterminate extends Error {
+  constructor(message = 'leitura indeterminada') {
+    super(message);
+    this.name = 'GcReadIndeterminate';
+  }
+}
+
+const GC_GET_TIMEOUT_MS = 8000;
+const GC_MAX_PER_SECOND = 3;
+const gcReadTimes: number[] = [];
+
+export function assertGcApiHttps(url: string): void {
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    throw new GcReadIndeterminate('GESTAOCLICK_API_URL inválida');
+  }
+  if (parsed.protocol !== 'https:') throw new GcReadIndeterminate('GESTAOCLICK_API_URL precisa ser https');
+}
+
+async function paceGcRead(): Promise<void> {
+  const now = Date.now();
+  while (gcReadTimes.length && now - gcReadTimes[0] >= 1000) gcReadTimes.shift();
+  if (gcReadTimes.length >= GC_MAX_PER_SECOND) {
+    const wait = 1000 - (now - gcReadTimes[0]) + 1;
+    await new Promise((resolve) => setTimeout(resolve, wait));
+  }
+  gcReadTimes.push(Date.now());
+}
+
+export function gcPageCount(json: unknown): number {
+  const meta = json && typeof json === 'object' ? (json as { meta?: { total_paginas?: unknown } }).meta : undefined;
+  const pages = Number(meta?.total_paginas || 1);
+  if (!Number.isFinite(pages) || pages < 1) return 1;
+  return Math.min(Math.floor(pages), 250);
+}
 
 export { gcProposalExportEnabled };
 
@@ -150,6 +190,8 @@ export interface GcExportDirectory {
   findClientesByCnpj(digits: string): Promise<GcClienteHit[]>;
   findClientesByNome(nome: string): Promise<GcClienteHit[]>;
   findOrcamentoByCodigo(codigo: string): Promise<GcOrcamentoHit | null>;
+  findOrcamentoByCodigoECliente(codigo: string, clienteId: string): Promise<GcOrcamentoHit | null>;
+  getOrcamento(id: string): Promise<GcOrcamentoHit | null>;
   getProduto(id: string): Promise<GcItemHit | null>;
   getServico(id: string): Promise<GcItemHit | null>;
   findProdutosByCodigo(codigo: string): Promise<GcItemHit[]>;
@@ -201,22 +243,37 @@ export function parseGcCodeList(raw: string | undefined): Set<string> {
   );
 }
 
-export function parseGcExportCliArgs(argv: string[]): {
+export interface GcExportCliArgs {
   file: string;
   apply: boolean;
+  persistDb: boolean;
   only: Set<string>;
   exclude: Set<string>;
-} {
+  error: string | null;
+}
+
+export function parseGcExportCliArgs(argv: string[]): GcExportCliArgs {
   const fileAt = argv.indexOf('--file');
-  const file = fileAt >= 0 ? String(argv[fileAt + 1] || '') : '';
-  const read = (flag: string) => {
+  const file = fileAt >= 0 && argv[fileAt + 1] && !argv[fileAt + 1].startsWith('--') ? argv[fileAt + 1] : '';
+  const read = (flag: string): { values: Set<string>; error: string | null } => {
     const at = argv.indexOf(flag);
-    if (at < 0) return new Set<string>();
+    if (at < 0) return { values: new Set<string>(), error: null };
     const raw = argv[at + 1];
-    if (!raw || raw.startsWith('--')) return new Set<string>();
-    return parseGcCodeList(raw);
+    if (!raw || raw.startsWith('--')) return { values: new Set<string>(), error: `${flag} exige uma lista de códigos` };
+    const values = parseGcCodeList(raw);
+    if (!values.size) return { values, error: `${flag} exige uma lista de códigos` };
+    return { values, error: null };
   };
-  return { file, apply: argv.includes('--apply'), only: read('--only'), exclude: read('--exclude') };
+  const only = read('--only');
+  const exclude = read('--exclude');
+  return {
+    file,
+    apply: argv.includes('--apply'),
+    persistDb: argv.includes('--persist-db'),
+    only: only.values,
+    exclude: exclude.values,
+    error: only.error || exclude.error,
+  };
 }
 
 /** Uma busca por chave nesta execução. */
@@ -225,6 +282,8 @@ export function createGcExportLookupCache(directory: GcExportDirectory): GcExpor
   const cnpjs = new Map<string, Promise<GcClienteHit[]>>();
   const nomes = new Map<string, Promise<GcClienteHit[]>>();
   const orcamentos = new Map<string, Promise<GcOrcamentoHit | null>>();
+  const orcamentosCliente = new Map<string, Promise<GcOrcamentoHit | null>>();
+  const orcamentoPorId = new Map<string, Promise<GcOrcamentoHit | null>>();
   const produtos = new Map<string, Promise<GcItemHit | null>>();
   const servicos = new Map<string, Promise<GcItemHit | null>>();
   const produtoCodigos = new Map<string, Promise<GcItemHit[]>>();
@@ -269,6 +328,24 @@ export function createGcExportLookupCache(directory: GcExportDirectory): GcExpor
       }
       return pending;
     },
+    findOrcamentoByCodigoECliente(codigo, clienteId) {
+      const key = `${String(codigo || '').trim()}|${String(clienteId || '').trim()}`;
+      let pending = orcamentosCliente.get(key);
+      if (!pending) {
+        pending = directory.findOrcamentoByCodigoECliente(codigo, clienteId);
+        orcamentosCliente.set(key, pending);
+      }
+      return pending;
+    },
+    getOrcamento(id) {
+      const key = `id:${String(id || '').trim()}`;
+      let pending = orcamentoPorId.get(key);
+      if (!pending) {
+        pending = directory.getOrcamento(id);
+        orcamentoPorId.set(key, pending);
+      }
+      return pending;
+    },
     getProduto: (id) => cachedItem(produtos, `id:${id}`, () => directory.getProduto(id)),
     getServico: (id) => cachedItem(servicos, `id:${id}`, () => directory.getServico(id)),
     findProdutosByCodigo: (codigo) => cachedList(produtoCodigos, codigo, () => directory.findProdutosByCodigo(codigo)),
@@ -305,6 +382,8 @@ export function offlineGcExportDirectory(): GcExportDirectory {
     findClientesByCnpj: async () => [],
     findClientesByNome: async () => [],
     findOrcamentoByCodigo: async () => null,
+    findOrcamentoByCodigoECliente: async () => null,
+    getOrcamento: async () => null,
     getProduto: async () => null,
     getServico: async () => null,
     findProdutosByCodigo: async () => [],
@@ -334,12 +413,18 @@ function rowsOf(json: unknown): Record<string, unknown>[] {
   return [];
 }
 
-async function gcGetJson(path: string): Promise<unknown | null> {
-  if (gcExportNetworkBlocked()) return null;
+type GcGet = { kind: 'data'; json: unknown } | { kind: 'absent' };
+
+async function gcGetJson(path: string): Promise<GcGet> {
+  if (gcExportNetworkBlocked()) throw new GcReadIndeterminate('leitura bloqueada neste ambiente');
   const creds = getEffectiveGestaoClickCredentials();
-  if (!creds?.accessToken || !creds.secretAccessToken) return null;
+  if (!creds?.accessToken || !creds.secretAccessToken) throw new GcReadIndeterminate('credenciais ausentes');
   const base = (creds.apiBaseUrl || 'https://api.gestaoclick.com/api').replace(/\/+$/, '');
+  assertGcApiHttps(base);
   const clean = path.startsWith('/') ? path : `/${path}`;
+  await paceGcRead();
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), GC_GET_TIMEOUT_MS);
   try {
     const res = await gestaoClickFetch(`${base}${clean}`, {
       method: 'GET',
@@ -348,59 +433,89 @@ async function gcGetJson(path: string): Promise<unknown | null> {
         'secret-access-token': creds.secretAccessToken,
         Accept: 'application/json',
       },
+      signal: controller.signal,
     });
-    if (!res.ok) return null;
-    return await res.json();
+    if (res.status === 404) return { kind: 'absent' };
+    if (res.status === 429 || res.status >= 500 || !res.ok) {
+      throw new GcReadIndeterminate(`HTTP ${res.status}`);
+    }
+    return { kind: 'data', json: await res.json() };
   } catch (err) {
-    console.error('[gc-export] leitura', sanitizeGcExportMessage(err instanceof Error ? err.message : String(err)));
-    return null;
+    if (err instanceof GcReadIndeterminate) throw err;
+    const message = err instanceof Error ? err.message : 'falha de leitura';
+    console.error('[gc-export] leitura', sanitizeGcExportMessage(message));
+    throw new GcReadIndeterminate(message);
+  } finally {
+    clearTimeout(timer);
   }
+}
+
+function withPage(path: string, page: number): string {
+  if (page <= 1) return path;
+  return `${path}${path.includes('?') ? '&' : '?'}pagina=${page}`;
+}
+
+async function gcListAll(path: string): Promise<Record<string, unknown>[]> {
+  const first = await gcGetJson(withPage(path, 1));
+  if (first.kind === 'absent') return [];
+  const rows = rowsOf(first.json);
+  const pages = gcPageCount(first.json);
+  for (let page = 2; page <= pages; page++) {
+    const next = await gcGetJson(withPage(path, page));
+    if (next.kind === 'absent') throw new GcReadIndeterminate('página seguinte ausente');
+    rows.push(...rowsOf(next.json));
+  }
+  return rows;
 }
 
 /** GET reais. Não é usado nos testes: o CLI recebe um diretório falso. */
 export function liveGcExportDirectory(): GcExportDirectory {
   return {
     async getCliente(id) {
-      const json = await gcGetJson(`/clientes/${encodeURIComponent(id)}`);
-      return clienteHit(rowsOf(json)[0]);
+      const got = await gcGetJson(`/clientes/${encodeURIComponent(id)}`);
+      return got.kind === 'absent' ? null : clienteHit(rowsOf(got.json)[0]);
     },
     async findClientesByCnpj(digits) {
-      const json = await gcGetJson(`/clientes?cpf_cnpj=${encodeURIComponent(digits)}`);
-      return rowsOf(json).map((row) => clienteHit(row)).filter((hit): hit is GcClienteHit => Boolean(hit));
+      const rows = await gcListAll(`/clientes?cpf_cnpj=${encodeURIComponent(digits)}`);
+      return rows.map((row) => clienteHit(row)).filter((hit): hit is GcClienteHit => Boolean(hit));
     },
     async findClientesByNome(nome) {
-      const json = await gcGetJson(`/clientes?nome=${encodeURIComponent(nome)}`);
-      return rowsOf(json).map((row) => clienteHit(row)).filter((hit): hit is GcClienteHit => Boolean(hit));
+      const rows = await gcListAll(`/clientes?nome=${encodeURIComponent(nome)}`);
+      return rows.map((row) => clienteHit(row)).filter((hit): hit is GcClienteHit => Boolean(hit));
     },
     async findOrcamentoByCodigo(codigo) {
-      const json = await gcGetJson(`/orcamentos?codigo=${encodeURIComponent(codigo)}`);
-      const row = rowsOf(json).find((item) => String(item.codigo || '').trim() === codigo);
-      if (!row) return null;
-      const id = String(row.id || '').trim();
-      if (!id) return null;
-      const clienteId = String(row.cliente_id || '').trim();
-      return { id, codigo: String(row.codigo || codigo), clienteId: clienteId || null };
+      return orcamentoFromRows(await gcListAll(`/orcamentos?codigo=${encodeURIComponent(codigo)}`), codigo, null);
+    },
+    async findOrcamentoByCodigoECliente(codigo, clienteId) {
+      return orcamentoFromRows(await gcListAll(`/orcamentos?codigo=${encodeURIComponent(codigo)}`), codigo, clienteId);
+    },
+    async getOrcamento(id) {
+      const got = await gcGetJson(`/orcamentos/${encodeURIComponent(id)}`);
+      if (got.kind === 'absent') return null;
+      return orcamentoFromRows(rowsOf(got.json), null, null);
     },
     async getProduto(id) {
-      return itemHit(rowsOf(await gcGetJson(`/produtos/${encodeURIComponent(id)}`))[0]);
+      const got = await gcGetJson(`/produtos/${encodeURIComponent(id)}`);
+      return got.kind === 'absent' ? null : itemHit(rowsOf(got.json)[0]);
     },
     async getServico(id) {
-      return itemHit(rowsOf(await gcGetJson(`/servicos/${encodeURIComponent(id)}`))[0]);
+      const got = await gcGetJson(`/servicos/${encodeURIComponent(id)}`);
+      return got.kind === 'absent' ? null : itemHit(rowsOf(got.json)[0]);
     },
     async findProdutosByCodigo(codigo) {
-      return itemHits(await gcGetJson(`/produtos?codigo=${encodeURIComponent(codigo)}`));
+      return itemHits(await gcListAll(`/produtos?codigo=${encodeURIComponent(codigo)}`));
     },
     async findServicosByCodigo(codigo) {
-      return itemHits(await gcGetJson(`/servicos?codigo=${encodeURIComponent(codigo)}`));
+      return itemHits(await gcListAll(`/servicos?codigo=${encodeURIComponent(codigo)}`));
     },
     async findProdutosByCodigoBarra(codigo) {
-      return itemHits(await gcGetJson(`/produtos?codigo_barra=${encodeURIComponent(codigo)}`));
+      return itemHits(await gcListAll(`/produtos?codigo_barra=${encodeURIComponent(codigo)}`));
     },
     async findProdutosByNome(nome) {
-      return itemHits(await gcGetJson(`/produtos?nome=${encodeURIComponent(nome)}`));
+      return itemHits(await gcListAll(`/produtos?nome=${encodeURIComponent(nome)}`));
     },
     async findServicosByNome(nome) {
-      return itemHits(await gcGetJson(`/servicos?nome=${encodeURIComponent(nome)}`));
+      return itemHits(await gcListAll(`/servicos?nome=${encodeURIComponent(nome)}`));
     },
   };
 }
@@ -418,7 +533,20 @@ function itemHit(row: Record<string, unknown> | null | undefined): GcItemHit | n
 }
 
 function itemHits(json: unknown): GcItemHit[] {
-  return rowsOf(json).map((row) => itemHit(row)).filter((hit): hit is GcItemHit => Boolean(hit));
+  const rows = Array.isArray(json) ? (json as Record<string, unknown>[]) : rowsOf(json);
+  return rows.map((row) => itemHit(row)).filter((hit): hit is GcItemHit => Boolean(hit));
+}
+
+function orcamentoFromRows(rows: Record<string, unknown>[], codigo: string | null, clienteId: string | null): GcOrcamentoHit | null {
+  const row = rows.find((item) => {
+    const codeOk = codigo == null || String(item.codigo || '').trim() === codigo;
+    const clientOk = clienteId == null || String(item.cliente_id || '').trim() === clienteId;
+    return codeOk && clientOk && String(item.id || '').trim();
+  });
+  if (!row) return null;
+  const id = String(row.id || '').trim();
+  const client = String(row.cliente_id || '').trim();
+  return { id, codigo: String(row.codigo || codigo || ''), clienteId: client || null };
 }
 
 export async function resolveGcClienteForProposal(
@@ -427,15 +555,21 @@ export async function resolveGcClienteForProposal(
   directory: GcExportDirectory
 ): Promise<GcClienteResolution> {
   const fromCompany = String(proposal.companyId || '').match(/^comp-gc-(\d+)$/);
+  let compGcUnconfirmed = false;
   if (fromCompany) {
     const confirmed = await directory.getCliente(fromCompany[1]);
     if (confirmed?.id) return { clienteId: confirmed.id, metodo: 'comp-gc', motivo: null };
+    compGcUnconfirmed = true;
   }
   const digits = [cnpjDigitsOf(company?.cnpj), cnpjDigitsOf(proposal.companyCnpj)].filter((value, index, all) => value && all.indexOf(value) === index);
-  for (const cnpj of digits) {
-    const found = (await directory.findClientesByCnpj(cnpj)).filter((hit) => hit.cnpjDigits === cnpj);
-    if (found.length === 1) return { clienteId: found[0].id, metodo: 'cnpj', motivo: null };
+  if (digits.length) {
+    for (const cnpj of digits) {
+      const found = (await directory.findClientesByCnpj(cnpj)).filter((hit) => hit.cnpjDigits === cnpj);
+      if (found.length === 1) return { clienteId: found[0].id, metodo: 'cnpj', motivo: null };
+    }
+    return { clienteId: null, metodo: null, motivo: 'cliente_nao_encontrado' };
   }
+  if (compGcUnconfirmed) return { clienteId: null, metodo: null, motivo: 'cliente_nao_encontrado' };
   const names = [company?.name, proposal.companyName]
     .map((name) => String(name || '').trim())
     .filter((name, index, all) => name && all.findIndex((other) => normalizeGcClienteNome(other) === normalizeGcClienteNome(name)) === index);
@@ -550,7 +684,7 @@ export async function resolveGcItemsForProposal(
 export async function buildGcExportPreview(
   proposals: ErpCommercialProposal[],
   directory: GcExportDirectory,
-  opts: { only?: Set<string>; exclude?: Set<string>; catalog?: GcCatalogRef[] } = {}
+  opts: { only?: Set<string>; exclude?: Set<string>; catalog?: GcCatalogRef[]; companies?: Array<{ id?: string | null; name?: string | null; cnpj?: string | null }> } = {}
 ): Promise<GcExportPreviewRow[]> {
   const only = opts.only || new Set<string>();
   const exclude = opts.exclude || new Set<string>();
@@ -584,8 +718,20 @@ export async function buildGcExportPreview(
       rows.push({ ...base, acao: 'SKIP', pulada: true, motivo: 'id do GestãoClick já visto nesta carga' });
       continue;
     }
-    const itens = await resolveGcItemsForProposal(proposal, opts.catalog || [], directory);
-    const resolved = await resolveGcClienteForProposal(proposal, null, directory);
+    const company = (opts.companies || []).find((entry) => entry.id && entry.id === proposal.companyId)
+      || (proposal.companyName || proposal.companyCnpj ? { name: proposal.companyName, cnpj: proposal.companyCnpj } : null);
+    let itens: GcItemLink[] = [];
+    let resolved: GcClienteResolution;
+    try {
+      itens = await resolveGcItemsForProposal(proposal, opts.catalog || [], directory);
+      resolved = await resolveGcClienteForProposal(proposal, company, directory);
+    } catch (err) {
+      if (err instanceof GcReadIndeterminate) {
+        rows.push({ ...base, acao: 'SKIP', pulada: true, motivo: 'leitura_indeterminada' });
+        continue;
+      }
+      throw err;
+    }
     if (!resolved.clienteId) {
       rows.push({ ...base, itens, acao: 'SKIP', pulada: true, motivo: 'cliente_nao_encontrado' });
       continue;
@@ -944,6 +1090,9 @@ export async function runProposalGcExport(
     clienteMetodo?: GcClienteMetodo | null;
     omitCodigo?: boolean;
     codeMap?: ErpProposalGcExportState['codeMap'];
+    persistDb?: boolean;
+    forceMethod?: 'POST' | 'PUT';
+    forceOrcamentoId?: string | null;
   } = {}
 ): Promise<GcExportRunResult> {
   const proposal = store.getProposal(proposalId);
@@ -961,10 +1110,12 @@ export async function runProposalGcExport(
     omitCodigo: opts.omitCodigo === true || lookups.omitCodigo === true,
   });
   if (opts.dryRun) return { action: 'DRY_RUN', payload };
-  const orcamentoId = knownGcOrcamentoId(proposal);
+  const method = opts.forceMethod || (knownGcOrcamentoId(proposal) ? 'PUT' : 'POST');
+  const orcamentoId = method === 'PUT' ? (opts.forceMethod ? opts.forceOrcamentoId || null : knownGcOrcamentoId(proposal)) : null;
+  if (method === 'PUT' && !orcamentoId) return { action: 'SKIP' };
   const req: GcOrcamentoWriteRequest = {
-    method: orcamentoId ? 'PUT' : 'POST',
-    path: orcamentoId ? `/orcamentos/${encodeURIComponent(orcamentoId)}` : '/orcamentos',
+    method,
+    path: method === 'PUT' && orcamentoId ? `/orcamentos/${encodeURIComponent(orcamentoId)}` : '/orcamentos',
     body: payload,
   };
   const transport = opts.transport || transportOverride || postOrPutGestaoClickOrcamento;
@@ -986,7 +1137,7 @@ export async function runProposalGcExport(
     console.error('[gc-export] falha ao registrar a tentativa', sanitizeGcExportMessage(err instanceof Error ? err.message : String(err)));
   }
   const saved = store.getProposal(proposal.id) || proposal;
-  await persistMarker(saved);
+  if (opts.persistDb) await persistMarker(saved);
   return { action: result.ok ? 'SYNCED' : 'FAILED', payload, state: applied.state };
 }
 
@@ -1038,10 +1189,80 @@ export async function reprocessProposalGcExports(
   return out;
 }
 
+export interface GcCargaProof {
+  proposalId: string;
+  stiCode: string;
+  gcId: string;
+  clienteId: string;
+}
+
+export interface GcWriteLookup<T> {
+  status: 'ok' | 'indeterminate';
+  value: T | null;
+}
+
+export function decideGcOrcamentoWrite(input: {
+  provedGcId: string | null;
+  inputOrcamentoId: string | null;
+  byCodigoCliente: GcWriteLookup<GcOrcamentoHit>;
+  verifiedProof: GcWriteLookup<GcOrcamentoHit>;
+}): { action: 'POST' | 'PUT' | 'SKIP'; orcamentoId: string | null; motivo: string | null } {
+  void input.inputOrcamentoId;
+  if (input.byCodigoCliente.status === 'indeterminate' || input.verifiedProof.status === 'indeterminate') {
+    return { action: 'SKIP', orcamentoId: null, motivo: 'leitura_indeterminada' };
+  }
+  const found = input.byCodigoCliente.value;
+  const verified = input.verifiedProof.value;
+  if (input.provedGcId && verified?.id === input.provedGcId) {
+    return { action: 'PUT', orcamentoId: input.provedGcId, motivo: null };
+  }
+  if (input.provedGcId && found?.id === input.provedGcId) {
+    return { action: 'PUT', orcamentoId: input.provedGcId, motivo: null };
+  }
+  if (found) return { action: 'SKIP', orcamentoId: null, motivo: 'orcamento_ja_existe' };
+  return { action: 'POST', orcamentoId: null, motivo: null };
+}
+
+export function proofsFromResultFile(raw: unknown): GcCargaProof[] {
+  if (!raw || typeof raw !== 'object') return [];
+  const rec = raw as { proofs?: GcCargaProof[]; results?: Array<{ id?: string; action?: string; state?: ErpProposalGcExportState }> };
+  if (Array.isArray(rec.proofs) && rec.proofs.length) {
+    return rec.proofs.filter((proof) => proof && proof.proposalId && proof.gcId);
+  }
+  const out: GcCargaProof[] = [];
+  for (const row of rec.results || []) {
+    if (row?.action !== 'SYNCED' || !row.id) continue;
+    const gcId = String(row.state?.orcamentoId || row.state?.codeMap?.gcId || '').trim();
+    if (!gcId) continue;
+    out.push({
+      proposalId: String(row.id),
+      stiCode: String(row.state?.codeMap?.stiCode || ''),
+      gcId,
+      clienteId: String(row.state?.clienteId || ''),
+    });
+  }
+  return out;
+}
+
+export function writeGcExportResultFile(file: string, data: unknown): void {
+  const tmp = `${file}.${process.pid}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(data, null, 2), { mode: 0o600 });
+  fs.chmodSync(tmp, 0o600);
+  fs.renameSync(tmp, file);
+  fs.chmodSync(file, 0o600);
+}
+
 export async function applyGcExportPreview(
   rows: GcExportPreviewRow[],
   proposals: ErpCommercialProposal[],
-  opts: { transport?: GcExportTransport; now?: Date } = {}
+  opts: {
+    transport?: GcExportTransport;
+    now?: Date;
+    directory?: GcExportDirectory;
+    proofs?: GcCargaProof[];
+    persistDb?: boolean;
+    onProgress?: (snapshot: { proofs: GcCargaProof[]; results: Array<GcExportRunResult & { id: string; motivo: string | null }> }) => void;
+  } = {}
 ): Promise<Array<GcExportRunResult & { id: string; motivo: string | null }>> {
   const byId = new Map(proposals.map((proposal) => [proposal.id, proposal]));
   const byRow = new Map(rows.map((row) => [row.id, row]));
@@ -1064,10 +1285,39 @@ export async function applyGcExportPreview(
       found.gestaoClickOrcamentoId = orcamentoId;
     },
   };
+  const proofs = [...(opts.proofs || [])];
   const out: Array<GcExportRunResult & { id: string; motivo: string | null }> = [];
+  const snapshot = () => opts.onProgress?.({ proofs, results: out });
   for (const row of rows) {
     if (row.pulada || !row.clienteId) {
       out.push({ id: row.id, action: 'SKIP', motivo: row.motivo || 'cliente_nao_encontrado' });
+      snapshot();
+      continue;
+    }
+    const proof = proofs.find((item) => item.proposalId === row.id) || null;
+    let decision: { action: 'POST' | 'PUT' | 'SKIP'; orcamentoId: string | null; motivo: string | null };
+    if (!opts.directory) {
+      decision = row.orcamentoId && proof?.gcId === row.orcamentoId
+        ? { action: 'PUT', orcamentoId: row.orcamentoId, motivo: null }
+        : { action: 'POST', orcamentoId: null, motivo: null };
+    } else {
+      try {
+        const found = await opts.directory.findOrcamentoByCodigoECliente(row.code, row.clienteId);
+        const verified = proof ? await opts.directory.getOrcamento(proof.gcId) : null;
+        decision = decideGcOrcamentoWrite({
+          provedGcId: proof?.gcId || null,
+          inputOrcamentoId: knownGcOrcamentoId(byId.get(row.id) || { id: row.id } as ErpCommercialProposal),
+          byCodigoCliente: { status: 'ok', value: found },
+          verifiedProof: { status: 'ok', value: verified },
+        });
+      } catch (err) {
+        if (!(err instanceof GcReadIndeterminate)) throw err;
+        decision = { action: 'SKIP', orcamentoId: null, motivo: 'leitura_indeterminada' };
+      }
+    }
+    if (decision.action === 'SKIP') {
+      out.push({ id: row.id, action: 'SKIP', motivo: decision.motivo });
+      snapshot();
       continue;
     }
     const res = await runProposalGcExport(store, row.id, {
@@ -1077,14 +1327,29 @@ export async function applyGcExportPreview(
       clienteId: row.clienteId,
       clienteMetodo: row.metodo,
       omitCodigo: row.conflitoNumero,
+      persistDb: opts.persistDb === true,
+      forceMethod: decision.action,
+      forceOrcamentoId: decision.orcamentoId,
       codeMap: {
         stiCode: row.code,
         gcCode: null,
-        gcId: row.orcamentoId,
+        gcId: decision.orcamentoId,
         conflitoNumero: row.conflitoNumero,
       },
     });
+    if (res.action === 'SYNCED' && res.state?.orcamentoId) {
+      const next: GcCargaProof = {
+        proposalId: row.id,
+        stiCode: row.code,
+        gcId: String(res.state.orcamentoId),
+        clienteId: row.clienteId,
+      };
+      const at = proofs.findIndex((item) => item.proposalId === row.id);
+      if (at >= 0) proofs[at] = next;
+      else proofs.push(next);
+    }
     out.push({ id: row.id, motivo: row.motivo, ...res });
+    snapshot();
   }
   return out;
 }
@@ -1094,19 +1359,24 @@ export async function runProposalGcExportCli(
   deps: { directory?: GcExportDirectory } = {}
 ): Promise<number> {
   const args = parseGcExportCliArgs(argv);
-  if (!args.file || args.file.startsWith('--')) {
+  if (args.error) {
+    console.error(args.error);
+    return 2;
+  }
+  if (!args.file) {
     console.log('Uso: npx tsx scripts/export-proposals-to-gestaoclick.ts --dry-run --file propostas.json [--exclude 4726,4730] [--only 4745]');
-    console.log('Sem --apply nada é enviado. A carga lê o JSON local e não abre o Neon.');
+    console.log('Sem --apply nada é enviado. A carga lê o JSON local e não abre o Neon. erp_proposals só é gravado com --persist-db.');
     return 0;
   }
-  const fs = await import('fs');
   const raw = JSON.parse(fs.readFileSync(args.file, 'utf8')) as ErpCommercialProposal[];
   const list = Array.isArray(raw) ? raw : [];
   const directory = createGcExportLookupCache(
     deps.directory || (gcExportNetworkBlocked() || !getEffectiveGestaoClickCredentials() ? offlineGcExportDirectory() : liveGcExportDirectory())
   );
   const rows = await buildGcExportPreview(list, directory, { only: args.only, exclude: args.exclude });
+  const dryFile = `${args.file}.gc-export-dry-run.json`;
   if (!args.apply) {
+    writeGcExportResultFile(dryFile, { dryRun: true, propostas: rows });
     console.log(JSON.stringify({ dryRun: true, propostas: rows }, null, 2));
     return 0;
   }
@@ -1118,10 +1388,23 @@ export async function runProposalGcExportCli(
     console.error('Recusado: --apply não envia ao GestãoClick a partir dos testes.');
     return 2;
   }
-  const proposals = list.map((proposal) => ({ ...proposal }));
-  const results = await applyGcExportPreview(rows, proposals, {});
   const outFile = `${args.file}.gc-export-result.json`;
-  fs.writeFileSync(outFile, JSON.stringify({ apply: true, propostas: rows, results, proposals }, null, 2));
+  let proofs: GcCargaProof[] = [];
+  if (fs.existsSync(outFile)) {
+    try {
+      proofs = proofsFromResultFile(JSON.parse(fs.readFileSync(outFile, 'utf8')));
+    } catch {
+      console.error('O arquivo de resultado anterior não pôde ser lido. Nada foi enviado.');
+      return 2;
+    }
+  }
+  const proposals = list.map((proposal) => ({ ...proposal }));
+  const results = await applyGcExportPreview(rows, proposals, {
+    directory,
+    proofs,
+    persistDb: args.persistDb,
+    onProgress: (snapshot) => writeGcExportResultFile(outFile, { apply: true, proofs: snapshot.proofs, results: snapshot.results, propostas: rows }),
+  });
   const failed = results.filter((row) => row.action === 'FAILED').length;
   console.log(JSON.stringify({
     apply: true,

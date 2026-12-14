@@ -17,15 +17,20 @@ import {
   proposalCameFromGestaoClick,
   reprocessProposalGcExports,
   applyGcExportPreview,
+  assertGcApiHttps,
   assessGcNumeroConflict,
   buildGcExportPreview,
   createGcExportLookupCache,
+  decideGcOrcamentoWrite,
+  GcReadIndeterminate,
+  parseGcExportCliArgs,
   resolveGcClienteForProposal,
   resolveGcItemForExport,
   resolveGcItemsForProposal,
   runProposalGcExport,
   runProposalGcExportCli,
   sanitizeGcExportMessage,
+  writeGcExportResultFile,
   type GcExportDirectory,
   setProposalGcExportAutoFlush,
   type ProposalGcExportStore,
@@ -370,6 +375,14 @@ function directoryFrom(seed: {
       const found = (seed.orcamentos || []).find((orcamento) => orcamento.codigo === codigo);
       return found ? { id: found.id, codigo: found.codigo, clienteId: found.clienteId } : null;
     },
+    async findOrcamentoByCodigoECliente(codigo, clienteId) {
+      const found = (seed.orcamentos || []).find((orcamento) => orcamento.codigo === codigo && orcamento.clienteId === clienteId);
+      return found ? { id: found.id, codigo: found.codigo, clienteId: found.clienteId } : null;
+    },
+    async getOrcamento(id) {
+      const found = (seed.orcamentos || []).find((orcamento) => orcamento.id === id);
+      return found ? { id: found.id, codigo: found.codigo, clienteId: found.clienteId } : null;
+    },
     getProduto: async () => null,
     getServico: async () => null,
     findProdutosByCodigo: async () => [],
@@ -403,12 +416,33 @@ test('resolvedor de cliente_id: comp-gc confirmado, CNPJ, nome exato, cache e n�
   await resolveGcClienteForProposal({ companyId: null, companyName: 'x', companyCnpj: '11222333000181' }, null, directory);
   assert.equal(counts.cnpj, 1);
 
-  const byName = await resolveGcClienteForProposal(
+  const nomeAntes = counts.nome;
+  const unconfirmed = await resolveGcClienteForProposal(
     { companyId: 'comp-gc-999', companyName: 'Cliente Exemplo Ltda', companyCnpj: '' },
     null,
     directory
   );
+  assert.equal(unconfirmed.motivo, 'cliente_nao_encontrado');
+  assert.equal(counts.nome, nomeAntes, 'comp-gc não confirmado não cai no nome');
+  const cnpjDiferente = await resolveGcClienteForProposal(
+    { companyId: null, companyName: 'Cliente Exemplo Ltda', companyCnpj: '99.999.999/0001-99' },
+    null,
+    directory
+  );
+  assert.equal(cnpjDiferente.motivo, 'cliente_nao_encontrado');
+  const byName = await resolveGcClienteForProposal(
+    { companyId: null, companyName: 'Cliente Exemplo Ltda', companyCnpj: '' },
+    { name: 'Cliente Exemplo LTDA', cnpj: '' },
+    directory
+  );
   assert.deepEqual(byName, { clienteId: '55', metodo: 'nome', motivo: null });
+  const byCompanyRecord = await resolveGcClienteForProposal(
+    { companyId: 'comp-local', companyName: 'Nome da proposta', companyCnpj: '' },
+    { name: 'Nome da proposta', cnpj: '11.222.333/0001-81' },
+    directory
+  );
+  assert.equal(byCompanyRecord.clienteId, '70');
+  assert.equal(byCompanyRecord.metodo, 'cnpj');
   const partial = await resolveGcClienteForProposal({ companyId: null, companyName: 'Cliente Exemplo', companyCnpj: '' }, null, directory);
   assert.equal(partial.motivo, 'cliente_nao_encontrado');
   const missing = await resolveGcClienteForProposal({ companyId: null, companyName: 'Ninguém', companyCnpj: '99.999.999/0001-99' }, null, directory);
@@ -594,4 +628,111 @@ test('produto e serviço: id confirmado, código, nome e item sem vínculo', asy
   assert.ok(preview[0].itens.some((item) => item.motivo === 'item_sem_vinculo' || item.gcId));
   const links = await resolveGcItemsForProposal(proposal({ id: 'prop-itens' }), [], directory);
   assert.ok(links.length >= 1);
+});
+
+test('rodar de novo não duplica: PUT só com prova da carga anterior', async () => {
+  const created: Array<{ id: string; codigo: string; clienteId: string }> = [];
+  const calls: string[] = [];
+  const base = directoryFrom({
+    clientes: [{ id: '55', nome: 'Cliente Exemplo LTDA', cnpjDigits: '00000000000191' }],
+  });
+  const directory: GcExportDirectory = {
+    ...base,
+    async findOrcamentoByCodigoECliente(codigo, clienteId) {
+      const found = created.find((orcamento) => orcamento.codigo === codigo && orcamento.clienteId === clienteId);
+      return found ? { id: found.id, codigo: found.codigo, clienteId: found.clienteId } : null;
+    },
+    async getOrcamento(id) {
+      const found = created.find((orcamento) => orcamento.id === id);
+      return found ? { id: found.id, codigo: found.codigo, clienteId: found.clienteId } : null;
+    },
+  };
+  const source = proposal({ id: 'prop-rerun', code: '4749', companyId: 'comp-gc-55' });
+  const rows = await buildGcExportPreview([source], directory);
+  assert.equal(rows[0].acao, 'CREATE');
+  const first = await applyGcExportPreview(rows, [source], {
+    directory,
+    proofs: [],
+    transport: async (req) => {
+      calls.push(req.method);
+      assert.equal(req.method, 'POST');
+      created.push({ id: '88100', codigo: '4749', clienteId: '55' });
+      return { ok: true, status: 201, id: '88100', codigo: '4749', message: 'criado' };
+    },
+  });
+  assert.equal(first[0].action, 'SYNCED');
+  const proved = { proposalId: 'prop-rerun', stiCode: '4749', gcId: '88100', clienteId: '55' };
+  const second = await applyGcExportPreview(rows, [{ ...source, gestaoClickOrcamentoId: 'do-arquivo' }], {
+    directory,
+    proofs: [proved],
+    transport: async (req) => {
+      calls.push(`${req.method} ${req.path}`);
+      assert.equal(req.method, 'PUT');
+      assert.equal(req.path, '/orcamentos/88100');
+      return { ok: true, status: 200, id: '88100', codigo: '4749', message: 'atualizado' };
+    },
+  });
+  assert.equal(second[0].action, 'SYNCED');
+  assert.deepEqual(calls, ['POST', 'PUT /orcamentos/88100']);
+  const hijack = decideGcOrcamentoWrite({
+    provedGcId: null,
+    inputOrcamentoId: 'do-arquivo',
+    byCodigoCliente: { status: 'ok', value: { id: 'do-arquivo', codigo: '4749', clienteId: '55' } },
+    verifiedProof: { status: 'ok', value: { id: 'do-arquivo', codigo: '4749', clienteId: '55' } },
+  });
+  assert.equal(hijack.action, 'SKIP');
+  assert.equal(hijack.motivo, 'orcamento_ja_existe');
+});
+
+test('falha de leitura é indeterminada e não vira ausência', async () => {
+  const base = directoryFrom({ clientes: [] });
+  const directory: GcExportDirectory = {
+    ...base,
+    async getCliente() {
+      throw new GcReadIndeterminate('HTTP 429');
+    },
+  };
+  const rows = await buildGcExportPreview(
+    [proposal({ id: 'prop-429', code: '4751', companyId: 'comp-gc-55' })],
+    directory
+  );
+  assert.equal(rows[0].motivo, 'leitura_indeterminada');
+  assert.equal(rows[0].pulada, true);
+  let called = 0;
+  const applied = await applyGcExportPreview(rows, [proposal({ id: 'prop-429', code: '4751', companyId: 'comp-gc-55' })], {
+    directory,
+    transport: async () => {
+      called += 1;
+      return { ok: true, status: 201, id: '1', message: 'nao' };
+    },
+  });
+  assert.equal(applied[0].action, 'SKIP');
+  assert.equal(called, 0);
+  const decision = decideGcOrcamentoWrite({
+    provedGcId: null,
+    inputOrcamentoId: null,
+    byCodigoCliente: { status: 'indeterminate', value: null },
+    verifiedProof: { status: 'ok', value: null },
+  });
+  assert.equal(decision.motivo, 'leitura_indeterminada');
+  assert.throws(() => assertGcApiHttps('http://api.gestaoclick.com/api'), GcReadIndeterminate);
+});
+
+test('--only e --exclude vazios são recusados e o resultado fica com permissão 600', async () => {
+  assert.equal(parseGcExportCliArgs(['--file', 'a.json', '--only']).error, '--only exige uma lista de códigos');
+  assert.equal(parseGcExportCliArgs(['--file', 'a.json', '--exclude', '--apply']).error, '--exclude exige uma lista de códigos');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gc-export-mode-'));
+  const file = path.join(dir, 'propostas.json');
+  fs.writeFileSync(file, JSON.stringify([proposal({ id: 'prop-mode', code: '4752', companyId: 'comp-gc-55' })]));
+  const empty = await runProposalGcExportCli(['--dry-run', '--file', file, '--only']);
+  assert.equal(empty, 2);
+  const code = await runProposalGcExportCli(['--dry-run', '--file', file, '--exclude', '4726'], {
+    directory: directoryFrom({ clientes: [{ id: '55', nome: 'Cliente Exemplo LTDA', cnpjDigits: '00000000000191' }] }),
+  });
+  assert.equal(code, 0);
+  const written = `${file}.gc-export-dry-run.json`;
+  assert.equal(fs.statSync(written).mode & 0o777, 0o600);
+  const manual = path.join(dir, 'manual.json');
+  writeGcExportResultFile(manual, { ok: true });
+  assert.equal(fs.statSync(manual).mode & 0o777, 0o600);
 });

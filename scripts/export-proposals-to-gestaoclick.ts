@@ -8,7 +8,8 @@
 //
 // --apply existe para o operador, fora dos testes, e usa as credenciais já
 // configuradas (GESTAOCLICK_ACCESS_TOKEN / GESTAOCLICK_SECRET_ACCESS_TOKEN).
-// Não rode --apply sem revisão do CISO.
+// GESTAOCLICK_API_URL precisa ser https. --only e --exclude exigem a lista.
+// erp_proposals só é atualizado com --persist-db. Não rode --apply sem o CISO.
 
 import { runProposalGcExportCli } from '../src/modules/erp/proposal-gc-export';
 
