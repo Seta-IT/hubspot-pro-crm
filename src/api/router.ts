@@ -54,6 +54,8 @@ import {
 import { currentStateRequestContext, runWithStateRequestContext } from '../db/state-request-context';
 import type { CrmDatabaseState } from '../db/types';
 import type { Deal } from '../db/types';
+import type { Company } from '../db/types';
+import { COMPANY_CRM_RELATION_KEYS, COMPANY_CRM_SCORING_KEYS } from '../modules/crm-access/carteira';
 import {
   countSetaDeskTickets,
   createSetaDeskPipeline,
@@ -247,7 +249,7 @@ import { TEMPLATE_BLOCK_LABELS } from '../modules/marketing/template-blocks';
 import type { SequenceExitRuleTrigger } from '../db/types';
 import { AiInsightsService } from '../modules/ai-insights/ai-insights-service';
 import nodemailer from 'nodemailer';
-import { STI_HUB_MODULES_LIST, canEditCrmContacts, canEditCrmDealsKanban, isModuleFullControl } from '../modules/erp/rbac-seed';
+import { STI_HUB_MODULES_LIST, canEditCrmContacts, canEditCrmDealsKanban, canEditRbacItems, isModuleFullControl } from '../modules/erp/rbac-seed';
 import { canAccessWebForms, mergeWebFormsActor, type WebFormsAction } from '../modules/web-forms/forms-rbac';
 import { isTruthyConsent, missingRequiredFields, sanitizeFormValues } from '../modules/web-forms/form-fields';
 import { notifyCommercialOfFormSubmission } from '../modules/web-forms/notify-commercial';
@@ -3598,6 +3600,7 @@ export class CrmApiRouter {
     this.sanitizeContactJournalUpserts(sanitizedJournal, query, ctx, resource);
     this.sanitizeDealJournalUpserts(sanitizedJournal, query, ctx, resource);
     this.sanitizePipelineJournalUpserts(sanitizedJournal, query, ctx, resource);
+    this.sanitizeEntityJournalUpserts(sanitizedJournal, query, ctx, resource);
     const deletionsDropped = this.sanitizeJournalDeletions(sanitizedJournal, query, ctx, resource, priv.allowed);
     const rec: { reconciled: boolean; appliedCount: number; fiscalDropped?: number; tombstoneBlocked?: number; deletionsDropped?: number } =
       this.repo.reconcileClientState(sanitizedJournal, { canIssueFiscalDocuments: priv.allowed });
@@ -3620,6 +3623,198 @@ export class CrmApiRouter {
       }
     }
     return rec;
+  }
+
+  /**
+   * CISO 14/12 (entidades): os demais cadastros do journal do navegador passam pelo mesmo portão que
+   * as exclusões (sanitizeJournalDeletions), agora com a edição por item da matriz RBAC:
+   *  - CRM: tarefas (carteira por linha), workflows, sequências e snippets;
+   *  - Chamados: tickets (módulo Chamados + filas NOC/SLA);
+   *  - ERP: contratos de locação, catálogo (produtos/serviços), fornecedores, funcionários, pedidos
+   *    de venda, OS e pedidos de compra;
+   *  - Empresas: CRM com edição em crm.companies (e carteira de empresas), OU ERP com edição em
+   *    erp.cadastros_clientes (só campos do cadastro: pontuação/relações do CRM ficam do servidor).
+   * Entrada sem permissão é descartada (200, lote segue) e auditada só com contagem por tipo; o eco
+   * idêntico (ou mais antigo) do que o servidor já tem nunca gera erro nem auditoria. Contexto
+   * interno, conta de serviço e chamada em processo sem HTTP: sem mudança.
+   */
+  private sanitizeEntityJournalUpserts(
+    journal: ClientDurableJournal,
+    query: Record<string, string | undefined>,
+    ctx: { trustedInternal: boolean; serviceAccount?: boolean },
+    resource: string
+  ): number {
+    const j = journal as unknown as Record<string, unknown>;
+    const RULES: Array<{ key: string; label: string; macro: 'CRM' | 'ERP' | 'CHAMADOS'; items: readonly string[] }> = [
+      { key: 'upsertedTasks', label: 'tarefas', macro: 'CRM', items: ['crm.contacts', 'crm.companies', 'crm.deals_kanban', 'crm.playbooks_meetings_sequences'] },
+      { key: 'upsertedWorkflows', label: 'workflows', macro: 'CRM', items: ['crm.automations_dag'] },
+      { key: 'upsertedSequences', label: 'sequencias', macro: 'CRM', items: ['crm.playbooks_meetings_sequences'] },
+      { key: 'upsertedSnippets', label: 'snippets', macro: 'CRM', items: ['crm.contacts', 'crm.companies', 'crm.deals_kanban', 'crm.playbooks_meetings_sequences', 'crm.marketing_campaigns'] },
+      { key: 'upsertedTickets', label: 'tickets', macro: 'CHAMADOS', items: ['chamados.filas_noc', 'chamados.sla_notas_os'] },
+      { key: 'upsertedContracts', label: 'contratos', macro: 'ERP', items: ['erp.contratos_locacoes'] },
+      { key: 'upsertedCatalogItems', label: 'catalogo', macro: 'ERP', items: ['erp.itens_produtos', 'erp.itens_servicos'] },
+      { key: 'upsertedSuppliers', label: 'fornecedores', macro: 'ERP', items: ['erp.cadastros_fornecedores'] },
+      { key: 'upsertedEmployees', label: 'funcionarios', macro: 'ERP', items: ['erp.cadastros_funcionarios'] },
+      { key: 'upsertedSalesOrders', label: 'pedidos-venda', macro: 'ERP', items: ['erp.vendas_pedidos'] },
+      { key: 'upsertedServiceOrders', label: 'os', macro: 'ERP', items: ['erp.ordens_servico'] },
+      { key: 'upsertedPurchaseOrders', label: 'pedidos-compra', macro: 'ERP', items: ['erp.estoque_cotacoes_compras'] },
+    ];
+    const present = RULES.filter((r) => Array.isArray(j[r.key]) && (j[r.key] as unknown[]).length > 0);
+    const companiesIn = Array.isArray(journal.upsertedCompanies) ? journal.upsertedCompanies : [];
+    if (present.length === 0 && companiesIn.length === 0) return 0;
+    if (ctx.trustedInternal || ctx.serviceAccount) return 0;
+    if (query._fromHttpBridge !== '1' && !query._sessionToken) return 0; // chamada em processo, sem HTTP
+
+    const token = query._sessionToken;
+    const sess = token && verifyStiHubSessionToken(token).valid ? this.repo.resolveSessionFromToken(token) : null;
+    const authed = sess && sess.authenticated && sess.mfaVerified && sess.user ? sess : null;
+    const mods = (authed?.moduleAccess || {}) as { crm?: boolean; erp?: boolean; chamados?: boolean };
+    const hasModule = (m: 'CRM' | 'ERP' | 'CHAMADOS') => (m === 'CRM' ? mods.crm === true : m === 'ERP' ? mods.erp === true : mods.chamados === true);
+    const canEdit = (m: 'CRM' | 'ERP' | 'CHAMADOS', items: readonly string[]) =>
+      Boolean(authed) && hasModule(m) && canEditRbacItems(authed!.user, authed!.effectiveActionGuards, authed!.role as never, m === 'ERP' ? 'ERP' : 'CRM', items);
+    const asTime = (v: unknown): number => {
+      const t = typeof v === 'string' ? Date.parse(v) : NaN;
+      return Number.isFinite(t) ? t : NaN;
+    };
+    // Eco do servidor (idêntico, ou mais antigo, logo sem efeito): nunca conta como tentativa.
+    const isNoop = (cur: Record<string, unknown> | undefined, inc: Record<string, unknown>): boolean => {
+      if (!cur) return false;
+      if (journalRecordMatches(cur, inc)) return true;
+      const a = asTime(inc.updatedAt);
+      const b = asTime(cur.updatedAt);
+      return Number.isFinite(a) && Number.isFinite(b) && a < b;
+    };
+    const state = this.repo.getState() as unknown as Record<string, unknown>;
+    const erp = this.repo.getErpState() as unknown as Record<string, unknown>;
+    const currentFor = (key: string): Array<Record<string, unknown>> => {
+      const pick = (src: Record<string, unknown>, name: string) => (Array.isArray(src[name]) ? (src[name] as Array<Record<string, unknown>>) : []);
+      switch (key) {
+        case 'upsertedTasks': return pick(state, 'tasks');
+        case 'upsertedWorkflows': return pick(state, 'workflows');
+        case 'upsertedSequences': return pick(state, 'sequences');
+        case 'upsertedSnippets': return pick(state, 'snippets');
+        case 'upsertedTickets': return pick(state, 'serviceTickets');
+        case 'upsertedContracts': return pick(erp, 'rentalContracts');
+        case 'upsertedCatalogItems': return pick(erp, 'catalog');
+        case 'upsertedSuppliers': return pick(erp, 'suppliers');
+        case 'upsertedEmployees': return pick(erp, 'employees');
+        case 'upsertedSalesOrders': return pick(erp, 'salesOrders');
+        case 'upsertedServiceOrders': return pick(erp, 'serviceOrders');
+        case 'upsertedPurchaseOrders': return pick(erp, 'purchaseOrders');
+        default: return [];
+      }
+    };
+    const findCur = (list: Array<Record<string, unknown>>, id: unknown) => {
+      const k = refKey(String(id ?? ''));
+      return k ? list.find((x) => refKey(String(x.id ?? '')) === k) : undefined;
+    };
+
+    const droppedBy: string[] = [];
+    let dropped = 0;
+    const note = (label: string, n: number) => {
+      if (n > 0) {
+        dropped += n;
+        droppedBy.push(label + '=' + n);
+      }
+    };
+
+    for (const rule of present) {
+      const list = j[rule.key] as Array<Record<string, unknown>>;
+      const cur = currentFor(rule.key);
+      if (!canEdit(rule.macro, rule.items)) {
+        note(rule.label, list.filter((inc) => inc && typeof inc === 'object' && !isNoop(findCur(cur, inc.id), inc)).length);
+        j[rule.key] = [];
+        continue;
+      }
+      if (rule.key === 'upsertedTasks') {
+        // Carteira por linha (mesma guarda de GET/PATCH /api/tasks): vínculos do registro e da entrada.
+        const guard = this.crmActivityRowGuard(query, ctx, {});
+        if (!guard.ok) {
+          note(rule.label, list.length);
+          j[rule.key] = [];
+          continue;
+        }
+        const kept: Array<Record<string, unknown>> = [];
+        let n = 0;
+        for (const inc of list) {
+          if (!inc || typeof inc !== 'object') continue;
+          const existing = findCur(cur, inc.id);
+          if (guard.restricted && (!guard.canSee(inc as CrmActivityRow) || (existing && !guard.canSee(existing as CrmActivityRow)))) {
+            if (!isNoop(existing, inc)) n++;
+            continue;
+          }
+          kept.push(inc);
+        }
+        note(rule.label, n);
+        j[rule.key] = kept;
+      }
+    }
+
+    // Empresas: CRM (crm.companies + carteira) ou ERP (cadastro de clientes), nunca só pelo módulo.
+    if (companiesIn.length > 0) {
+      const crmEdit = canEdit('CRM', ['crm.companies']);
+      const erpEdit = canEdit('ERP', ['erp.cadastros_clientes']);
+      if (!crmEdit && !erpEdit) {
+        const cur = this.repo.listCompanies() as unknown as Array<Record<string, unknown>>;
+        note('empresas', companiesIn.filter((inc) => inc && typeof inc === 'object' && !isNoop(findCur(cur, (inc as { id?: unknown }).id), inc as unknown as Record<string, unknown>)).length);
+        journal.upsertedCompanies = [];
+      } else {
+        const access = this.companyReadAccess(query, ctx);
+        const cur = this.repo.listCompanies() as unknown as Array<Record<string, unknown>>;
+        const kept: Company[] = [];
+        let n = 0;
+        for (const raw of companiesIn) {
+          if (!raw || typeof raw !== 'object' || typeof raw.id !== 'string' || !raw.id.trim()) continue;
+          const existing = findCur(cur, raw.id);
+          const echo = isNoop(existing, raw as unknown as Record<string, unknown>);
+          const full = Boolean(existing) && access.ok && access.view(String(existing!.id)) === 'full';
+          if (crmEdit && (!existing || full)) {
+            kept.push(raw);
+            continue;
+          }
+          if (erpEdit) {
+            // Cadastro do ERP: pontuação, atividade e relações do CRM continuam os do servidor.
+            const item = { ...raw } as unknown as Record<string, unknown>;
+            for (const k of [...COMPANY_CRM_SCORING_KEYS, ...COMPANY_CRM_RELATION_KEYS]) {
+              if (existing && existing[k] !== undefined) item[k] = existing[k];
+              else delete item[k];
+            }
+            const cp = { ...((item.customProperties as Record<string, unknown>) || {}) };
+            const curCp = ((existing && (existing.customProperties as Record<string, unknown>)) || {}) as Record<string, unknown>;
+            for (const k of Object.values(DEAL_ASSOC_KEYS)) {
+              if (curCp[k] !== undefined) cp[k] = curCp[k];
+              else delete cp[k];
+            }
+            item.customProperties = cp;
+            kept.push(item as unknown as Company);
+            continue;
+          }
+          if (!echo) n++;
+        }
+        note('empresas', n);
+        journal.upsertedCompanies = kept;
+      }
+    }
+
+    if (dropped > 0) {
+      try {
+        const sUser = authed?.user;
+        this.repo.appendSecurityAuditLog({
+          actorEmail: sUser ? String(sUser.email || 'desconhecido') : 'desconhecido',
+          actorName: sUser ? String(sUser.name || 'desconhecido') : 'desconhecido',
+          actorRole: authed?.role?.id || 'sessao',
+          action: 'JOURNAL_UPSERT_DENIED',
+          module: 'IAM_RBAC',
+          resource: ('journal ' + resource).slice(0, 200),
+          status: 'BLOCKED',
+          ipAddress: String(query._clientIp || 'sem-ip').slice(0, 64),
+          details: ('Journal: ' + dropped + ' registro(s) descartado(s) por falta de módulo/edição do item ou fora da carteira: ' + droppedBy.join(', ')).slice(0, 500),
+        });
+      } catch {
+        // auditoria nunca derruba a resposta
+      }
+    }
+    return dropped;
   }
 
   /**
@@ -7737,7 +7932,10 @@ export class CrmApiRouter {
           }
         }
 
-        if ((method === "PATCH" || method === "PUT") && /^\/api\/deals\/[^/]+$/.test(cleanPath)) {
+        if (
+          ((method === "PATCH" || method === "PUT") && /^\/api\/deals\/[^/]+$/.test(cleanPath)) ||
+          (method === "POST" && cleanPath === "/api/deals")
+        ) {
           if (!canEditCrmDealsKanban(resolvedSession.user, resolvedSession.effectiveActionGuards)) {
             this.repo.appendSecurityAuditLog({
               actorEmail: resolvedSession.user.email,
