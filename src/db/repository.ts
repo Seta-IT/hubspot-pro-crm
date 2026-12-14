@@ -214,6 +214,7 @@ export function buildDefaultSalesAgentServiceAccount(): StiHubServiceAccountReco
     allowedOperations: [
       'GET /api/erp/proposals',
       'POST /api/erp/proposals',
+      'PATCH /api/erp/proposals/:id (somente RASCUNHO criado pela conta)',
       'GET /api/erp/proposals/:id',
       'GET /api/erp/proposals/:id/acceptance-status',
       'GET /api/companies',

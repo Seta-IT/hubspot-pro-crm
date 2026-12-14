@@ -301,12 +301,14 @@ import {
   SALES_AGENT_CREATED_NOTE,
   SALES_AGENT_SERVICE_ID,
   SERVICE_CREATES_PER_DAY,
+  SERVICE_UPDATES_PER_DAY,
   SERVICE_LIST_DEFAULT_LIMIT,
   SERVICE_LIST_MAX_LIMIT,
   SERVICE_MAX_BODY_BYTES,
   SERVICE_RATE_PER_MINUTE,
 } from '../app/lib/service-account';
 import { isServiceAccountIdentity, PROPOSAL_LINK_APPROVABLE_STATUSES } from '../db/repository';
+import { checkSalesAgentDiscount, checkSalesAgentProposalEditable, sanitizeSalesAgentProposalPatch } from '../modules/erp/sales-agent-proposal-edit';
 import { validateProposalApprovalInput } from '../modules/erp/proposal-approval';
 import {
   buildSignedProposalUrl,
@@ -831,6 +833,7 @@ export const BRIDGE_RESERVED_KEYS = [
   '_sessionToken',
   '_svcBearer',
   '_svcTokenSha256',
+  '_svcActor',
   '_clientIp',
   '_origin',
   '_enrolledUsers',
@@ -2931,6 +2934,7 @@ export class CrmApiRouter {
   private readonly selfPasswordChangeLimiter = new SlidingWindowRateLimiter(5, 3600 * 1000);
   private readonly svcMinuteLimiter = new SlidingWindowRateLimiter(SERVICE_RATE_PER_MINUTE, 60 * 1000);
   private readonly svcDailyCreateLimiter = new SlidingWindowRateLimiter(SERVICE_CREATES_PER_DAY, 24 * 3600 * 1000);
+  private readonly svcDailyUpdateLimiter = new SlidingWindowRateLimiter(SERVICE_UPDATES_PER_DAY, 24 * 3600 * 1000);
   /** Limita a auditoria de tentativas NAO autenticadas por IP (evita inundar a trilha). */
   private readonly svcDeniedAuditLimiter = new SlidingWindowRateLimiter(20, 10 * 60 * 1000);
 
@@ -3008,9 +3012,38 @@ export class CrmApiRouter {
     if (route.kind === 'CREATE' && !this.svcDailyCreateLimiter.hit(tokenHash)) {
       return deny(429, 'SVC_DAILY_CREATE_LIMIT', 'Limite diário de criações da conta de serviço atingido.', true);
     }
-    const body = route.kind === 'CREATE' ? sanitizeSalesAgentCreateBody(route.resource, rawBody) : {};
+    let body: Record<string, unknown> = route.kind === 'CREATE' ? sanitizeSalesAgentCreateBody(route.resource, rawBody) : {};
+    let updateOutcome = '';
+    if (route.kind === 'UPDATE') {
+      // Edicao de proposta: so as CRIADAS pela conta, so RASCUNHO, nunca aceita/convertida/exportada,
+      // sem dono/numero/situacao, dentro da alcada de desconto (src/modules/erp/sales-agent-proposal-edit.ts).
+      if (!this.svcDailyUpdateLimiter.hit(tokenHash)) {
+        return deny(429, 'SVC_DAILY_UPDATE_LIMIT', 'Limite diário de edições da conta de serviço atingido.', true);
+      }
+      let ref = '';
+      try {
+        ref = decodeURIComponent(cleanPath.split('/')[4] || '');
+      } catch {
+        ref = '';
+      }
+      const parsedPatch = sanitizeSalesAgentProposalPatch(rawBody);
+      if (!parsedPatch.ok) return deny(parsedPatch.status, parsedPatch.code, parsedPatch.error, true);
+      const current = this.findProposalByRef(ref);
+      const gate = checkSalesAgentProposalEditable(current as unknown as Record<string, unknown> | undefined);
+      if (!gate.ok) return deny(gate.status, gate.code, gate.error, true);
+      const disc = checkSalesAgentDiscount(parsedPatch.patch, current as unknown as Record<string, unknown>);
+      if (!disc.ok) return deny(403, 'SVC_DISCOUNT_ABOVE_LIMIT', disc.error, true);
+      body = {
+        ...parsedPatch.patch,
+        expectedUpdatedAt: parsedPatch.expectedUpdatedAt,
+        versionChangeSummary: `Via ${SALES_AGENT_ACTOR_NAME}: alterou ${parsedPatch.fields.join(', ')}`.slice(0, 300),
+      };
+      updateOutcome = `atualizado=${String(current?.id || '?')}; campos=${parsedPatch.fields.join(',')}`;
+    }
 
     const internalQuery: Record<string, string | undefined> = {};
+    // Autor das versoes/historico = a conta de servico (valor fixo do servidor; _svcActor e chave reservada).
+    internalQuery._svcActor = SALES_AGENT_ACTOR_NAME;
     for (const k of ['search', 'q', 'companyId', 'lifecycleStage', 'industry']) {
       const v = query[k];
       if (typeof v === 'string' && v.length <= 120) internalQuery[k] = v;
@@ -3027,12 +3060,14 @@ export class CrmApiRouter {
       raw.status,
       route.kind === 'CREATE' && raw.status === 201
         ? `criado=${String(((raw.body as { data?: { id?: string } })?.data || {}).id || '?')}`
-        : 'ok',
+        : route.kind === 'UPDATE' && raw.status === 200
+          ? updateOutcome
+          : 'ok',
       ip,
       true
     );
 
-    if (this.isSingletonRepo && isPostgresEnabled() && route.kind === 'CREATE' && raw.status >= 200 && raw.status < 400) {
+    if (this.isSingletonRepo && isPostgresEnabled() && (route.kind === 'CREATE' || route.kind === 'UPDATE') && raw.status >= 200 && raw.status < 400) {
       const failed = await this.persistStateToPostgres();
       if (failed) return { status: failed.status, body: failed.body };
     }
@@ -4145,6 +4180,7 @@ export class CrmApiRouter {
   }
 
   private sessionActorName(query: Record<string, string | undefined>): string {
+    if (query._svcActor === SALES_AGENT_ACTOR_NAME && !query._sessionToken) return SALES_AGENT_ACTOR_NAME;
     const tok = query._sessionToken;
     if (tok) {
       const sess = this.repo.resolveSessionFromToken(tok);
