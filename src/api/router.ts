@@ -533,7 +533,7 @@ import {
 import { isProposalFollowupEnabled } from '../modules/deals/proposal-followup-config';
 import { dealLinkedProposalId, linkProposalToCrmDeal, wantsCreateCrmDeal } from '../modules/deals/create-deal-from-proposal';
 import { resolveProposalEmailLinks } from '../modules/deals/proposal-deal-link';
-import { sanitizeDealWriteBody } from '../modules/deals/deal-proposal-fields';
+import { checkDealPlacement, sanitizeDealWriteBody } from '../modules/deals/deal-proposal-fields';
 import { proposalOutcomeForStatus, syncDealStageForProposalStatus } from '../modules/deals/proposal-deal-stage-sync';
 import {
   getDefaultWonWorkflowStore,
@@ -8772,6 +8772,10 @@ export class CrmApiRouter {
           if (!body.title) {
             return { status: 400, body: { error: 'O campo "title" é obrigatório.' } };
           }
+          const placementCreate = checkDealPlacement(this.repo.listPipelines(), body as Record<string, unknown>, null);
+          if (!placementCreate.ok) {
+            return { status: 400, body: { error: placementCreate.error, code: placementCreate.code } };
+          }
           if (isClosedPipelineEntryBlocked(this.repo.listPipelines(), body as Record<string, unknown>, null)) {
             return { status: 400, body: { error: 'O funil Negócios Fechados é preenchido só pelo sistema, no ganho do negócio.', code: 'DEAL_PIPELINE_RESERVED' } };
           }
@@ -8896,6 +8900,10 @@ export class CrmApiRouter {
             return { status: 400, body: { error: 'Um negócio não pode ser movido para Negócios Fechados; o card é aberto pelo sistema no ganho.', code: 'DEAL_PIPELINE_RESERVED' } };
           }
 
+          const placementPatch = checkDealPlacement(this.repo.listPipelines(), body as Record<string, unknown>, existing);
+          if (!placementPatch.ok) {
+            return { status: 400, body: { error: placementPatch.error, code: placementPatch.code } };
+          }
           const stageChanging = body.stageId && body.stageId !== existing.stageId;
           // Número e Link da Proposta são somente leitura: o valor do servidor é preservado.
           const safePatch = sanitizeDealWriteBody(body as Record<string, unknown>, existing);
