@@ -16,9 +16,15 @@ import {
   planInitialGcExport,
   proposalCameFromGestaoClick,
   reprocessProposalGcExports,
+  applyGcExportPreview,
+  assessGcNumeroConflict,
+  buildGcExportPreview,
+  createGcExportLookupCache,
+  resolveGcClienteForProposal,
   runProposalGcExport,
   runProposalGcExportCli,
   sanitizeGcExportMessage,
+  type GcExportDirectory,
   setProposalGcExportAutoFlush,
   type ProposalGcExportStore,
 } from '../src/modules/erp/proposal-gc-export';
@@ -334,4 +340,155 @@ test('marcador na tabela só atualiza o JSON da exportação', async () => {
   assert.equal(calls[0].params[0], 'prop-sti-4745');
   assert.equal(calls[0].params[1], '88001');
   assert.equal(calls[0].sql.includes('DELETE'), false);
+});
+
+function directoryFrom(seed: {
+  clientes?: Array<{ id: string; nome: string; cnpjDigits?: string }>;
+  orcamentos?: Array<{ id: string; codigo: string; clienteId: string | null }>;
+  counts?: { getCliente: number; cnpj: number; nome: number; orcamento: number };
+}): GcExportDirectory {
+  const counts = seed.counts || { getCliente: 0, cnpj: 0, nome: 0, orcamento: 0 };
+  seed.counts = counts;
+  const clientes = seed.clientes || [];
+  return {
+    async getCliente(id) {
+      counts.getCliente += 1;
+      return clientes.find((cliente) => cliente.id === id) ? { id, nome: clientes.find((cliente) => cliente.id === id)!.nome, cnpjDigits: clientes.find((cliente) => cliente.id === id)!.cnpjDigits || '' } : null;
+    },
+    async findClientesByCnpj(digits) {
+      counts.cnpj += 1;
+      return clientes.filter((cliente) => cliente.cnpjDigits === digits).map((cliente) => ({ id: cliente.id, nome: cliente.nome, cnpjDigits: cliente.cnpjDigits || '' }));
+    },
+    async findClientesByNome() {
+      counts.nome += 1;
+      return clientes.map((cliente) => ({ id: cliente.id, nome: cliente.nome, cnpjDigits: cliente.cnpjDigits || '' }));
+    },
+    async findOrcamentoByCodigo(codigo) {
+      counts.orcamento += 1;
+      const found = (seed.orcamentos || []).find((orcamento) => orcamento.codigo === codigo);
+      return found ? { id: found.id, codigo: found.codigo, clienteId: found.clienteId } : null;
+    },
+  };
+}
+
+test('resolvedor de cliente_id: comp-gc confirmado, CNPJ, nome exato, cache e não encontrado', async () => {
+  const counts = { getCliente: 0, cnpj: 0, nome: 0, orcamento: 0 };
+  const directory = createGcExportLookupCache(directoryFrom({
+    counts,
+    clientes: [
+      { id: '55', nome: 'Cliente Exemplo LTDA', cnpjDigits: '00000000000191' },
+      { id: '70', nome: 'Outra Empresa', cnpjDigits: '11222333000181' },
+    ],
+  }));
+  const byCompany = await resolveGcClienteForProposal({ companyId: 'comp-gc-55', companyName: 'Ignorado', companyCnpj: '' }, null, directory);
+  assert.deepEqual(byCompany, { clienteId: '55', metodo: 'comp-gc', motivo: null });
+  await resolveGcClienteForProposal({ companyId: 'comp-gc-55', companyName: 'Ignorado' }, null, directory);
+  assert.equal(counts.getCliente, 1, 'o GET /clientes/55 entra no cache da execução');
+
+  const byCnpj = await resolveGcClienteForProposal(
+    { companyId: 'comp-local', companyName: 'Nome diferente', companyCnpj: '11.222.333/0001-81' },
+    null,
+    directory
+  );
+  assert.deepEqual(byCnpj, { clienteId: '70', metodo: 'cnpj', motivo: null });
+  await resolveGcClienteForProposal({ companyId: null, companyName: 'x', companyCnpj: '11222333000181' }, null, directory);
+  assert.equal(counts.cnpj, 1);
+
+  const byName = await resolveGcClienteForProposal(
+    { companyId: 'comp-gc-999', companyName: 'Cliente Exemplo Ltda', companyCnpj: '' },
+    null,
+    directory
+  );
+  assert.deepEqual(byName, { clienteId: '55', metodo: 'nome', motivo: null });
+  const partial = await resolveGcClienteForProposal({ companyId: null, companyName: 'Cliente Exemplo', companyCnpj: '' }, null, directory);
+  assert.equal(partial.motivo, 'cliente_nao_encontrado');
+  const missing = await resolveGcClienteForProposal({ companyId: null, companyName: 'Ninguém', companyCnpj: '99.999.999/0001-99' }, null, directory);
+  assert.equal(missing.motivo, 'cliente_nao_encontrado');
+  assert.equal(missing.clienteId, null);
+});
+
+test('conflito de número: outro cliente não força o código e o de/para fica no gestaoClickExport', async () => {
+  const directory = directoryFrom({
+    clientes: [{ id: '55', nome: 'Cliente Exemplo LTDA', cnpjDigits: '00000000000191' }],
+    orcamentos: [{ id: 'gc-old', codigo: '4745', clienteId: '99' }],
+  });
+  const conflict = await assessGcNumeroConflict('4745', '55', null, directory);
+  assert.deepEqual(conflict, { conflito: true, existingId: null });
+  const same = await assessGcNumeroConflict('4745', '99', null, directory);
+  assert.deepEqual(same, { conflito: false, existingId: 'gc-old' });
+
+  const payload = buildGcOrcamentoPayload(proposal({ id: 'prop-sti-4745', code: '4745' }), { clienteId: '55', omitCodigo: true });
+  assert.equal(payload.codigo, undefined);
+  assert.equal(payload.cliente_id, '55');
+  assert.equal(payload.loja_id, '118887');
+  assert.equal(String(payload.observacoes_interna).includes(SECRET), true);
+  assert.equal(String(payload.observacoes).includes(SECRET), false);
+
+  const rows = await buildGcExportPreview([proposal({ id: 'prop-sti-4745', code: '4745', companyId: 'comp-gc-55' })], directory);
+  assert.equal(rows[0].conflitoNumero, true);
+  assert.equal(rows[0].acao, 'CREATE');
+  assert.equal(rows[0].clienteId, '55');
+  assert.equal(rows[0].metodo, 'comp-gc');
+  assert.equal(rows[0].pulada, false);
+
+  const sent: Array<Record<string, unknown>> = [];
+  const results = await applyGcExportPreview(rows, [proposal({ id: 'prop-sti-4745', code: '4745', companyId: 'comp-gc-55' })], {
+    transport: async (req) => {
+      sent.push(req.body);
+      return { ok: true, status: 201, id: '88010', codigo: '4750', message: 'criado' };
+    },
+  });
+  assert.equal(results[0].action, 'SYNCED');
+  assert.equal(sent[0].codigo, undefined);
+  assert.equal(sent[0].cliente_id, '55');
+  assert.deepEqual(results[0].state?.codeMap, {
+    stiCode: '4745',
+    gcCode: '4750',
+    gcId: '88010',
+    conflitoNumero: true,
+  });
+});
+
+test('--exclude pula os códigos e o dry-run mostra cliente, método e motivo', async () => {
+  const directory = directoryFrom({
+    clientes: [{ id: '55', nome: 'Cliente Exemplo LTDA', cnpjDigits: '00000000000191' }],
+  });
+  const list = [
+    proposal({ id: 'p-4726', code: '4726', companyId: 'comp-gc-55' }),
+    proposal({ id: 'p-4745', code: '4745', companyId: 'comp-gc-55' }),
+    proposal({ id: 'p-gc', code: '4700', companyId: 'comp-gc-55' }),
+  ];
+  list[2].id = 'prop-gc-4700';
+  const rows = await buildGcExportPreview(list, directory, { exclude: new Set(['4726', '4730', '4732', '4720']) });
+  const excluded = rows.find((row) => row.code === '4726');
+  assert.equal(excluded?.pulada, true);
+  assert.equal(excluded?.motivo, 'exclude');
+  assert.equal(excluded?.acao, 'SKIP');
+  const kept = rows.find((row) => row.code === '4745');
+  assert.equal(kept?.pulada, false);
+  assert.equal(kept?.clienteId, '55');
+  assert.equal(kept?.metodo, 'comp-gc');
+  assert.equal(kept?.conflitoNumero, false);
+  assert.equal(rows.find((row) => row.id === 'prop-gc-4700')?.motivo, 'origem GestãoClick');
+
+  const only = await buildGcExportPreview(list, directory, { only: new Set(['4745']) });
+  assert.equal(only.find((row) => row.code === '4726')?.motivo, 'fora de --only');
+  assert.equal(only.find((row) => row.code === '4745')?.pulada, false);
+
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gc-export-exclude-'));
+  const file = path.join(dir, 'propostas.json');
+  fs.writeFileSync(file, JSON.stringify(list));
+  let fetchCalls = 0;
+  const original = globalThis.fetch;
+  globalThis.fetch = (async () => {
+    fetchCalls += 1;
+    return new Response('{}', { status: 200 });
+  }) as typeof fetch;
+  try {
+    const code = await runProposalGcExportCli(['--dry-run', '--file', file, '--exclude', '4726,4730,4732,4720'], { directory });
+    assert.equal(code, 0);
+    assert.equal(fetchCalls, 0);
+  } finally {
+    globalThis.fetch = original;
+  }
 });

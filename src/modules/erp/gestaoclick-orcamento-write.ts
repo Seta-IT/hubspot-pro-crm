@@ -14,6 +14,7 @@ export interface GcOrcamentoWriteResult {
   ok: boolean;
   status: number;
   id?: string;
+  codigo?: string;
   message: string;
 }
 
@@ -40,6 +41,15 @@ function readId(json: unknown): string {
   const nested = data?.orcamento && typeof data.orcamento === 'object' ? (data.orcamento as Record<string, unknown>) : null;
   const id = data?.id ?? nested?.id ?? rec.id;
   return id == null ? '' : String(id).trim();
+}
+
+function readCodigo(json: unknown): string {
+  if (!json || typeof json !== 'object') return '';
+  const rec = json as Record<string, unknown>;
+  const data = rec.data && typeof rec.data === 'object' ? (rec.data as Record<string, unknown>) : null;
+  const nested = data?.orcamento && typeof data.orcamento === 'object' ? (data.orcamento as Record<string, unknown>) : null;
+  const codigo = data?.codigo ?? nested?.codigo ?? rec.codigo;
+  return codigo == null ? '' : String(codigo).trim();
 }
 
 function readMessage(json: unknown, fallback: string): string {
@@ -91,10 +101,12 @@ export async function postOrPutGestaoClickOrcamento(
       json = null;
     }
     const id = readId(json);
+    const codigo = readCodigo(json);
     return {
       ok: res.ok,
       status: res.status,
       ...(id ? { id } : {}),
+      ...(codigo ? { codigo } : {}),
       message: readMessage(json, res.ok ? 'ok' : `HTTP ${res.status}`),
     };
   } catch (err) {
