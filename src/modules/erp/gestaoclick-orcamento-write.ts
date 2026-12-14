@@ -59,15 +59,22 @@ function readMessage(json: unknown, fallback: string): string {
   return msg == null ? fallback : String(msg);
 }
 
+export function assertGcApiHttps(url: string): void {
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    throw new Error('GESTAOCLICK_API_URL inválida');
+  }
+  if (parsed.protocol !== 'https:') throw new Error('GESTAOCLICK_API_URL precisa ser https');
+}
+
 /** POST/PUT /orcamentos. Sem credencial ou em teste, não há chamada de rede. */
 export async function postOrPutGestaoClickOrcamento(
   req: GcOrcamentoWriteRequest
 ): Promise<GcOrcamentoWriteResult> {
   if (!gcProposalExportEnabled()) {
     return { ok: false, status: 0, message: 'Exportação de propostas ao GestãoClick desligada (GC_PROPOSAL_EXPORT_ENABLED). Nada foi enviado.' };
-  }
-  if (gcExportNetworkBlocked()) {
-    return { ok: false, status: 0, message: 'Exportação ao GestãoClick não chama a rede nos testes.' };
   }
   const creds = getEffectiveGestaoClickCredentials();
   if (!creds?.accessToken || !creds.secretAccessToken) {
@@ -78,6 +85,14 @@ export async function postOrPutGestaoClickOrcamento(
     };
   }
   const base = (creds.apiBaseUrl || 'https://api.gestaoclick.com/api').replace(/\/+$/, '');
+  try {
+    assertGcApiHttps(base);
+  } catch (err) {
+    return { ok: false, status: 0, message: err instanceof Error ? err.message : 'GESTAOCLICK_API_URL precisa ser https' };
+  }
+  if (gcExportNetworkBlocked()) {
+    return { ok: false, status: 0, message: 'Exportação ao GestãoClick não chama a rede nos testes.' };
+  }
   const path = req.path.startsWith('/') ? req.path : `/${req.path}`;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 8500);
