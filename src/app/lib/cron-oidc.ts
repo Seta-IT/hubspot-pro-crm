@@ -60,6 +60,16 @@ export interface JwksCache {
   readonly fetchCount: number;
 }
 
+/** CISO 14/12 (revisao): so chave RSA de assinatura; se a JWK declarar alg/use, tem que ser RS256/sig. */
+export function isUsableRs256Jwk(k: unknown): k is GoogleJwk {
+  if (!k || typeof k !== 'object') return false;
+  const j = k as { kid?: unknown; kty?: unknown; alg?: unknown; use?: unknown };
+  if (typeof j.kid !== 'string' || !j.kid || j.kty !== 'RSA') return false;
+  if (j.alg !== undefined && j.alg !== 'RS256') return false;
+  if (j.use !== undefined && j.use !== 'sig') return false;
+  return true;
+}
+
 export function createJwksCache(opts: JwksCacheOptions): JwksCache {
   const now = opts.now || Date.now;
   const ttlMs = Math.max(1_000, opts.ttlMs ?? JWKS_DEFAULT_TTL_MS);
@@ -78,7 +88,7 @@ export function createJwksCache(opts: JwksCacheOptions): JwksCache {
     inflight = (async () => {
       try {
         const body = await opts.fetchJwks(uri);
-        const list = Array.isArray(body?.keys) ? body.keys.filter((k) => k && typeof k.kid === 'string' && k.kty === 'RSA') : null;
+        const list = Array.isArray(body?.keys) ? body.keys.filter(isUsableRs256Jwk) : null;
         if (list) {
           keys = list;
           fetchedAt = now();
@@ -171,7 +181,7 @@ async function loadJwk(kid: string, deps: CronOidcDeps): Promise<GoogleJwk | nul
   if (!fetchJwks) return null;
   const body = await fetchJwks(GOOGLE_JWKS_URI);
   const keys = Array.isArray(body?.keys) ? body.keys : [];
-  return keys.find((k) => k && k.kid === kid && k.kty === 'RSA') || null;
+  return keys.find((k) => isUsableRs256Jwk(k) && k.kid === kid) || null;
 }
 
 export async function verifyGoogleOidcToken(
@@ -233,8 +243,11 @@ export async function isValidCronOidcBearer(
   return verifyGoogleOidcToken(m[1], cfg, { ...deps, jwksCache: defaultJwksCache() });
 }
 
+/** CISO 14/12 (revisao): busca do JWKS com timeout (sem isso uma busca pendurada segura todos os crons). */
+export const JWKS_FETCH_TIMEOUT_MS = 5_000;
+
 async function defaultFetchJwks(uri: string): Promise<{ keys: GoogleJwk[] }> {
-  const res = await fetch(uri, { headers: { Accept: 'application/json' } });
+  const res = await fetch(uri, { headers: { Accept: 'application/json' }, redirect: 'error', signal: AbortSignal.timeout(JWKS_FETCH_TIMEOUT_MS) });
   if (!res.ok) throw new Error('jwks_unavailable');
   const body = (await res.json()) as { keys?: GoogleJwk[] };
   if (!Array.isArray(body.keys)) throw new Error('jwks_invalid');
