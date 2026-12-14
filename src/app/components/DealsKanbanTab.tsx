@@ -46,6 +46,7 @@ import { buildDealProposalEmailPayload, buildProposalCrmEmailPayload } from '../
 import { dealIsOneTimeCharge, resolveDealLinkedProposal } from '../../modules/deals/proposal-deal-link';
 import { isOneTimeChargeProposal } from '../lib/proposal-share';
 import DealRecordDrawer from './DealRecordDrawer';
+import { canEditDealAsOwner, DEAL_NOT_OWNER_HINT, type DealEditActor } from '../lib/deal-owner-edit';
 import { copySignedProposalLink } from '../lib/proposal-link-client';
 import { copyInternalProposalLink } from '../lib/internal-proposal-summary';
 import { SalesHubProToolsStrip } from './MarketingAndSalesHubSuites';
@@ -155,6 +156,8 @@ interface DealsKanbanTabProps {
   onUpdateDeal?: (dealId: string, patch: Record<string, unknown>, options?: { silent?: boolean }) => Promise<void>;
   onDeleteDeal?: (dealId: string) => Promise<void>;
   canEditDeal?: boolean;
+  /** Ator da sessão real: trava por proprietário (só o dono, admin, escopo TODOS ou diretoria editam). */
+  dealEditActor?: DealEditActor | null;
   canDeleteDeal?: boolean;
   canSendEmail?: boolean;
   ownerOptions?: Array<{ id: string; name: string }>;
@@ -229,6 +232,7 @@ export default function DealsKanbanTab({
   onUpdateDeal,
   onDeleteDeal,
   canEditDeal = false,
+  dealEditActor = null,
   canDeleteDeal = false,
   canSendEmail = false,
   ownerOptions = [],
@@ -501,7 +505,15 @@ export default function DealsKanbanTab({
     }
   };
 
+  /** Trava por proprietário: o cartão só arrasta e a etapa só muda se o usuário pode editar este negócio. */
+  const canEditThisDeal = (deal: { ownerId?: string | null } | null | undefined) => canEditDealAsOwner(deal, dealEditActor);
+
   const handleStageChange = async (dealId: string, targetStageId: string) => {
+    const target = deals.find((d) => d.id === dealId) || (selectedDeal && selectedDeal.id === dealId ? selectedDeal : null);
+    if (target && !canEditThisDeal(target)) {
+      onShowToast?.(DEAL_NOT_OWNER_HINT);
+      return;
+    }
     setUpdatingDealId(dealId);
     try {
       await onMoveDealStage(dealId, targetStageId);
@@ -1159,8 +1171,12 @@ export default function DealsKanbanTab({
                         return (
                           <div
                             key={deal.id}
-                            draggable
+                            draggable={canEditThisDeal(deal)}
                             onDragStart={(e) => {
+                              if (!canEditThisDeal(deal)) {
+                                e.preventDefault();
+                                return;
+                              }
                               setDraggingDealId(deal.id);
                               e.dataTransfer.setData('text/plain', deal.id);
                             }}
@@ -1169,7 +1185,9 @@ export default function DealsKanbanTab({
                               setDragOverStageId(null);
                             }}
                             data-testid="deals-kanban-card"
-                            className={`group relative bg-white rounded-md px-2.5 py-2 border border-[#dfe3eb] shadow-xs hover:shadow-sm transition cursor-grab active:cursor-grabbing ${
+                            data-owner-locked={canEditThisDeal(deal) ? undefined : 'true'}
+                            title={canEditThisDeal(deal) ? undefined : DEAL_NOT_OWNER_HINT}
+                            className={`group relative bg-white rounded-md px-2.5 py-2 border border-[#dfe3eb] shadow-xs hover:shadow-sm transition ${canEditThisDeal(deal) ? 'cursor-grab active:cursor-grabbing' : 'cursor-default'} ${
                               isUpdating ? 'opacity-60 pointer-events-none' : ''
                             }`}
                           >
@@ -1283,6 +1301,8 @@ export default function DealsKanbanTab({
                                       Mudar etapa
                                       <select
                                         aria-label={`Mudar estágio de ${deal.title}`}
+                                        disabled={!canEditThisDeal(deal)}
+                                        title={!canEditThisDeal(deal) ? DEAL_NOT_OWNER_HINT : undefined}
                                         value={deal.stageId}
                                         onChange={(e) => handleStageChange(deal.id, e.target.value)}
                                         className="mt-1 w-full text-[11px] border border-[#cbd6e2] rounded px-1 py-0.5"
@@ -1385,6 +1405,8 @@ export default function DealsKanbanTab({
                       <td className="py-2.5 px-3">
                         <select
                           aria-label={`Etapa de ${deal.title}`}
+                          disabled={!canEditThisDeal(deal)}
+                          title={!canEditThisDeal(deal) ? DEAL_NOT_OWNER_HINT : undefined}
                           value={deal.stageId}
                           onChange={(e) => handleStageChange(deal.id, e.target.value)}
                           className="px-2 py-1 rounded border border-slate-300 bg-white text-accent text-xs"
@@ -2094,6 +2116,7 @@ export default function DealsKanbanTab({
               : undefined
           }
           canEditDeal={canEditDeal}
+          dealEditActor={dealEditActor}
           canDeleteDeal={Boolean(canDeleteDeal && onDeleteDeal)}
           canSendEmail={canSendEmail}
           ownerOptions={(() => {
