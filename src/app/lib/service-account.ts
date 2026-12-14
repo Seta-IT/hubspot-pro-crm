@@ -25,6 +25,8 @@ export const SERVICE_UPDATES_PER_DAY = 200;
  * A conta nao tem erpPermissions proprias e o sistema nao tem LPU/tabela de preco para comparar.
  */
 export const SERVICE_MAX_DISCOUNT_PERCENT = 10;
+/** Teto absoluto (com autorizacao do Marcello, discountAuthorization): preco nunca negativo. */
+export const SERVICE_ABSOLUTE_MAX_DISCOUNT_PERCENT = 100;
 export const SERVICE_LIST_DEFAULT_LIMIT = 25;
 export const SERVICE_LIST_MAX_LIMIT = 50;
 

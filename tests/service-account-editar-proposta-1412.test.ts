@@ -1,7 +1,7 @@
 // ============================================================================
-// STI-hub — CISO 14/12/2026: conta de servico "Assistente de Vendas" EDITA propostas (PATCH).
-// Escopo minimo: so as que ela criou, so RASCUNHO, nunca aceita/convertida/exportada, sem dono/numero/
-// situacao, dentro da alcada de desconto, com auditoria da conta de servico. Sem apagar (DELETE/PUT 403).
+// STI-hub — CISO 14/12/2026 (rev. Marcello): conta de servico "Assistente de Vendas" EDITA propostas
+// (criadas por ela OU vindas do GestaoClick), muda situacao/aprova pelo MESMO servico da tela, desconto
+// ate 10% (acima so com discountAuthorization do Marcello, teto 100%). Sem apagar, sem trocar dono/numero.
 // ============================================================================
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
@@ -9,7 +9,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { createInMemoryRepository } from '../src/db/repository';
 import { CrmApiRouter } from '../src/api/router';
 import { evaluateServiceBearerAtEdge, hashServiceToken, SALES_AGENT_ACTOR_NAME, SALES_AGENT_TOKEN_ENV } from '../src/app/lib/service-account';
-import { checkSalesAgentDiscount, checkSalesAgentProposalEditable, sanitizeSalesAgentProposalPatch } from '../src/modules/erp/sales-agent-proposal-edit';
+import { checkSalesAgentDiscount, checkSalesAgentProposalScope, checkSalesAgentStatusChange, sanitizeSalesAgentProposalPatch, salesAgentEditWarnings } from '../src/modules/erp/sales-agent-proposal-edit';
 
 const TOKEN = 'stihub_svc_' + randomBytes(32).toString('base64url');
 const sha = (t: string) => createHash('sha256').update(t).digest('hex');
@@ -35,36 +35,82 @@ async function criada(router: CrmApiRouter) {
 }
 const stored = (repo: ReturnType<typeof createInMemoryRepository>, id: string) => repo.listProposals().find((p) => p.id === id)!;
 
-describe('conta de servico edita proposta (PATCH): caminho feliz e auditoria', () => {
-  it('edita RASCUNHO criado pela conta: campos permitidos gravados, dono/numero/situacao intactos, versao e auditoria com a conta de servico', async () => {
+
+const AUTH = { authorizedBy: 'Marcéllo', reason: 'Pedido do Marcello para fechar o negócio' };
+const JUST = 'Aprovada pelo Marcello conforme combinado com o cliente.';
+function gcProposal(repo: ReturnType<typeof createInMemoryRepository>, extra: Prop = {}) {
+  const gc = repo.createProposal({ title: 'Orçamento do GC', companyName: 'Cliente GC', status: 'ENVIADA', items: [{ ...item }] } as never) as Prop;
+  gc.gcSource = { id: '4321' };
+  Object.assign(gc, extra);
+  return gc;
+}
+const patchOf = (router: CrmApiRouter, repo: ReturnType<typeof createInMemoryRepository>, id: string, extra: Prop) =>
+  svc(router, 'PATCH', '/api/erp/proposals/' + id, { expectedUpdatedAt: stored(repo, id).updatedAt, ...extra });
+const code = (r: { body: unknown }) => (r.body as { code: string }).code;
+const logs = (repo: ReturnType<typeof createInMemoryRepository>, action: string) => repo.listSecurityAuditLogs(50).logs.filter((l) => l.action === action);
+
+describe('edita proposta: escopo (propria + GestaoClick) e auditoria', () => {
+  it('edita proposta criada pela conta: dono/numero intactos, versao e auditoria com a conta; marca de origem preservada', async () => {
     await withEnv(sha(TOKEN), async () => {
       const repo = createInMemoryRepository();
       const router = new CrmApiRouter(repo);
       const p = await criada(router);
       const antes = stored(repo, p.id);
-      const r = await svc(router, 'PATCH', '/api/erp/proposals/' + p.id, {
-        expectedUpdatedAt: antes.updatedAt, title: 'Locação revisada', paymentCondition: 'Boleto 30 dias', shippingCost: 120, commercialNotes: 'Cliente pediu frete.',
+      const r = await patchOf(router, repo, p.id, {
+        title: 'Locação revisada', paymentCondition: 'Boleto 30 dias', shippingCost: 120, commercialNotes: 'Cliente pediu frete.',
         items: [item, { id: 'it-2', description: 'Despesas de locomoção', quantity: 1, unitPrice: 2800, itemType: 'SERVICE', fiscalNature: 'SERVICO_TECNICO_TI_TELECOM', isRecurring: false }],
       });
       assert.equal(r.status, 200, JSON.stringify(r.body));
       const d = stored(repo, p.id);
       assert.equal(d.items.length, 2);
-      assert.equal(d.title.includes('Locação revisada'), true);
       assert.equal(d.shippingCost, 120);
       assert.equal(d.status, 'RASCUNHO');
       assert.equal(d.code, antes.code);
       assert.equal(d.sellerEmail, antes.sellerEmail);
       assert.equal(d.sellerUserId, antes.sellerUserId);
-      assert.equal(d.createdByServiceAccount, true);
-      assert.match(String(d.commercialNotes), /Criada por Assistente de Vendas \(serviço\)/, 'marca de origem preservada');
+      assert.match(String(d.commercialNotes), /Criada por Assistente de Vendas \(serviço\)/);
       const ult = d.versionHistory![d.versionHistory!.length - 1];
       assert.equal(ult.savedBy, SALES_AGENT_ACTOR_NAME);
       assert.match(String(ult.changeSummary), /^Via Assistente de Vendas \(serviço\): alterou /);
-      const body = r.body as { data: Prop };
-      assert.equal('versionHistory' in body.data, false, 'resposta sem histórico/assinatura');
-      const audit = repo.listSecurityAuditLogs(10).logs.find((l) => l.action === 'SVC_PATCH');
+      assert.equal('versionHistory' in data(r), false);
+      const audit = logs(repo, 'SVC_PATCH')[0];
       assert.ok(audit && audit.status === 'SUCCESS' && audit.actorEmail.endsWith('@servico.sti-hub'));
       assert.match(audit.details, new RegExp('atualizado=' + p.id + '; campos=.*title'));
+    });
+  });
+
+  it('edita proposta vinda do GestaoClick (gcSource) em qualquer situacao; id prop-gc-N tambem vale', async () => {
+    await withEnv(sha(TOKEN), async () => {
+      const repo = createInMemoryRepository();
+      const router = new CrmApiRouter(repo);
+      const gc = gcProposal(repo);
+      const r = await patchOf(router, repo, String(gc.id), { title: 'Ajuste do GC', paymentCondition: 'PIX' });
+      assert.equal(r.status, 200, JSON.stringify(r.body));
+      assert.equal(stored(repo, String(gc.id)).title.includes('Ajuste do GC'), true);
+      assert.equal(stored(repo, String(gc.id)).status, 'ENVIADA', 'edição de conteúdo não muda situação');
+      const sumario = stored(repo, String(gc.id)).versionHistory!.slice(-1)[0];
+      assert.equal(sumario.savedBy, SALES_AGENT_ACTOR_NAME);
+      const avisos = logs(repo, 'SVC_PATCH')[0].details;
+      assert.doesNotMatch(avisos, /ja_exportada/, 'proposta do GC não conta como exportada');
+      const gc2 = gcProposal(repo, { id: 'prop-gc-777', gcSource: undefined });
+      assert.equal((await patchOf(router, repo, 'prop-gc-777', { title: 'Por id' })).status, 200);
+      assert.ok(gc2);
+    });
+  });
+
+  it('proposta de outra origem (humana/outro vendedor) => 404 neutro, igual a inexistente; nada muda', async () => {
+    await withEnv(sha(TOKEN), async () => {
+      const repo = createInMemoryRepository();
+      const router = new CrmApiRouter(repo);
+      const humana = repo.createProposal({ title: 'Humana', companyName: 'C', status: 'RASCUNHO', items: [{ ...item }] } as never);
+      const rh = await svc(router, 'PATCH', '/api/erp/proposals/' + humana.id, { expectedUpdatedAt: humana.updatedAt, title: 'Hack' });
+      const rs = await svc(router, 'PATCH', '/api/erp/proposals/' + humana.id, { expectedUpdatedAt: humana.updatedAt, status: 'APROVADA', approvalJustification: JUST });
+      const inexistente = await svc(router, 'PATCH', '/api/erp/proposals/prop-nao-existe', { expectedUpdatedAt: 'x', title: 'Hack' });
+      assert.equal(rh.status, 404);
+      assert.equal(rs.status, 404);
+      assert.deepEqual(rh.body, inexistente.body);
+      assert.equal(stored(repo, humana.id).title, 'Humana');
+      assert.equal(stored(repo, humana.id).status, 'RASCUNHO');
     });
   });
 
@@ -75,96 +121,187 @@ describe('conta de servico edita proposta (PATCH): caminho feliz e auditoria', (
       const p = await criada(router);
       const sem = await svc(router, 'PATCH', '/api/erp/proposals/' + p.id, { title: 'X' });
       assert.equal(sem.status, 400);
-      assert.equal((sem.body as { code: string }).code, 'SVC_EXPECTED_VERSION_REQUIRED');
+      assert.equal(code(sem), 'SVC_EXPECTED_VERSION_REQUIRED');
       const velho = await svc(router, 'PATCH', '/api/erp/proposals/' + p.id, { title: 'X', expectedUpdatedAt: '2020-01-01T00:00:00.000Z' });
       assert.equal(velho.status, 409);
       assert.equal(stored(repo, p.id).title.includes('X'), false);
     });
   });
+
+  it('fora de RASCUNHO segue a tela: edita ENVIADA/APROVADA/exportada, com aviso no log (sem travar)', async () => {
+    await withEnv(sha(TOKEN), async () => {
+      const repo = createInMemoryRepository();
+      const router = new CrmApiRouter(repo);
+      const p = await criada(router);
+      const s = stored(repo, p.id) as Prop;
+      s.status = 'ENVIADA';
+      s.gestaoClickOrcamentoId = '99';
+      const r = await patchOf(router, repo, p.id, { paymentCondition: 'PIX à vista' });
+      assert.equal(r.status, 200, JSON.stringify(r.body));
+      assert.match(logs(repo, 'SVC_PATCH')[0].details, /aviso=/);
+      s.status = 'APROVADA';
+      assert.equal((await patchOf(router, repo, p.id, { deliveryLeadTime: '15 dias' })).status, 200);
+    });
+  });
 });
 
-describe('conta de servico edita proposta: o que é sempre recusado', () => {
-  it('campos fora da allowlist (dono, número, situação, totais, exportação, id, flags) => 400 e nada muda', async () => {
+describe('situacao e aprovacao: mesmo servico da tela', () => {
+  it('aprova com justificativa: APROVADA, log SVC_STATUS com anterior/novo, versao registra, e NAO cria contrato/OS/fatura', async () => {
+    await withEnv(sha(TOKEN), async () => {
+      const repo = createInMemoryRepository();
+      const router = new CrmApiRouter(repo);
+      const p = await criada(router);
+      const contratos = repo.listRentalContracts().length;
+      const r = await patchOf(router, repo, p.id, { status: 'APROVADA', approvalJustification: JUST });
+      assert.equal(r.status, 200, JSON.stringify(r.body));
+      const d = stored(repo, p.id);
+      assert.equal(d.status, 'APROVADA');
+      assert.equal(repo.listRentalContracts().length, contratos, 'aprovar não cria contrato');
+      assert.equal(d.convertedContractId ?? null, null);
+      assert.match(String(d.versionHistory!.slice(-1)[0].changeSummary), /RASCUNHO -> APROVADA/);
+      const st = logs(repo, 'SVC_STATUS')[0];
+      assert.ok(st, 'SVC_STATUS gravado');
+      assert.match(st.details, /status_anterior=RASCUNHO; status_novo=APROVADA/);
+      assert.match(st.details, /exportacao GC desligada/);
+      assert.ok(st.actorEmail.endsWith('@servico.sti-hub'));
+      const mesmo = logs(repo, 'PROPOSAL_STATUS_CHANGE');
+      assert.ok(mesmo.every((l) => l.actorName !== 'Sem sessao'), 'auditoria da tela usa a identidade da conta');
+    });
+  });
+
+  it('aprovar sem justificativa (mesma regra da tela) => 4xx e nada muda; outras mudanças: ENVIADA, EM_NEGOCIACAO, RECUSADA', async () => {
+    await withEnv(sha(TOKEN), async () => {
+      const repo = createInMemoryRepository();
+      const router = new CrmApiRouter(repo);
+      const p = await criada(router);
+      const sem = await patchOf(router, repo, p.id, { status: 'APROVADA' });
+      assert.ok(sem.status >= 400 && sem.status < 500, String(sem.status));
+      assert.equal(stored(repo, p.id).status, 'RASCUNHO');
+      for (const st of ['ENVIADA', 'EM_NEGOCIACAO', 'RECUSADA']) {
+        const r = await patchOf(router, repo, p.id, { status: st });
+        assert.equal(r.status, 200, st + JSON.stringify(r.body));
+        assert.equal(stored(repo, p.id).status, st);
+      }
+      assert.ok(logs(repo, 'SVC_STATUS').length >= 3);
+    });
+  });
+
+  it('transição inválida => 409: converter em contrato, status desconhecido, reabrir APROVADA/CONVERTIDA', async () => {
+    await withEnv(sha(TOKEN), async () => {
+      const repo = createInMemoryRepository();
+      const router = new CrmApiRouter(repo);
+      const p = await criada(router);
+      const conv = await patchOf(router, repo, p.id, { status: 'CONVERTIDA_CONTRATO' });
+      assert.equal(conv.status, 409);
+      assert.equal(code(conv), 'SVC_STATUS_TRANSITION_INVALID');
+      assert.equal((await patchOf(router, repo, p.id, { status: 'XPTO' })).status, 409);
+      assert.equal((await patchOf(router, repo, p.id, { status: 'APROVADA', approvalJustification: JUST })).status, 200);
+      const reabre = await patchOf(router, repo, p.id, { status: 'RASCUNHO' });
+      assert.equal(reabre.status, 409);
+      assert.equal(code(reabre), 'SVC_STATUS_TRANSITION_INVALID');
+      assert.equal(stored(repo, p.id).status, 'APROVADA');
+    });
+  });
+
+  it('proposta do GC também aceita mudança de situação', async () => {
+    await withEnv(sha(TOKEN), async () => {
+      const repo = createInMemoryRepository();
+      const router = new CrmApiRouter(repo);
+      const gc = gcProposal(repo);
+      const r = await patchOf(router, repo, String(gc.id), { status: 'EM_NEGOCIACAO' });
+      assert.equal(r.status, 200, JSON.stringify(r.body));
+      assert.equal(stored(repo, String(gc.id)).status, 'EM_NEGOCIACAO');
+    });
+  });
+});
+
+describe('desconto: 10% padrão, acima só com autorização do Marcello, teto 100%', () => {
+  it('sem autorização: acima de 10% => 403 SVC_DISCOUNT_ABOVE_LIMIT; dentro do limite passa', async () => {
+    await withEnv(sha(TOKEN), async () => {
+      const repo = createInMemoryRepository();
+      const router = new CrmApiRouter(repo);
+      const p = await criada(router);
+      for (const extra of [
+        { items: [{ ...item, unitPrice: 850 }] }, { items: [{ ...item, discountPercent: 25 }] },
+        { items: [{ ...item, discountAmount: 300 }] }, { discountPercentGlobal: 15 }, { discountAmount: 500 },
+      ]) {
+        const r = await patchOf(router, repo, p.id, extra);
+        assert.equal(r.status, 403, JSON.stringify(extra));
+        assert.equal(code(r), 'SVC_DISCOUNT_ABOVE_LIMIT');
+      }
+      assert.equal(stored(repo, p.id).items[0].unitPrice, 1000);
+      assert.equal(logs(repo, 'SVC_DISCOUNT_OVERRIDE').length, 0);
+      assert.equal((await patchOf(router, repo, p.id, { items: [{ ...item, unitPrice: 920 }] })).status, 200);
+      assert.equal((await patchOf(router, repo, p.id, { discountPercentGlobal: 10 })).status, 200);
+      assert.equal((await patchOf(router, repo, p.id, { items: [{ ...item, unitPrice: 1500 }] })).status, 200);
+    });
+  });
+
+  it('com discountAuthorization { authorizedBy: Marcéllo, reason }: grava, registra SVC_DISCOUNT_OVERRIDE e a versão', async () => {
+    await withEnv(sha(TOKEN), async () => {
+      const repo = createInMemoryRepository();
+      const router = new CrmApiRouter(repo);
+      const p = await criada(router);
+      const r = await patchOf(router, repo, p.id, { items: [{ ...item, discountPercent: 25 }], discountAuthorization: AUTH });
+      assert.equal(r.status, 200, JSON.stringify(r.body));
+      assert.equal(stored(repo, p.id).items[0].discountPercent, 25);
+      const ov = logs(repo, 'SVC_DISCOUNT_OVERRIDE')[0];
+      assert.ok(ov);
+      assert.match(ov.details, /desconto=25\.00%; autor_declarado=Marcéllo; motivo=Pedido do Marcello/);
+      assert.match(String(stored(repo, p.id).versionHistory!.slice(-1)[0].changeSummary), /autorizado por Marcéllo: Pedido do Marcello/);
+      assert.equal(JSON.stringify(data(r)).includes('discountAuthorization'), false);
+      const gc = gcProposal(repo);
+      assert.equal((await patchOf(router, repo, String(gc.id), { discountPercentGlobal: 30, discountAuthorization: AUTH })).status, 200);
+    });
+  });
+
+  it('autorização inválida (outro autor, motivo curto, campo extra) => 400; teto absoluto 100% mesmo autorizado', async () => {
+    await withEnv(sha(TOKEN), async () => {
+      const repo = createInMemoryRepository();
+      const router = new CrmApiRouter(repo);
+      const p = await criada(router);
+      for (const a of [{ authorizedBy: 'Fulano', reason: 'Pedido do Marcello para fechar' }, { authorizedBy: 'Marcéllo', reason: 'curto' }, { authorizedBy: 'Marcéllo', reason: 'Pedido do Marcello para fechar', extra: 1 }, 'sim']) {
+        const r = await patchOf(router, repo, p.id, { discountPercentGlobal: 30, discountAuthorization: a });
+        assert.equal(r.status, 400);
+        assert.equal(code(r), 'SVC_DISCOUNT_AUTH_INVALID');
+      }
+      const teto = await patchOf(router, repo, p.id, { items: [{ ...item, unitPrice: 1000, discountAmount: 1500 }], discountAuthorization: AUTH });
+      assert.equal(teto.status, 400);
+      assert.equal(code(teto), 'SVC_DISCOUNT_ABSOLUTE_CAP');
+      assert.equal(stored(repo, p.id).items[0].discountPercent ?? 0, 0);
+      assert.equal(logs(repo, 'SVC_DISCOUNT_OVERRIDE').length, 0);
+    });
+  });
+});
+
+describe('o que continua sempre recusado', () => {
+  it('dono, vendedor, numero, id, totais, exportacao, historico, empresa => 400 e nada muda', async () => {
     await withEnv(sha(TOKEN), async () => {
       const repo = createInMemoryRepository();
       const router = new CrmApiRouter(repo);
       const p = await criada(router);
       const antes = JSON.stringify(stored(repo, p.id));
-      for (const campo of ['status', 'sellerEmail', 'sellerName', 'sellerUserId', 'code', 'id', 'totalContractValue', 'monthlyRecurringTotal', 'gestaoClickOrcamentoId', 'gestaoClickExport', 'createdByServiceAccount', 'convertedContractId', 'digitalSignature', 'versionHistory', 'approvalJustification', 'companyName', 'dealId']) {
-        const r = await svc(router, 'PATCH', '/api/erp/proposals/' + p.id, { expectedUpdatedAt: stored(repo, p.id).updatedAt, title: 'ok', [campo]: 'x' });
+      for (const campo of ['sellerEmail', 'sellerName', 'sellerUserId', 'ownerId', 'code', 'id', 'totalContractValue', 'monthlyRecurringTotal', 'gestaoClickOrcamentoId', 'gestaoClickExport', 'createdByServiceAccount', 'convertedContractId', 'digitalSignature', 'versionHistory', 'companyName', 'dealId']) {
+        const r = await patchOf(router, repo, p.id, { title: 'ok', [campo]: 'x' });
         assert.equal(r.status, 400, campo);
-        assert.equal((r.body as { code: string }).code, 'SVC_FIELD_FORBIDDEN', campo);
+        assert.equal(code(r), 'SVC_FIELD_FORBIDDEN', campo);
       }
       assert.equal(JSON.stringify(stored(repo, p.id)), antes);
     });
   });
 
-  it('só propostas criadas pela conta (outras: 404 neutro); só RASCUNHO; aceita, convertida e exportada: 409', async () => {
-    await withEnv(sha(TOKEN), async () => {
-      const repo = createInMemoryRepository();
-      const router = new CrmApiRouter(repo);
-      const humana = repo.createProposal({ title: 'Humana', companyName: 'C', status: 'RASCUNHO', items: [{ ...item }] } as never);
-      const rh = await svc(router, 'PATCH', '/api/erp/proposals/' + humana.id, { expectedUpdatedAt: humana.updatedAt, title: 'Hack' });
-      assert.equal(rh.status, 404);
-      const inexistente = await svc(router, 'PATCH', '/api/erp/proposals/prop-nao-existe', { expectedUpdatedAt: 'x', title: 'Hack' });
-      assert.equal(inexistente.status, 404);
-      assert.deepEqual(rh.body, inexistente.body, 'mesma resposta: não revela existência');
-      const casos: Array<[string, Prop, number, string]> = [
-        ['ENVIADA', { status: 'ENVIADA' }, 409, 'SVC_PROPOSAL_NOT_DRAFT'],
-        ['EM_NEGOCIACAO', { status: 'EM_NEGOCIACAO' }, 409, 'SVC_PROPOSAL_NOT_DRAFT'],
-        ['APROVADA', { status: 'APROVADA' }, 409, 'SVC_PROPOSAL_NOT_DRAFT'],
-        ['CONVERTIDA', { status: 'CONVERTIDA_CONTRATO' }, 409, 'SVC_PROPOSAL_NOT_DRAFT'],
-        ['RECUSADA', { status: 'RECUSADA' }, 409, 'SVC_PROPOSAL_NOT_DRAFT'],
-        ['rascunho com contrato', { convertedContractId: 'ctr-1' }, 409, 'SVC_PROPOSAL_LOCKED'],
-        ['rascunho com aceite', { digitalSignature: { signedAt: '2026-12-01T00:00:00Z' } }, 409, 'SVC_PROPOSAL_LOCKED'],
-        ['exportada (id GC)', { gestaoClickOrcamentoId: '99' }, 409, 'SVC_PROPOSAL_EXPORTED'],
-        ['exportada (SYNCED)', { gestaoClickExport: { origin: 'STI_HUB', status: 'SYNCED', orcamentoId: null, attempts: 1, log: [] } }, 409, 'SVC_PROPOSAL_EXPORTED'],
-      ];
-      for (const [rotulo, extra, status, code] of casos) {
-        const p = await criada(router);
-        const salva = stored(repo, p.id);
-        Object.assign(salva, extra);
-        const r = await svc(router, 'PATCH', '/api/erp/proposals/' + p.id, { expectedUpdatedAt: salva.updatedAt, title: 'Hack' });
-        assert.equal(r.status, status, rotulo);
-        assert.equal((r.body as { code: string }).code, code, rotulo);
-        assert.equal(salva.title.includes('Hack'), false, rotulo);
-      }
-    });
-  });
-
-  it('alçada de desconto: reduzir preço/desconto acima de 10% => 403; dentro do limite passa', async () => {
+  it('sem apagar nem substituir: DELETE e PUT => 403 (própria e GC); /approve 403; sem credencial/env/token errado => 401', async () => {
     await withEnv(sha(TOKEN), async () => {
       const repo = createInMemoryRepository();
       const router = new CrmApiRouter(repo);
       const p = await criada(router);
-      const patch = (extra: Prop) => svc(router, 'PATCH', '/api/erp/proposals/' + p.id, { expectedUpdatedAt: stored(repo, p.id).updatedAt, ...extra });
-      for (const extra of [
-        { items: [{ ...item, unitPrice: 850 }] },
-        { items: [{ ...item, discountPercent: 25 }] },
-        { items: [{ ...item, discountAmount: 300 }] },
-        { discountPercentGlobal: 15 },
-        { discountAmount: 500 },
-      ]) {
-        const r = await patch(extra);
-        assert.equal(r.status, 403, JSON.stringify(extra));
-        assert.equal((r.body as { code: string }).code, 'SVC_DISCOUNT_ABOVE_LIMIT');
+      const gc = gcProposal(repo);
+      for (const id of [p.id, String(gc.id)]) {
+        assert.equal((await svc(router, 'DELETE', '/api/erp/proposals/' + id)).status, 403);
+        assert.equal((await svc(router, 'PUT', '/api/erp/proposals/' + id, { title: 'x' })).status, 403);
+        assert.equal((await svc(router, 'PATCH', '/api/erp/proposals/' + id + '/approve', { status: 'APROVADA' })).status, 403);
+        assert.ok(stored(repo, id));
       }
-      assert.equal(stored(repo, p.id).items[0].unitPrice, 1000);
-      assert.equal((await patch({ items: [{ ...item, unitPrice: 920 }] })).status, 200);
-      assert.equal((await patch({ discountPercentGlobal: 10 })).status, 200);
-      assert.equal((await patch({ items: [{ ...item, unitPrice: 1500 }] })).status, 200, 'aumentar preço não é desconto');
-    });
-  });
-
-  it('sem apagar nem substituir: DELETE e PUT => 403; sem credencial/env => 401; token errado => 401', async () => {
-    await withEnv(sha(TOKEN), async () => {
-      const repo = createInMemoryRepository();
-      const router = new CrmApiRouter(repo);
-      const p = await criada(router);
-      assert.equal((await svc(router, 'DELETE', '/api/erp/proposals/' + p.id)).status, 403);
-      assert.equal((await svc(router, 'PUT', '/api/erp/proposals/' + p.id, { title: 'x' })).status, 403);
-      assert.equal((await svc(router, 'PATCH', '/api/erp/proposals/' + p.id + '/approve', { status: 'APROVADA' })).status, 403);
-      assert.ok(stored(repo, p.id));
       const outro = 'stihub_svc_' + randomBytes(32).toString('base64url');
       assert.equal((await svc(router, 'PATCH', '/api/erp/proposals/' + p.id, { expectedUpdatedAt: 'x', title: 'a' }, outro)).status, 401);
     });
@@ -184,21 +321,26 @@ describe('conta de servico edita proposta: o que é sempre recusado', () => {
 });
 
 describe('sales-agent-proposal-edit (funções puras)', () => {
-  it('sanitize: valida tipos e limites; mantém a marca de origem nas observações', () => {
-    const ok = sanitizeSalesAgentProposalPatch({ expectedUpdatedAt: 'v1', commercialNotes: 'texto' });
-    assert.equal(ok.ok, true);
-    assert.match(String(ok.ok && ok.patch.commercialNotes), /Criada por Assistente de Vendas/);
+  it('sanitize: valida tipos e limites; status/justificativa/autorização aceitos; vazio recusado', () => {
+    assert.equal(sanitizeSalesAgentProposalPatch({ expectedUpdatedAt: 'v1', commercialNotes: 'texto' }).ok, true);
+    assert.equal(sanitizeSalesAgentProposalPatch({ expectedUpdatedAt: 'v1', status: 'ENVIADA' }).ok, true);
     for (const ruim of [{ contractMonths: 0 }, { contractMonths: 1.5 }, { shippingCost: -1 }, { validUntil: '31/12/2026' }, { items: [] }, { items: [{ description: 'x', quantity: 1, unitPrice: -5 }] }, { title: '' }, { discountPercentGlobal: 101 }]) {
-      const r = sanitizeSalesAgentProposalPatch({ expectedUpdatedAt: 'v1', ...ruim });
-      assert.equal(r.ok, false, JSON.stringify(ruim));
+      assert.equal(sanitizeSalesAgentProposalPatch({ expectedUpdatedAt: 'v1', ...ruim }).ok, false, JSON.stringify(ruim));
     }
-    assert.equal(sanitizeSalesAgentProposalPatch({ expectedUpdatedAt: 'v1' }).ok, false, 'patch vazio');
+    assert.equal(sanitizeSalesAgentProposalPatch({ expectedUpdatedAt: 'v1' }).ok, false);
   });
-  it('gate e desconto', () => {
-    assert.equal(checkSalesAgentProposalEditable(null).ok, false);
-    assert.equal(checkSalesAgentProposalEditable({ createdByServiceAccount: true, status: 'RASCUNHO' }).ok, true);
-    assert.equal(checkSalesAgentProposalEditable({ commercialNotes: 'x Criada por Assistente de Vendas (serviço).', status: 'rascunho' }).ok, true);
+  it('escopo, transição e desconto', () => {
+    assert.equal(checkSalesAgentProposalScope(null).ok, false);
+    assert.equal(checkSalesAgentProposalScope({ id: 'prop-gc-1', status: 'ENVIADA' }).ok, true);
+    assert.equal(checkSalesAgentProposalScope({ createdByServiceAccount: true, status: 'APROVADA' }).ok, true);
+    assert.equal(checkSalesAgentProposalScope({ id: 'prop-1', status: 'RASCUNHO' }).ok, false);
+    assert.equal(checkSalesAgentStatusChange({ status: 'RASCUNHO' }, 'APROVADA').ok, true);
+    assert.equal(checkSalesAgentStatusChange({ status: 'APROVADA' }, 'APROVADA').ok, true);
+    assert.equal(checkSalesAgentStatusChange({ status: 'RASCUNHO' }, 'CONVERTIDA_CONTRATO').ok, false);
+    assert.equal(checkSalesAgentStatusChange({ status: 'CONVERTIDA_CONTRATO' }, 'ENVIADA').ok, false);
     assert.equal(checkSalesAgentDiscount({ items: [{ id: 'a', quantity: 1, unitPrice: 90 }] }, { items: [{ id: 'a', unitPrice: 100 }] }).ok, true);
     assert.equal(checkSalesAgentDiscount({ items: [{ id: 'a', quantity: 1, unitPrice: 89 }] }, { items: [{ id: 'a', unitPrice: 100 }] }).ok, false);
+    assert.equal(checkSalesAgentDiscount({ items: [{ id: 'a', quantity: 1, unitPrice: 50 }] }, { items: [{ id: 'a', unitPrice: 100 }] }, { authorizedBy: 'Marcéllo', reason: 'Pedido do Marcello x' }).ok, true);
+    assert.ok(Array.isArray(salesAgentEditWarnings({ status: 'APROVADA' }, false)));
   });
 });
