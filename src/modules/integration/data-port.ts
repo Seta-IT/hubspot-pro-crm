@@ -57,9 +57,23 @@ export interface IntegrationUser {
     finance?: string;
     fiscal?: string;
     canViewBankBalances: boolean;
+    /** Lote 2: teto de desconto (%) do cadastro (fallback preset do papel; invalido => 0). */
+    maxDiscountPercent?: number;
   };
   /** Papel do IAM (SUPER_ADMIN/DIRETORIA = administrador para dados sensiveis do ERP). */
   roleId: string;
+  /**
+   * Fase 2 / Lote 3: permissoes de ACAO da tela (so `true` explicito no cadastro do usuario ou no
+   * preset do papel quando ausente). Os guards de papel (actionGuards) NAO liberam no conector:
+   * mais restrito que a tela (fail-closed).
+   */
+  guards: {
+    canDeleteCrmRecords: boolean;
+    canMergeCrmRecords: boolean;
+    canDeleteErpRecords: boolean;
+    canApproveProposals: boolean;
+    canIssueFiscalDocuments: boolean;
+  };
 }
 
 export interface CrmSnapshot {
@@ -116,7 +130,7 @@ export interface IntegrationDataPort {
   /** Usuarios (cadastro vivo do IAM) — teto de carteira/modulos/alcada no consentimento OAuth. */
   listUsers(): Promise<IntegrationUser[]>;
   /** Escrita via rota interna existente (POST/PATCH apenas). */
-  write(method: 'POST' | 'PATCH', path: string, body: Record<string, unknown>): Promise<DataWriteResult>;
+  write(method: 'POST' | 'PATCH', path: string, body: Record<string, unknown>, opts?: { actorUserId?: string; expectedVersion?: string }): Promise<DataWriteResult>;
 }
 
 export interface ErpCollections {
@@ -168,8 +182,20 @@ export function toIntegrationUser(u: StiHubUserRecord): IntegrationUser {
       fiscal: ep?.fiscalIssuanceAccess ?? erpPreset.fiscalIssuanceAccess,
       // Booleano sensivel: so true explicito (cadastro ou preset do papel).
       canViewBankBalances: (ep ? ep.canViewBankBalances : erpPreset.canViewBankBalances) === true,
+      // Lote 2: teto de desconto (%) do cadastro/preset; invalido => 0 (fail-closed).
+      maxDiscountPercent: (() => {
+        const v = Number(ep?.maxDiscountPercent ?? erpPreset.maxDiscountPercent);
+        return Number.isFinite(v) && v >= 0 ? Math.min(100, v) : 0;
+      })(),
     },
     roleId: String(u.roleId || ''),
+    guards: {
+      canDeleteCrmRecords: (u.crmPermissions ? u.crmPermissions.canDeleteCrmRecords : preset.canDeleteCrmRecords) === true,
+      canMergeCrmRecords: (u.crmPermissions ? u.crmPermissions.canMergeCrmRecords : preset.canMergeCrmRecords) === true,
+      canDeleteErpRecords: (ep ? ep.canDeleteErpRecords : erpPreset.canDeleteErpRecords) === true,
+      canApproveProposals: (ep ? ep.canApproveProposals : erpPreset.canApproveProposals) === true,
+      canIssueFiscalDocuments: (ep ? ep.canIssueFiscalDocuments : erpPreset.canIssueFiscalDocuments) === true,
+    },
   };
 }
 
@@ -184,7 +210,79 @@ const ALLOWED_WRITE_PATHS: RegExp[] = [
   /^\/api\/tickets$/,
   /^\/api\/tickets\/[A-Za-z0-9._-]{1,80}$/,
   /^\/api\/tickets\/[A-Za-z0-9._-]{1,80}\/comments$/,
+  // --- Fase 2 / Lote 2: escritas reversiveis (POST/PATCH). Nada de excluir, emitir, baixar,
+  // aprovar/aceitar, gerar link publico, enviar, ativar/disparar, importar XML ou sincronizar.
+  /^\/api\/erp\/proposals$/,
+  /^\/api\/erp\/proposals\/[A-Za-z0-9._-]{1,80}$/,
+  /^\/api\/erp\/proposals\/[A-Za-z0-9._-]{1,80}\/restore-version$/,
+  /^\/api\/erp\/rental-contracts$/,
+  /^\/api\/erp\/rental-contracts\/[A-Za-z0-9._-]{1,80}$/,
+  /^\/api\/erp\/rental-contracts\/[A-Za-z0-9._-]{1,80}\/(restore-version|renew)$/,
+  /^\/api\/erp\/service-orders$/,
+  /^\/api\/erp\/service-orders\/[A-Za-z0-9._-]{1,80}\/(status|duplicate)$/,
+  /^\/api\/tickets\/[A-Za-z0-9._-]{1,80}\/create-os$/,
+  /^\/api\/erp\/records\/(salesOrders|purchaseOrders|suppliers)$/,
+  /^\/api\/erp\/records\/(salesOrders|purchaseOrders|suppliers)\/[A-Za-z0-9._-]{1,80}$/,
+  /^\/api\/erp\/catalog$/,
+  /^\/api\/erp\/catalog\/[A-Za-z0-9._-]{1,80}$/,
+  /^\/api\/erp\/aux-lists$/,
+  /^\/api\/erp\/aux-lists\/[A-Za-z0-9._-]{1,80}$/,
+  /^\/api\/erp\/financial$/,
+  /^\/api\/erp\/financial\/[A-Za-z0-9._-]{1,80}$/,
+  /^\/api\/tasks$/,
+  /^\/api\/tasks\/[A-Za-z0-9._-]{1,80}$/,
+  /^\/api\/tasks\/[A-Za-z0-9._-]{1,80}\/complete$/,
+  /^\/api\/sequences$/,
+  /^\/api\/workflows$/,
+  /^\/api\/workflows\/[A-Za-z0-9._-]{1,80}$/,
+  /^\/api\/marketing\/campaigns$/,
 ];
+
+/**
+ * Fase 2 / Lote 2: travas de corpo na porta (defesa em profundidade alem do Zod strict dos casos
+ * de uso). Qualquer violacao => erro interno (nunca grava).
+ */
+function assertSafeWriteBody(method: 'POST' | 'PATCH', path: string, body: Record<string, unknown>): void {
+  const fail = (why: string) => {
+    throw new Error(`Escrita interna recusada pela trava da API v1: ${why}.`);
+  };
+  // Nenhuma escrita gera fatura/NF/remessa nem envia e-mail automatico.
+  for (const k of ['generateNextInvoiceOnSave', 'autoSendEmailOnBilling', 'dunningRuleEnabled', 'emitReturnNfe', 'emitProRataInvoice', 'createCrmDeal']) {
+    if (body[k] === true) fail(k);
+  }
+  if (/^\/api\/(sequences|workflows)/.test(path)) {
+    if ('action' in body || 'entityId' in body || 'workflowId' in body) fail('acao de automacao');
+    if (body.isActive !== false && (method === 'POST' || 'isActive' in body)) fail('automacao ativa');
+  }
+  if (path === '/api/marketing/campaigns' && body.status !== 'PAUSED') fail('campanha nao pausada');
+  if (/^\/api\/erp\/financial/.test(path) && (body.status === 'PAGO' || (body.paidAt !== undefined && body.paidAt !== null))) fail('baixa financeira');
+  if (/^\/api\/erp\/proposals/.test(path) && /^(APROVADA|CONVERTIDA_CONTRATO)$/.test(String(body.status ?? ''))) fail('aprovacao/conversao de proposta');
+  // Correcoes CISO (Lote 2): defesa em profundidade (o caso de uso ja recusa antes).
+  if (/^\/api\/erp\/records\/(salesOrders|purchaseOrders)/.test(path) && body.status !== undefined && isForbiddenOrderStatus(body.status)) fail('situacao de pedido faturada/paga/aprovada');
+  if (/^\/api\/erp\/proposals/.test(path) && Object.values(body).some((v) => typeof v === 'string' && hasServiceAccountMarker(v))) fail('marcador da conta de servico');
+  if (/^\/api\/erp\/rental-contracts$/.test(path) && method === 'POST' && !['EM_IMPLANTACAO', 'PENDENTE_ASSINATURA'].includes(String(body.status ?? ''))) fail('contrato nasce ATIVO/SUSPENSO');
+  if (/^\/api\/erp\/rental-contracts\/[^/]+$/.test(path) && method === 'PATCH' && body.status !== undefined && !['EM_IMPLANTACAO', 'PENDENTE_ASSINATURA'].includes(String(body.status ?? ''))) fail('contrato ativado/suspenso por edicao');
+}
+
+/** Comparacao normalizada (sem caixa/acentos/pontuacao). */
+export function normalizeStatusText(v: unknown): string {
+  return String(v ?? '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+}
+/** Situacoes de pedido que a integracao nunca grava (faturado/pago/aprovado e equivalentes). */
+const FORBIDDEN_ORDER_STATUS_RE =
+  /\b(faturad[oa]s?|fatura|nf emitida|nota emitida|emitid[oa]|pag[oa]s?|pagamento|quitad[oa]|baixad[oa]|liquidad[oa]|recebid[oa]|aprovad[oa]s?|aprovacao|autorizad[oa]|concretizad[oa]|confirmad[oa]|conclui?d[oa]|finalizad[oa]|entregue|invoiced|paid|approved|billed|settled)\b/;
+export function isForbiddenOrderStatus(v: unknown): boolean {
+  return FORBIDDEN_ORDER_STATUS_RE.test(normalizeStatusText(v));
+}
+/** Marcador que o app usa para "criada pela conta de servico" (visivel/editavel por todos). */
+export function hasServiceAccountMarker(v: unknown): boolean {
+  return normalizeStatusText(v).includes('criada por assistente de vendas');
+}
 
 /**
  * Fase 2 / Lote 1: rotas internas de LEITURA permitidas (GET). Nada de escrita, emissao,
@@ -325,12 +423,17 @@ export class RouterDataPort implements IntegrationDataPort {
     return Array.isArray(data) ? structuredClone(data) : [];
   }
 
-  async write(method: 'POST' | 'PATCH', path: string, body: Record<string, unknown>): Promise<DataWriteResult> {
+  async write(method: 'POST' | 'PATCH', path: string, body: Record<string, unknown>, opts: { actorUserId?: string; expectedVersion?: string } = {}): Promise<DataWriteResult> {
     if (!ALLOWED_WRITE_PATHS.some((re) => re.test(path))) {
       throw new Error('Escrita interna fora da allowlist da API v1.');
     }
+    assertSafeWriteBody(method, path, body);
     this.cache = {};
-    const res = await this.trusted(method, path, {}, body);
+    // Correcao CISO (Lote 2, 3): dono da credencial como ator (so honrado no contexto interno).
+    const query: Record<string, string> = opts.actorUserId ? { _integrationActorId: opts.actorUserId } : {};
+    // CISO 26/11 (Lote 2, 3): a rota confere a versao e grava no mesmo passo (CAS; 409 se mudou).
+    if (opts.expectedVersion) query._expectedVersion = opts.expectedVersion;
+    const res = await this.trusted(method, path, query, body);
     return { status: res.status, body: res.body };
   }
 }

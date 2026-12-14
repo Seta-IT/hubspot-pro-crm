@@ -15,6 +15,41 @@ export interface UseCaseContext {
   owner: IntegrationUser;
   portfolio: PortfolioView;
   allUsers: IntegrationUser[];
+  /**
+   * Fase 2 / Lote 2: trilha antes/depois da escrita (preenchida pelo handler via recordWriteAudit;
+   * gravada pelo REST/MCP em integration_audit.details, ja sanitizada — sem segredos/PII de contato).
+   */
+  audit: WriteAuditTrail;
+  /**
+   * Correcao CISO (Lote 2): posse por ID dos registros criados pelo conector (metadado do conector,
+   * nao amplia visibilidade). get() devolve o ID do dono ou null.
+   */
+  owners: RecordOwnerPort;
+}
+
+export interface RecordOwnerPort {
+  get(entity: string, recordId: string): Promise<string | null>;
+  /**
+   * Grava o dono de registro NOVO (padrao: dono da credencial). CISO 26/11 (Lote 2, 4): nunca
+   * sobrescreve — ja havendo dono => 409 OWNER_ALREADY_SET (o existente fica intacto).
+   */
+  set(entity: string, recordId: string, ownerUserId?: string): Promise<void>;
+  /**
+   * Troca de dono, SO pelo fluxo de mudanca de responsavel: exige carteira TODOS (a mesma regra que
+   * autoriza trocar o vendedor/responsavel) e faz compare-and-swap pelo dono atual (409 se mudou).
+   */
+  transfer(entity: string, recordId: string, toOwnerUserId: string): Promise<void>;
+}
+
+export interface WriteAuditTrail {
+  entity?: string;
+  entityId?: string;
+  op?: 'create' | 'update' | 'restore_version' | 'renew' | 'status_change' | 'duplicate' | 'complete' | 'create_from_ticket';
+  changedFields?: string[];
+  before?: Record<string, unknown> | null;
+  after?: Record<string, unknown> | null;
+  /** CISO 26/11 (Lote 2, 4): troca de dono registrada (de -> para), so pelo fluxo de responsavel. */
+  ownerTransfer?: { entity: string; recordId: string; from: string | null; to: string };
 }
 
 export interface UseCaseDefinition<I extends z.ZodType = z.ZodType, O extends z.ZodType = z.ZodType> {
@@ -35,6 +70,8 @@ export interface UseCaseDefinition<I extends z.ZodType = z.ZodType, O extends z.
   /** true => repetir a mesma chamada nao muda o resultado (GET/PATCH). POST aceita Idempotency-Key. */
   idempotent: boolean;
   mutation: boolean;
+  /** Fase 2 / Lote 2: criacao exige Idempotency-Key (REST) / _meta["stihub/idempotencyKey"] (MCP). */
+  requireIdempotencyKey?: boolean;
   successStatus: 200 | 201;
   inputSchema: I;
   outputSchema: O;

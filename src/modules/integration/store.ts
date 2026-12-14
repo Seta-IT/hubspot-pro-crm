@@ -36,6 +36,17 @@ export interface IdempotencyRecord {
   expiresAt: string;
 }
 
+/**
+ * Correcao CISO (Lote 2, 2/3/4): posse (ID do usuario dono) dos registros criados pelo conector.
+ * Metadado so do conector: NAO amplia visibilidade na tela; serve para a escrita exigir posse por ID.
+ */
+export interface RecordOwnerRecord {
+  entity: string;
+  recordId: string;
+  ownerUserId: string;
+  createdAt: string;
+}
+
 export type AuditChannel = 'rest_v1' | 'mcp' | 'oauth' | 'iam';
 export type AuditAuthType = 'api_key' | 'oauth' | 'session' | 'service_key' | 'none';
 
@@ -127,6 +138,23 @@ export interface IntegrationStore {
   completeIdempotency(actorScopeKey: string, key: string, statusCode: number, responseBody: unknown): Promise<void>;
   /** Libera a reserva quando a operacao falhou (5xx/excecao), para permitir nova tentativa. */
   deleteIdempotency(actorScopeKey: string, key: string): Promise<void>;
+  // --- posse por ID dos registros criados pelo conector (troca de vendedor sobrescreve) ---
+  /**
+   * CISO 26/11 (Lote 2, 4): grava o dono SO se ainda nao houver (nunca sobrescreve).
+   * true = gravou; false = ja havia dono (o existente fica intacto).
+   */
+  insertRecordOwner(rec: RecordOwnerRecord): Promise<boolean>;
+  /**
+   * Troca de dono (so pelo fluxo de mudanca de responsavel, ja autorizado pelo chamador): compare-and-
+   * swap pelo dono atual (`fromOwnerUserId`; null = sem dono). true = trocou; false = dono mudou antes.
+   */
+  transferRecordOwner(entity: string, recordId: string, fromOwnerUserId: string | null, toOwnerUserId: string, at: string): Promise<boolean>;
+  getRecordOwner(entity: string, recordId: string): Promise<string | null>;
+  /**
+   * CISO 26/11 (Lote 2, 5): tabelas da migracao manual da API v1 presentes? (nao sao criadas no boot).
+   * false => escritas do conector falham fechadas (503 MIGRATION_REQUIRED).
+   */
+  manualMigrationReady(): Promise<boolean>;
   // --- auditoria ---
   insertAudit(entry: IntegrationAuditEntry): Promise<void>;
   // --- rate-limit (janela fixa, incremento atomico) ---

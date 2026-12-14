@@ -8,12 +8,34 @@ import type { IntegrationDeps } from './runtime';
 import type { AuditChannel, AuditAuthType, IntegrationStore } from './store';
 import { generateId, sha256Hex } from './tokens';
 import { isIntegrationStoreUnavailable } from './store-errors';
-import { UseCaseError, type UseCaseDefinition } from './use-cases';
+import { isUseCaseEnabled, UseCaseError, type UseCaseDefinition } from './use-cases';
+import type { WriteAuditTrail } from './use-cases/types';
 import { ownerMeetsScope } from './use-cases/common';
 
-export type ExecResult =
-  | { ok: true; status: number; body: unknown }
-  | { ok: false; status: number; code: string; title: string; extra?: Record<string, unknown> };
+export type ExecResult = (
+  | { ok: true; status: number; body: unknown; audit?: WriteAuditTrail }
+  | { ok: false; status: number; code: string; title: string; extra?: Record<string, unknown> }
+) & {
+  /** Correcao CISO (Lote 2, 6): houve tentativa de escrita interna nesta execucao? */
+  writeAttempted?: boolean;
+};
+
+/** Conta as tentativas de escrita (o retry de uma falha 5xx so e liberado se nada foi escrito). */
+function trackWrites<T extends object>(port: T, onWrite: () => void): T {
+  return new Proxy(port, {
+    get(target, prop, receiver) {
+      const v = Reflect.get(target, prop, receiver);
+      if (typeof v !== 'function') return v;
+      if (prop === 'write' || prop === 'dangerous') {
+        return (...args: unknown[]) => {
+          onWrite();
+          return (v as (...a: unknown[]) => unknown).apply(target, args);
+        };
+      }
+      return (v as (...a: unknown[]) => unknown).bind(target);
+    },
+  });
+}
 
 /** Lista de campos com problema (sem ecoar valores enviados). */
 function issueFields(issues: Array<{ code: string; path: PropertyKey[]; keys?: string[] }>): string[] {
@@ -26,6 +48,9 @@ function issueFields(issues: Array<{ code: string; path: PropertyKey[]; keys?: s
 }
 
 export async function executeUseCase(def: UseCaseDefinition, rawInput: unknown, auth: AuthContext, deps: IntegrationDeps): Promise<ExecResult> {
+  if (!isUseCaseEnabled(def)) {
+    return { ok: false, status: 404, code: 'OPERATION_DISABLED', title: 'Operacao desligada nesta instalacao.' };
+  }
   if (!hasScope(auth, def.requiredScope)) {
     return { ok: false, status: 403, code: 'SCOPE_INSUFFICIENT', title: `Escopo insuficiente: exige ${def.requiredScope}.`, extra: { requiredScope: def.requiredScope } };
   }
@@ -39,8 +64,12 @@ export async function executeUseCase(def: UseCaseDefinition, rawInput: unknown, 
       extra: { fields: issueFields(parsed.error.issues as never) },
     };
   }
+  let writeAttempted = false;
+  const withWrites = (r: ExecResult): ExecResult => (writeAttempted ? { ...r, writeAttempted: true } : r);
   try {
-    const data = deps.createDataPort();
+    const data = trackWrites(deps.createDataPort(), () => {
+      writeAttempted = true;
+    });
     const snap = await data.snapshot(def.domain);
     const ceiling = applyOwnerCeiling(auth, snap.users);
     if (!ceiling.ok) return { ok: false, status: ceiling.status, code: ceiling.code, title: ceiling.title };
@@ -48,19 +77,51 @@ export async function executeUseCase(def: UseCaseDefinition, rawInput: unknown, 
       return { ok: false, status: 403, code: 'MODULE_FORBIDDEN', title: `Modulo ${def.requiredModule} nao habilitado para esta credencial ou para o usuario dono.` };
     }
     const portfolio = buildPortfolioView(auth, snap.users);
-    const out = await def.handler(parsed.data, { auth, data, owner: ceiling.owner, portfolio, allUsers: snap.users });
+    const trail: WriteAuditTrail = {};
+    const ownerId = ceiling.owner.id;
+    const store = deps.store;
+    // Sem store (nunca em runtime: REST/MCP exigem o store) => sem posse gravada => fail-closed.
+    // CISO 26/11 (Lote 2, 5): as tabelas da migracao manual nao sao criadas no boot. Sem elas, nenhuma
+    // escrita comeca (fail-closed ANTES de tocar no app).
+    if (def.method !== 'GET' && (!store || !(await store.manualMigrationReady()))) {
+      return { ok: false, status: 503, code: 'MIGRATION_REQUIRED', title: 'Escritas do conector desligadas: falta a migracao manual da API v1 (db:migrate:api-v1).' };
+    }
+    const owners = {
+      get: async (entity: string, recordId: string) => (store ? store.getRecordOwner(entity, recordId) : null),
+      // CISO 26/11 (Lote 2, 4): so insere; dono existente nunca e sobrescrito.
+      set: async (entity: string, recordId: string, ownerUserId?: string) => {
+        if (!store) throw new UseCaseError(503, 'OWNER_REGISTRY_UNAVAILABLE', 'Registro de dono indisponivel.');
+        const inserted = await store.insertRecordOwner({ entity, recordId, ownerUserId: ownerUserId || ownerId, createdAt: deps.now().toISOString() });
+        if (!inserted) throw new UseCaseError(409, 'OWNER_ALREADY_SET', 'O registro ja tem dono; a troca so acontece pela mudanca de responsavel.');
+      },
+      // Troca de dono: so pela mudanca de responsavel, com carteira TODOS, CAS pelo dono atual.
+      transfer: async (entity: string, recordId: string, toOwnerUserId: string) => {
+        if (!store) throw new UseCaseError(503, 'OWNER_REGISTRY_UNAVAILABLE', 'Registro de dono indisponivel.');
+        const current = await store.getRecordOwner(entity, recordId);
+        if (current === toOwnerUserId) return;
+        if (auth.portfolioScope !== 'TODOS') {
+          // PROPRIOS/EQUIPE so "reatribui" para si mesmo um registro que ja era seu (sem dono no registro) => nada a trocar.
+          if (current === null && toOwnerUserId === ownerId) return;
+          throw new UseCaseError(403, 'OWNER_TRANSFER_FORBIDDEN', 'Trocar o dono do registro exige carteira TODOS (mudanca de responsavel).');
+        }
+        const ok = await store.transferRecordOwner(entity, recordId, current, toOwnerUserId, deps.now().toISOString());
+        if (!ok) throw new UseCaseError(409, 'OWNER_CHANGED_CONCURRENTLY', 'O dono do registro mudou durante a operacao; releia e tente de novo.');
+        trail.ownerTransfer = { entity, recordId, from: current, to: toOwnerUserId };
+      },
+    };
+    const out = await def.handler(parsed.data, { auth, data, owner: ceiling.owner, portfolio, allUsers: snap.users, audit: trail, owners });
     const checked = def.outputSchema.safeParse(out);
     if (!checked.success) {
-      return { ok: false, status: 500, code: 'OUTPUT_CONTRACT_VIOLATION', title: 'Resposta fora do contrato da API.' };
+      return withWrites({ ok: false, status: 500, code: 'OUTPUT_CONTRACT_VIOLATION', title: 'Resposta fora do contrato da API.' });
     }
-    return { ok: true, status: def.successStatus, body: checked.data };
+    return withWrites({ ok: true, status: def.successStatus, body: checked.data, ...(trail.entity ? { audit: trail } : {}) });
   } catch (err) {
-    if (err instanceof UseCaseError) return { ok: false, status: err.status, code: err.code, title: err.title, extra: err.extra };
+    if (err instanceof UseCaseError) return withWrites({ ok: false, status: err.status, code: err.code, title: err.title, extra: err.extra });
     if (isIntegrationStoreUnavailable(err)) {
-      return { ok: false, status: 503, code: 'INTEGRATION_STORE_UNAVAILABLE', title: 'Armazenamento indisponivel (Postgres). Tente novamente.' };
+      return withWrites({ ok: false, status: 503, code: 'INTEGRATION_STORE_UNAVAILABLE', title: 'Armazenamento indisponivel (Postgres). Tente novamente.' });
     }
     console.error('[integration] falha no caso de uso', def.operationId, (err as Error)?.name || 'Error');
-    return { ok: false, status: 500, code: 'INTERNAL_ERROR', title: 'Erro interno.' };
+    return withWrites({ ok: false, status: 500, code: 'INTERNAL_ERROR', title: 'Erro interno.' });
   }
 }
 
@@ -205,10 +266,36 @@ export async function beginIdempotency(
   return { kind: 'reserved', actor, key };
 }
 
-export async function finishIdempotency(store: IntegrationStore, start: IdempotencyStart, status: number, body: unknown): Promise<void> {
+/** Codigo devolvido ao repetir uma Idempotency-Key cuja tentativa anterior falhou DEPOIS de escrever. */
+export const IDEMPOTENCY_PREVIOUS_FAILED = {
+  status: 409,
+  code: 'IDEMPOTENCY_PREVIOUS_ATTEMPT_FAILED',
+  title:
+    'A tentativa anterior com esta Idempotency-Key falhou depois de iniciar a gravacao (resultado incerto). Nada foi refeito: confira o registro (list/get) e, se faltar, use uma nova Idempotency-Key.',
+} as const;
+
+/**
+ * Correcao CISO (Lote 2, 6): a chave e reservada ANTES de executar (status 0 = em andamento).
+ * - sucesso/4xx => guarda a resposta (replay);
+ * - 5xx SEM nenhuma escrita interna tentada => libera a chave (o retry retoma com seguranca);
+ * - 5xx DEPOIS de tentar escrever => guarda 409 IDEMPOTENCY_PREVIOUS_ATTEMPT_FAILED (`failedBody`):
+ *   o retry com a mesma chave nunca cria um segundo registro.
+ * Queda do processo no meio => a reserva fica "em andamento" (409) ate expirar.
+ */
+export async function finishIdempotency(
+  store: IntegrationStore,
+  start: IdempotencyStart,
+  status: number,
+  body: unknown,
+  opts: { writeAttempted?: boolean; failedBody?: unknown } = {}
+): Promise<void> {
   if (start.kind !== 'reserved') return;
-  if (status >= 500) await store.deleteIdempotency(start.actor, start.key).catch(() => undefined);
-  else await store.completeIdempotency(start.actor, start.key, status, body).catch(() => undefined);
+  if (status >= 500 && !opts.writeAttempted) await store.deleteIdempotency(start.actor, start.key).catch(() => undefined);
+  else if (status >= 500) {
+    await store
+      .completeIdempotency(start.actor, start.key, IDEMPOTENCY_PREVIOUS_FAILED.status, opts.failedBody ?? { code: IDEMPOTENCY_PREVIOUS_FAILED.code, title: IDEMPOTENCY_PREVIOUS_FAILED.title })
+      .catch(() => undefined);
+  } else await store.completeIdempotency(start.actor, start.key, status, body).catch(() => undefined);
 }
 
 // ---------------------------------------------------------------------------

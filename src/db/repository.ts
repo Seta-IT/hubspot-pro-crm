@@ -4581,6 +4581,9 @@ export class CrmRepository {
       technicianName?: string;
       totalAmount?: number;
       description?: string;
+      /** Vendedor = usuario da sessao (tela) ou ator da integracao (API v1); sem isso, 'Sistema STI-hub'. */
+      sellerName?: string;
+      sellerUserId?: string;
     }
   ): { ticket: ServiceTicket; serviceOrder: ErpServiceOrder } | null {
     const ticket = this.getServiceTicketById(idOrKey);
@@ -4609,7 +4612,9 @@ export class CrmRepository {
       id: `os-${Date.now()}`,
       code: nextCode,
       companyName: company?.name || 'Cliente Seta Telecom',
-      sellerName: 'Marcelo Mira',
+      // CISO 26/11 (Lote 2, 2): vendedor = quem abriu (sessao/ator); sem isso, autoria neutra.
+      sellerName: options?.sellerName || 'Sistema STI-hub',
+      ...(options?.sellerUserId ? { sellerUserId: options.sellerUserId } : {}),
       technicianName: options?.technicianName || ticket.assignee || 'NOC N2 - Voz SIP, PABX IP & SD-WAN',
       entryDate: nowDateBr,
       exitDate: '—',

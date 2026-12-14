@@ -1989,6 +1989,8 @@ export interface ErpServiceOrder {
   recurrence?: ErpServiceOrderRecurrence;
   /** Dia do mes em que a OS do periodo deve ser gerada (1-28; padrao 1 = logo apos o fim do periodo). */
   generationDay?: number;
+  /** API v1: ID do usuario dono quando criada pelo conector (posse por ID na escrita). */
+  sellerUserId?: string;
 }
 
 export type ErpServiceOrderRecurrence = 'MENSAL' | 'BIMESTRAL' | 'TRIMESTRAL' | 'SEMESTRAL' | 'ANUAL' | 'NENHUMA';
