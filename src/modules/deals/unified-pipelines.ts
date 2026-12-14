@@ -101,6 +101,37 @@ export function legacyRentalStageKind(stageId: string, stageName?: string | null
 export const CLOSED_DEALS_PIPELINE_ID = 'pipeline-negocios-fechados';
 export const CLOSED_DEALS_PIPELINE_NAME = 'Negócios Fechados';
 
+/** Etapas do funil Negócios Fechados (stage-fech-*), reservadas aos cards do servidor. */
+export const CLOSED_STAGE_ID_PREFIX = 'stage-fech-';
+
+export function isClosedPipelineStageId(stageId: unknown): boolean {
+  return typeof stageId === 'string' && stageId.trim().toLowerCase().startsWith(CLOSED_STAGE_ID_PREFIX);
+}
+
+/**
+ * CISO 14/12 (CSR-4): o funil Negócios Fechados só recebe o card aberto pelo servidor no ganho.
+ * Um negócio comum (criado ou editado pelo cliente/API/journal) não pode ser criado nele nem movido
+ * para ele. Um negócio que já está no funil (card) continua podendo mudar de etapa dentro dele.
+ */
+export function isClosedPipelineEntryBlocked(
+  pipelines: ReadonlyArray<{ id: string; stages?: ReadonlyArray<{ id: string }> | null }>,
+  body: Record<string, unknown> | null | undefined,
+  existing?: { pipelineId?: string | null } | null
+): boolean {
+  if (existing && existing.pipelineId === CLOSED_DEALS_PIPELINE_ID) return false;
+  const b = body && typeof body === 'object' ? body : {};
+  const given = (v: unknown) => v !== undefined && v !== null && !(typeof v === 'string' && v.trim() === '');
+  if (given(b.pipelineId) && String(b.pipelineId).trim() === CLOSED_DEALS_PIPELINE_ID) return true;
+  if (given(b.stageId)) {
+    if (isClosedPipelineStageId(b.stageId)) return true;
+    if (!given(b.pipelineId) && !existing) {
+      const owner = (pipelines || []).find((p) => p.stages?.some((st) => st.id === b.stageId));
+      if (owner?.id === CLOSED_DEALS_PIPELINE_ID) return true;
+    }
+  }
+  return false;
+}
+
 /** Funis cujo ganho abre card em Negócios Fechados. */
 export const CLOSED_DEAL_SOURCE_PIPELINE_IDS: readonly string[] = [ENTERPRISE_SALES_PIPELINE_ID, RENTAL_PIPELINE_ID];
 
@@ -309,6 +340,14 @@ export function protectClosedDealPatch<T extends Partial<Deal>>(existing: Deal, 
       existing,
       (patch.customProperties as Record<string, unknown> | undefined) ?? (existing.customProperties as Record<string, unknown> | undefined)
     ) as T['customProperties'];
+  }
+  if (!isClosedDealCard(existing)) {
+    // Negócio comum não entra no funil Negócios Fechados (nem por pipelineId nem por etapa stage-fech-*).
+    if (out.pipelineId === CLOSED_DEALS_PIPELINE_ID) {
+      out.pipelineId = existing.pipelineId;
+      if ('stageId' in out) out.stageId = existing.stageId;
+    }
+    if ('stageId' in out && isClosedPipelineStageId(out.stageId)) out.stageId = existing.stageId;
   }
   if (isSystemClosedDealCard(existing)) {
     // Card do servidor: não muda de funil (viraria "card de card" ou entraria na receita de Vendas),

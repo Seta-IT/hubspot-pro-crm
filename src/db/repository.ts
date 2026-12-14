@@ -181,6 +181,7 @@ import {
   applyUnifiedPipelinesMigration,
   closedDealSourceId,
   ensureClosedDealCard,
+  isClosedPipelineEntryBlocked,
   isFirstWonTransition,
   protectClosedDealPatch,
   sanitizeClientDealCustomProperties,
@@ -1737,6 +1738,8 @@ export class CrmRepository {
           const current = this.state.deals.find((x) => x.id === d.id);
           if (!current) {
             if (d.id.trim().toLowerCase().startsWith(CLOSED_CARD_ID_PREFIX)) return [];
+            // Negócio novo pelo journal não nasce no funil Negócios Fechados (só o servidor abre card).
+            if (isClosedPipelineEntryBlocked(this.state.pipelines, d as unknown as Record<string, unknown>, null)) return [];
             return [{ ...d, customProperties: sanitizeClientDealCustomProperties(null, d.customProperties as Record<string, unknown> | undefined) } as Deal];
           }
           return [protectClosedDealPatch(current, d) as Deal];
@@ -2640,6 +2643,10 @@ export class CrmRepository {
       ...input,
       customProperties: sanitizeClientDealCustomProperties(null, input.customProperties as Record<string, unknown> | undefined),
     };
+    // CISO 14/12 (CSR-4): o funil Negócios Fechados só recebe o card aberto pelo servidor no ganho.
+    if (isClosedPipelineEntryBlocked(this.state.pipelines, input as unknown as Record<string, unknown>, null)) {
+      throw new RecordIdConflictError('DEAL_PIPELINE_RESERVED', 'O funil Negócios Fechados é preenchido só pelo sistema, no ganho do negócio.');
+    }
     const now = new Date().toISOString();
     const defaultPipeline = this.state.pipelines[0];
     const matchedPipeForStage = input.stageId

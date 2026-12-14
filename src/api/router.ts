@@ -505,7 +505,7 @@ import {
 } from './email-template-routes';
 import { contactCompanies, dealsForContact, sanitizeContactRecordId } from '../app/lib/contact-record';
 import { presentContactEmail } from '../modules/data-health/invented-contact-email';
-import { isClosedDealCard, isSystemClosedDealCard } from '../modules/deals/unified-pipelines';
+import { isClosedDealCard, isClosedPipelineEntryBlocked, isSystemClosedDealCard } from '../modules/deals/unified-pipelines';
 import { canSeeRecordInScope, isMailboxScopeRestricted, isOwnedBy, getAccessToken, handleMailboxRoute, isMailboxRoute, newMailboxSendLimiter, userFacingClientSendFailure } from './mailbox-routes';
 import { deliverClientEmail, publicClientEmailRelay } from '../modules/email/deliver-client-email';
 import { presentContactCustomProperties, toCompanyCadastro } from '../modules/crm-access/carteira';
@@ -8767,6 +8767,9 @@ export class CrmApiRouter {
           if (!body.title) {
             return { status: 400, body: { error: 'O campo "title" é obrigatório.' } };
           }
+          if (isClosedPipelineEntryBlocked(this.repo.listPipelines(), body as Record<string, unknown>, null)) {
+            return { status: 400, body: { error: 'O funil Negócios Fechados é preenchido só pelo sistema, no ganho do negócio.', code: 'DEAL_PIPELINE_RESERVED' } };
+          }
           const deal = this.repo.createDeal({
             ...(body as Record<string, unknown>),
             title: String(body.title),
@@ -8882,6 +8885,9 @@ export class CrmApiRouter {
         if (method === 'PATCH' || method === 'PUT') {
           const existing = this.repo.getDealById(id);
           if (!existing) return { status: 404, body: { error: 'Negócio não encontrado.' } };
+          if (isClosedPipelineEntryBlocked(this.repo.listPipelines(), body as Record<string, unknown>, existing)) {
+            return { status: 400, body: { error: 'Um negócio não pode ser movido para Negócios Fechados; o card é aberto pelo sistema no ganho.', code: 'DEAL_PIPELINE_RESERVED' } };
+          }
 
           const stageChanging = body.stageId && body.stageId !== existing.stageId;
           const updated = this.repo.updateDeal(id, body);

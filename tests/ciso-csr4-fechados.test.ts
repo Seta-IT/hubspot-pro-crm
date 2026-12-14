@@ -65,7 +65,9 @@ describe('CSR-4 CISO: vínculo e id do card são do servidor', () => {
     repo.reconcileClientState({ upsertedDeals: [{ ...src, id: squat, pipelineId: CLOSED_DEALS_PIPELINE_ID, customProperties: { sourceDealId: src.id } }] } as never);
     assert.equal(repo.getState().deals.length, before, 'journal não cria id reservado');
     // card /atacante em funil Fechados com sourceDealId forjado: não bloqueia o card verdadeiro
-    const forged = repo.createDeal({ title: 'forjado', value: 0, pipelineId: CLOSED_DEALS_PIPELINE_ID, stageId: CLOSED_STAGE_CONTRATO, customProperties: { sourceDealId: src.id } });
+    // Negócio comum não nasce no funil Fechados (CISO 14/12); num funil comum, a chave reservada é descartada.
+    assert.throws(() => repo.createDeal({ title: 'forjado', value: 0, pipelineId: CLOSED_DEALS_PIPELINE_ID, stageId: CLOSED_STAGE_CONTRATO, customProperties: { sourceDealId: src.id } }), (e: { code?: string }) => e.code === 'DEAL_PIPELINE_RESERVED');
+    const forged = repo.createDeal({ title: 'forjado', value: 0, customProperties: { sourceDealId: src.id } });
     assert.equal(forged.customProperties.sourceDealId, undefined);
     repo.updateDeal(src.id, { stageId: STAGE_WON });
     const card = findClosedDealCard(repo.getState(), src.id);

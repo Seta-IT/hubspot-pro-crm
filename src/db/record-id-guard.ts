@@ -14,7 +14,8 @@ export type RecordConflictCode =
   | 'TICKET_ID_CONFLICT'
   | 'CONTRACT_ID_CONFLICT'
   | 'CONTRACT_NUMBER_CONFLICT'
-  | 'PROPOSAL_DEAL_CONFLICT';
+  | 'PROPOSAL_DEAL_CONFLICT'
+  | 'DEAL_PIPELINE_RESERVED';
 
 export class RecordIdConflictError extends Error {
   readonly status = 409;
