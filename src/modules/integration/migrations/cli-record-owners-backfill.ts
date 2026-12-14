@@ -2,11 +2,13 @@
 //   npm run api-v1:backfill-owners                      # dry-run + relatorio
 //   npm run api-v1:backfill-owners -- --apply           # grava (so insere; idempotente)
 //   --out <dir>   pasta do relatorio (padrao ./backups/api-v1-owners-<data>)
-// Exige a migracao manual (db:migrate:api-v1) aplicada. Em producao recusa sem --allow-production.
+// Exige a migracao manual (db:migrate:api-v1) aplicada. Producao (pelo ambiente OU pelo banco de destino,
+// ver production-guard.ts) recusa sem --allow-production.
 // Conexao: DATABASE_URL (nunca impressa). Rode primeiro num branch do Neon.
 import fs from 'node:fs';
 import path from 'node:path';
 import { inspectApiV1ManualMigration } from './api-v1-manual-migration';
+import { assertBackfillProductionAllowed } from './production-guard';
 import { applyRecordOwnerBackfill, loadExistingOwners, planRecordOwnerBackfill } from './record-owners-backfill';
 
 const argv = process.argv.slice(2);
@@ -18,11 +20,11 @@ const arg = (k: string) => {
 
 async function main() {
   const apply = has('--apply');
-  if ((process.env.VERCEL_ENV === 'production' || process.env.NODE_ENV === 'production') && !has('--allow-production')) {
-    throw new Error('ambiente de producao detectado: rode num branch do Neon (ou passe --allow-production com OK explicito)');
-  }
   const conn = process.env.DATABASE_URL || process.env.DATABASE_POSTGRES_URL;
   if (!conn) throw new Error('DATABASE_URL ausente');
+  // CISO 14/12 (c): producao pelo AMBIENTE (NODE_ENV/Vercel/Cloud Run) OU pelo BANCO de destino; ambos exigem --allow-production.
+  const prod = assertBackfillProductionAllowed(argv, process.env, conn);
+  if (prod.production) console.error(`[api-v1 backfill-owners] PRODUCAO com --allow-production: ${[...prod.byEnvironment, ...prod.byDatabase].join('; ')}`);
   const out = path.resolve(arg('--out') || `./backups/api-v1-owners-${new Date().toISOString().replace(/[:.]/g, '-')}`);
   fs.mkdirSync(out, { recursive: true });
   const { Pool } = await import('pg');
