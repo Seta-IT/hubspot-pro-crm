@@ -177,10 +177,13 @@ import { assertUniquePipelineMailbox } from '../api/setadesk-pipeline-guards';
 import { omitMaskedTicketOverwrite } from '../app/lib/setadesk-ticket-search';
 import type { SetaDeskPipeline } from './types';
 import {
+  CLOSED_CARD_ID_PREFIX,
   applyUnifiedPipelinesMigration,
   closedDealSourceId,
   ensureClosedDealCard,
   isFirstWonTransition,
+  protectClosedDealPatch,
+  sanitizeClientDealCustomProperties,
   type EnsureClosedDealCardResult,
 } from '../modules/deals/unified-pipelines';
 import { deriveServerTotpSecret, isTotpPairingPinnedByServer, unsealIamRecord } from './iam-security';
@@ -1713,7 +1716,21 @@ export class CrmRepository {
     upsertCollection(this.state.companies, companiesForUpsert, deletedCompanies);
     upsertCollection(this.state.contacts, this.canonicalizeJournalIds(this.state.contacts, journal.upsertedContacts), deletedContacts);
     upsertCollection(this.state.pipelines, journal.upsertedPipelines);
-    upsertCollection(this.state.deals, this.canonicalizeJournalIds(this.state.deals, journal.upsertedDeals), deletedDeals);
+    // CISO 14/12 (CSR-4): o journal do navegador não cria ids deal-fechado-*, não forja nem apaga o
+    // vínculo do card (sourceDealId etc.) e não dá valor/proposta/outro funil a um card do servidor.
+    const dealsIncomingRaw = this.canonicalizeJournalIds(this.state.deals, journal.upsertedDeals);
+    const dealsIncoming = Array.isArray(dealsIncomingRaw)
+      ? dealsIncomingRaw.flatMap((d) => {
+          if (!d || typeof d !== 'object' || typeof d.id !== 'string') return [];
+          const current = this.state.deals.find((x) => x.id === d.id);
+          if (!current) {
+            if (d.id.trim().toLowerCase().startsWith(CLOSED_CARD_ID_PREFIX)) return [];
+            return [{ ...d, customProperties: sanitizeClientDealCustomProperties(null, d.customProperties as Record<string, unknown> | undefined) } as Deal];
+          }
+          return [protectClosedDealPatch(current, d) as Deal];
+        })
+      : dealsIncomingRaw;
+    upsertCollection(this.state.deals, dealsIncoming, deletedDeals);
     if (!this.state.serviceTickets) this.state.serviceTickets = [];
     upsertCollection(this.state.serviceTickets, journal.upsertedTickets, deletedTickets);
     if (!this.state.webForms) this.state.webForms = [];
@@ -2602,6 +2619,15 @@ export class CrmRepository {
       }
     }
     assertNewRecordId(this.state.deals, input.id, 'DEAL_ID_CONFLICT', 'um negócio'); // Pacote J (A1)
+    // CISO 14/12 (CSR-4): o espaço de ids deal-fechado-* é do servidor (card idempotente por
+    // sourceDealId); o cliente não "pré-registra" o card de outro negócio.
+    if (typeof input.id === 'string' && input.id.trim().toLowerCase().startsWith(CLOSED_CARD_ID_PREFIX)) {
+      throw new RecordIdConflictError('DEAL_ID_CONFLICT', 'Este identificador é reservado ao sistema.');
+    }
+    input = {
+      ...input,
+      customProperties: sanitizeClientDealCustomProperties(null, input.customProperties as Record<string, unknown> | undefined),
+    };
     const now = new Date().toISOString();
     const defaultPipeline = this.state.pipelines[0];
     const matchedPipeForStage = input.stageId
@@ -2693,11 +2719,13 @@ export class CrmRepository {
     return deal;
   }
 
-  updateDeal(id: string, patch: Partial<Deal>): Deal | null {
+  updateDeal(id: string, patchIn: Partial<Deal>): Deal | null {
     const idx = this.state.deals.findIndex((d) => d.id === id);
     if (idx === -1) return null;
 
     const existing = this.state.deals[idx];
+    // CISO 14/12 (CSR-4): vínculo do card (sourceDealId etc.) e campos do card do servidor são do servidor.
+    const patch = protectClosedDealPatch(existing, patchIn);
     const now = new Date().toISOString();
     const stageChanged = Boolean(patch.stageId && patch.stageId !== existing.stageId);
 

@@ -497,6 +497,7 @@ import {
 } from './email-template-routes';
 import { contactCompanies, dealsForContact, sanitizeContactRecordId } from '../app/lib/contact-record';
 import { presentContactEmail } from '../modules/data-health/invented-contact-email';
+import { isClosedDealCard, isSystemClosedDealCard } from '../modules/deals/unified-pipelines';
 import { canSeeRecordInScope, isMailboxScopeRestricted, isOwnedBy, getAccessToken, handleMailboxRoute, isMailboxRoute, newMailboxSendLimiter, userFacingClientSendFailure } from './mailbox-routes';
 import { deliverClientEmail, publicClientEmailRelay } from '../modules/email/deliver-client-email';
 import { buildServiceOrderFromProposal, normalizeServiceOrderItems, serviceOrderItemsTotal } from '../modules/erp/service-order-items';
@@ -1719,7 +1720,7 @@ export class CrmApiRouter {
     }
     const dealsAggByCompany = new Map<string, { count: number; value: number }>();
     for (const d of rawDeals) {
-      if (!d.companyId) continue;
+      if (!d.companyId || isClosedDealCard(d)) continue; // card de Negócios Fechados não é negócio novo
       const agg = dealsAggByCompany.get(d.companyId) || { count: 0, value: 0 };
       agg.count += 1;
       agg.value += d.value;
@@ -1769,8 +1770,9 @@ export class CrmApiRouter {
       };
     });
 
-    const openDeals = enrichedDeals.filter((d) => d.status === "OPEN");
-    const wonDeals = enrichedDeals.filter((d) => d.status === "WON");
+    // Cards de Negócios Fechados (pós-venda) não entram em abertos/ganhos/rotting (o ganho já conta no negócio de origem).
+    const openDeals = enrichedDeals.filter((d) => d.status === "OPEN" && !isClosedDealCard(d));
+    const wonDeals = enrichedDeals.filter((d) => d.status === "WON" && !isClosedDealCard(d));
     const dealsForecast = {
       totalOpenValue: openDeals.reduce((s, d) => s + d.value, 0),
       weightedOpenValue: openDeals.reduce((s, d) => s + d.weightedValue, 0),
@@ -7821,8 +7823,8 @@ export class CrmApiRouter {
             };
           });
 
-          const openDeals = enrichedDeals.filter((d) => d.status === 'OPEN');
-          const wonDeals = enrichedDeals.filter((d) => d.status === 'WON');
+          const openDeals = enrichedDeals.filter((d) => d.status === 'OPEN' && !isClosedDealCard(d));
+          const wonDeals = enrichedDeals.filter((d) => d.status === 'WON' && !isClosedDealCard(d));
           const forecast = {
             totalOpenValue: openDeals.reduce((s, d) => s + d.value, 0),
             weightedOpenValue: openDeals.reduce((s, d) => s + d.weightedValue, 0),
@@ -7976,7 +7978,8 @@ export class CrmApiRouter {
             });
             this.queueWorkflowEvent('PIPELINE_STAGE_CHANGED', updated.contactId, { dealId: updated.id, pipelineId: updated.pipelineId, fromStageId: existing.stageId, toStageId: updated.stageId });
           }
-          if (updated && existing.status !== updated.status && (updated.status === 'WON' || updated.status === 'LOST')) {
+          // Card de Negócios Fechados que vai a Concluído/Cancelado não é um novo ganho/perda: não dispara DEAL_WON/DEAL_LOST.
+          if (updated && existing.status !== updated.status && (updated.status === 'WON' || updated.status === 'LOST') && !isSystemClosedDealCard(updated)) {
             this.queueWorkflowEvent(updated.status === 'WON' ? 'DEAL_WON' : 'DEAL_LOST', updated.contactId, { dealId: updated.id }, `${updated.status === 'WON' ? 'DEAL_WON' : 'DEAL_LOST'}:${updated.id}`);
           }
 

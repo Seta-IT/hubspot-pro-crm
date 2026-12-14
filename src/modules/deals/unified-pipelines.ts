@@ -234,17 +234,92 @@ export function closedDealCardIdFor(sourceDealId: string): string {
   return `deal-fechado-${sourceDealId}`;
 }
 
-export function findClosedDealCard(state: Pick<CrmDatabaseState, 'deals'>, sourceDealId: string): Deal | undefined {
-  const fixedId = closedDealCardIdFor(sourceDealId);
-  return (state.deals || []).find(
-    (d) => d.id === fixedId || (d.pipelineId === CLOSED_DEALS_PIPELINE_ID && d.customProperties?.sourceDealId === sourceDealId)
-  );
+/** Prefixo de id reservado ao servidor: só o ensureClosedDealCard cria ids deste espaço. */
+export const CLOSED_CARD_ID_PREFIX = 'deal-fechado-';
+
+/**
+ * Chaves de customProperties que só o servidor escreve no card (e o closedDealCardId no negócio de
+ * origem). O cliente (PATCH/POST /api/deals e journal do navegador) nunca as define nem as apaga.
+ * CISO 14/12: sem isso, um sourceDealId forjado desviava o histórico de outro negócio e um card
+ * "pré-registrado" impedia a criação do card verdadeiro.
+ */
+export const CLOSED_CARD_SERVER_KEYS: readonly string[] = [
+  'sourceDealId',
+  'sourceDealTitle',
+  'sourcePipelineId',
+  'sourcePipelineName',
+  'closedDealOrigin',
+  'closedDealNote',
+  'closedDealCardId',
+];
+
+/** Card de Negócios Fechados (qualquer um do funil). Fora das contagens de ganho/perda/abertos/rotting. */
+export function isClosedDealCard(deal: Pick<Deal, 'pipelineId'> | null | undefined): boolean {
+  return deal?.pipelineId === CLOSED_DEALS_PIPELINE_ID;
 }
 
-/** Negócio de origem do card (histórico por referência), ou null. */
-export function closedDealSourceId(deal: Pick<Deal, 'customProperties'> | null | undefined): string | null {
-  const v = deal?.customProperties?.sourceDealId;
-  return typeof v === 'string' && v ? v : null;
+/** Card criado pelo servidor: funil Fechados + id determinístico derivado do sourceDealId. */
+export function isSystemClosedDealCard(deal: Pick<Deal, 'id' | 'pipelineId' | 'customProperties'> | null | undefined): boolean {
+  if (!deal || deal.pipelineId !== CLOSED_DEALS_PIPELINE_ID) return false;
+  const v = deal.customProperties?.sourceDealId;
+  return typeof v === 'string' && v.length > 0 && deal.id === closedDealCardIdFor(v);
+}
+
+export function findClosedDealCard(state: Pick<CrmDatabaseState, 'deals'>, sourceDealId: string): Deal | undefined {
+  const fixedId = closedDealCardIdFor(sourceDealId);
+  return (state.deals || []).find((d) => d.pipelineId === CLOSED_DEALS_PIPELINE_ID && d.id === fixedId);
+}
+
+/** Negócio de origem do card (histórico por referência), ou null. Só vale para card do servidor. */
+export function closedDealSourceId(deal: Pick<Deal, 'id' | 'pipelineId' | 'customProperties'> | null | undefined): string | null {
+  if (!isSystemClosedDealCard(deal)) return null;
+  return String(deal!.customProperties!.sourceDealId);
+}
+
+function pickServerKeys(cp: Record<string, unknown> | undefined | null): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const k of CLOSED_CARD_SERVER_KEYS) if (cp && Object.prototype.hasOwnProperty.call(cp, k)) out[k] = cp[k];
+  return out;
+}
+
+/**
+ * customProperties vindas do cliente: remove as chaves do servidor e devolve as do registro atual
+ * (um PATCH que troca customProperties inteiro não apaga nem forja o vínculo).
+ */
+export function sanitizeClientDealCustomProperties(
+  existing: Pick<Deal, 'customProperties'> | null | undefined,
+  incoming: Record<string, unknown> | null | undefined
+): Record<string, unknown> {
+  const clean: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(incoming || {})) {
+    if (!CLOSED_CARD_SERVER_KEYS.includes(k)) clean[k] = v;
+  }
+  return { ...clean, ...pickServerKeys(existing?.customProperties as Record<string, unknown> | undefined) };
+}
+
+/**
+ * Patch de escrita do cliente sobre um negócio existente: protege vínculo e campos do card do
+ * servidor (funil, valor/MRR/TCV sempre 0, sem proposta). Para os demais negócios só protege as
+ * chaves reservadas em customProperties.
+ */
+export function protectClosedDealPatch<T extends Partial<Deal>>(existing: Deal, patch: T): T {
+  const out: T = { ...patch };
+  if (Object.prototype.hasOwnProperty.call(patch, 'customProperties') || isSystemClosedDealCard(existing)) {
+    out.customProperties = sanitizeClientDealCustomProperties(
+      existing,
+      (patch.customProperties as Record<string, unknown> | undefined) ?? (existing.customProperties as Record<string, unknown> | undefined)
+    ) as T['customProperties'];
+  }
+  if (isSystemClosedDealCard(existing)) {
+    // Card do servidor: não muda de funil (viraria "card de card" ou entraria na receita de Vendas),
+    // não ganha valor nem proposta (continuam só no negócio de origem).
+    if ('pipelineId' in out) out.pipelineId = existing.pipelineId;
+    if ('value' in out) out.value = 0;
+    if ('mrr' in out) out.mrr = 0;
+    if ('tcv' in out) out.tcv = 0;
+    if ('proposalId' in out) out.proposalId = null;
+  }
+  return out;
 }
 
 function idList(raw: unknown): string[] {
