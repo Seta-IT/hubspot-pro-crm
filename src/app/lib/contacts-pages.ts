@@ -12,16 +12,31 @@ export async function fetchAllContactPages(
 ): Promise<{ ok: boolean; status: number; data: EnrichedContactItem[]; total: number }> {
   const collected: EnrichedContactItem[] = [];
   let total = 0;
+  let status = 200;
+  let complete = false;
   for (let offset = 0, pages = 0; pages < 200; pages += 1, offset += CONTACTS_PAGE_SIZE) {
     const q = new URLSearchParams({ ...extraParams, limit: String(CONTACTS_PAGE_SIZE), offset: String(offset) });
-    const res = await fetcher(`/api/contacts?${q.toString()}`, { cache: 'no-store', credentials: 'same-origin' });
-    if (!res.ok) return { ok: false, status: res.status, data: collected, total: collected.length };
+    let res: Response;
+    try {
+      res = await fetcher(`/api/contacts?${q.toString()}`, { cache: 'no-store', credentials: 'same-origin' });
+    } catch {
+      return { ok: false, status: 0, data: collected, total };
+    }
+    if (!res.ok) return { ok: false, status: res.status, data: collected, total };
+    status = res.status;
+    // Revisão CISO M3: JSON inválido não pode virar lista vazia com ok:true.
     const json = (await res.json().catch(() => null)) as { data?: EnrichedContactItem[]; total?: number } | null;
-    const page = Array.isArray(json?.data) ? json!.data! : [];
-    collected.push(...page);
-    total = typeof json?.total === 'number' ? json.total : collected.length;
-    if (page.length === 0 || collected.length >= total) break;
+    if (!json || !Array.isArray(json.data)) return { ok: false, status, data: collected, total };
+    collected.push(...json.data);
+    total = typeof json.total === 'number' ? json.total : collected.length;
+    if (collected.length >= total) {
+      complete = true;
+      break;
+    }
+    if (json.data.length === 0) break;
   }
+  // Revisão CISO M3: lista parcial (inclusive por passar de 200 páginas) é falha.
+  if (!complete || collected.length < total) return { ok: false, status, data: collected, total };
   return { ok: true, status: 200, data: collected, total };
 }
 

@@ -512,9 +512,23 @@ async function carregarFiltrado(f: Filtro, api: ApiCaller): Promise<{ ok: true; 
       return { ok: false, res: { status: 403, body: { error: 'Seu perfil não tem alçada financeira (Financeiro/Bancos).' } } };
     }
   }
-  const res = await api({ method: 'GET', path: def.path });
+  let res = await api({ method: 'GET', path: def.path });
   if (res.status < 200 || res.status >= 300) return { ok: false, res };
-  const all = Array.isArray(def.pick(res.body)) ? def.pick(res.body) : [];
+  let all: any[] = Array.isArray(def.pick(res.body)) ? def.pick(res.body) : [];
+  // Revisão CISO M1 (PR #113): /api/contacts sem limit devolve só a página padrão; pagina por dentro.
+  if (def.path === '/api/contacts') {
+    const total = Number(res.body?.total);
+    const joined = [...all];
+    for (let pages = 0; Number.isFinite(total) && joined.length < total && pages < 200; pages += 1) {
+      const next = await api({ method: 'GET', path: `/api/contacts?limit=500&offset=${joined.length}` });
+      if (next.status < 200 || next.status >= 300) break;
+      const page = Array.isArray(def.pick(next.body)) ? def.pick(next.body) : [];
+      if (!page.length) break;
+      joined.push(...page);
+    }
+    all = joined;
+    res = { ...res, body: { ...(res.body || {}), data: joined } };
+  }
   const busca = f.busca ? compact(f.busca) : '';
   const status = f.status ? fold(f.status) : '';
   const rows = all.filter((r: any) => {
@@ -1624,6 +1638,17 @@ function criarLeitor(api: ApiCaller) {
 }
 type Leitor = ReturnType<typeof criarLeitor>;
 
+/** Revisão CISO M1 (PR #113): GET /api/contacts sem limit devolve só a página padrão; aqui pagina por dentro. */
+async function listarTodosContatos(L: Leitor): Promise<any[]> {
+  const out: any[] = [];
+  for (let offset = 0, pages = 0; pages < 200; pages += 1, offset += 500) {
+    const page = await L.lista(`/api/contacts?limit=500&offset=${offset}`, 'Contatos');
+    out.push(...page);
+    if (page.length < 500) break;
+  }
+  return out;
+}
+
 const semZeros = (v: unknown) => compact(v).replace(/^0+(?=\d)/, '');
 const igualCodigo = (a: unknown, b: unknown) => {
   const x = semZeros(a);
@@ -1769,7 +1794,7 @@ async function resolverIdentificador(id: Identificador, L: Leitor): Promise<Acha
   const vendas = () => L.lista('/api/erp/overview', 'Vendas', overviewPick('salesOrders'));
   const chamados = (q: string) => L.lista(`/api/tickets?${new URLSearchParams({ search: q, limit: '50' }).toString()}`, 'Chamados');
   const empresas = (q?: string) => L.lista(q ? `/api/companies?search=${encodeURIComponent(q)}&limit=20` : '/api/companies', 'Clientes');
-  const contatos = () => L.lista('/api/contacts', 'Contatos');
+  const contatos = () => listarTodosContatos(L);
   switch (id.tipo) {
     case 'link_proposta':
     case 'id_proposta': {
@@ -1883,7 +1908,7 @@ async function buscarTexto(termo: string, L: Leitor): Promise<Achado[]> {
   out.push(...(await L.lista('/api/erp/overview', 'Ordens de serviço', overviewPick('serviceOrders'))).filter((o) => combina(o.code, o.companyName, o.description, o.equipmentName)).slice(0, 10).map(achadoOs));
   out.push(...(await L.lista('/api/erp/overview', 'Fornecedores', overviewPick('suppliers'))).filter((f) => combina(f.name, f.legalName)).slice(0, 10).map(achadoFornecedor));
   out.push(...(await L.lista('/api/erp/catalog', 'Produtos')).filter((p) => combina(p.name, p.brand, p.modelName, p.gestaoClickCode)).slice(0, 10).map(achadoProduto));
-  out.push(...(await L.lista('/api/contacts', 'Contatos')).filter((c) => combina(c.firstName, c.lastName, `${c.firstName || ''} ${c.lastName || ''}`, c.email)).slice(0, 10).map(achadoContato));
+  out.push(...(await listarTodosContatos(L)).filter((c) => combina(c.firstName, c.lastName, `${c.firstName || ''} ${c.lastName || ''}`, c.email)).slice(0, 10).map(achadoContato));
   out.push(...(await L.lista(`/api/tickets?${new URLSearchParams({ search: termo, limit: '20' }).toString()}`, 'Chamados')).filter((t) => combina(t.key, t.subject, t.company?.name, t.requesterName)).slice(0, 10).map(achadoChamado));
   return out;
 }

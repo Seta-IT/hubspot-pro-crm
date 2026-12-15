@@ -469,8 +469,66 @@ export class RouterDataPort implements IntegrationDataPort {
       if (!ALLOWED_READ_QUERY.test(k)) throw new Error('Parametro de leitura interna fora da allowlist.');
       if (v !== undefined && v !== null && v !== '') q[k] = String(v);
     }
+    // Revisão CISO M1 (PR #113): GET /api/contacts e GET /api/data-health/duplicates agora têm
+    // limite padrão no servidor. Leitura interna sem limit precisa do conjunto completo: pagina
+    // por dentro (páginas de 500) e junta tudo.
+    if (!q.limit && (path === '/api/contacts' || path === '/api/data-health/duplicates')) {
+      return this.readAllPages(path, q);
+    }
     const res = await this.load(path, q);
     return { status: res.status, body: structuredClone(res.body) };
+  }
+
+  private async readAllPages(path: string, q: Record<string, string>): Promise<ErpReadResult> {
+    const pageSize = 500;
+    const baseOffset = Math.max(0, Math.floor(Number(q.offset) || 0));
+    let first: { status: number; body: unknown } | null = null;
+    const contacts: unknown[] = [];
+    const contactDuplicates: unknown[] = [];
+    const companyDuplicates: unknown[] = [];
+    let total = 0;
+    let cTotal = 0;
+    let kTotal = 0;
+    for (let i = 0; i < 1000; i += 1) {
+      const offset = baseOffset + i * pageSize;
+      const res = await this.load(path, { ...q, limit: String(pageSize), offset: String(offset) });
+      if (res.status < 200 || res.status >= 300) return { status: res.status, body: structuredClone(res.body) };
+      if (!first) first = res;
+      const body = (res.body || {}) as { data?: any; total?: number };
+      if (path === '/api/contacts') {
+        const page = Array.isArray(body.data) ? body.data : [];
+        contacts.push(...page);
+        total = typeof body.total === 'number' ? body.total : contacts.length;
+        if (page.length === 0 || baseOffset + contacts.length >= total) break;
+      } else {
+        const d = (body.data || {}) as { contactDuplicates?: unknown[]; companyDuplicates?: unknown[]; contactDuplicatesTotal?: number; companyDuplicatesTotal?: number; totalDuplicates?: number };
+        const cp = Array.isArray(d.contactDuplicates) ? d.contactDuplicates : [];
+        const kp = Array.isArray(d.companyDuplicates) ? d.companyDuplicates : [];
+        contactDuplicates.push(...cp);
+        companyDuplicates.push(...kp);
+        cTotal = typeof d.contactDuplicatesTotal === 'number' ? d.contactDuplicatesTotal : contactDuplicates.length;
+        kTotal = typeof d.companyDuplicatesTotal === 'number' ? d.companyDuplicatesTotal : companyDuplicates.length;
+        if ((cp.length === 0 && kp.length === 0) || (baseOffset + contactDuplicates.length >= cTotal && baseOffset + companyDuplicates.length >= kTotal)) break;
+      }
+    }
+    const firstBody = structuredClone((first?.body || {}) as Record<string, unknown>);
+    if (path === '/api/contacts') {
+      return { status: 200, body: { ...firstBody, data: structuredClone(contacts), total, limit: null, offset: baseOffset } };
+    }
+    const d0 = ((firstBody.data || {}) as Record<string, unknown>);
+    return {
+      status: 200,
+      body: {
+        ...firstBody,
+        data: {
+          ...d0,
+          contactDuplicates: structuredClone(contactDuplicates),
+          companyDuplicates: structuredClone(companyDuplicates),
+          limit: null,
+          offset: baseOffset,
+        },
+      },
+    };
   }
 
   async erpCollections(): Promise<ErpCollections> {

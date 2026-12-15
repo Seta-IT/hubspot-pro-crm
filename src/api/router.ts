@@ -1189,6 +1189,18 @@ export interface WorkflowsRouterOptions {
   webhookFetch?: WebhookFetch;
 }
 
+const CONTACTS_LIST_DEFAULT_LIMIT = 200;
+const DUPLICATES_LIST_DEFAULT_LIMIT = 200;
+const LIST_MAX_LIMIT = 500;
+
+/** Revisão CISO M1: limite efetivo de listas paginadas (padrão quando ausente/inválido; teto 500). */
+export function boundedListLimit(limitRaw: string | undefined, defaultLimit: number): string {
+  if (limitRaw === undefined || limitRaw === '') return String(defaultLimit);
+  const n = Math.floor(Number(limitRaw));
+  if (!Number.isFinite(n) || n < 1) return String(defaultLimit);
+  return String(Math.min(LIST_MAX_LIMIT, n));
+}
+
 export class CrmApiRouter {
   private repo: CrmRepository;
   private isSingletonRepo: boolean;
@@ -6489,7 +6501,7 @@ export class CrmApiRouter {
     // Edições trocam o objeto no mesmo array (in place), então a chave inclui updatedAt de cada registro.
     const refs = [state.contacts, state.companies, state.deals, state.timelineEvents];
     const stamp = (x: { id: string; updatedAt?: string | null }) => `${x.id}@${x.updatedAt || ''}`;
-    const key = `${contacts.map(stamp).join(',')}|${companies.map(stamp).join(',')}|${deals.map(stamp).join(',')}|${timeline.length}|${timeline[0]?.id || ''}`;
+    const key = `${contacts.map(stamp).join(',')}|${companies.map(stamp).join(',')}|${deals.map(stamp).join(',')}|${timeline.map((e) => `${e.id}@${(e as { updatedAt?: string | null }).updatedAt || e.createdAt || ''}`).join(',')}`;
     const hit = this.duplicatesCache;
     if (hit && hit.key === key && hit.refs.every((r, i) => r === refs[i])) {
       return { contactDuplicates: hit.contactDuplicates, companyDuplicates: hit.companyDuplicates };
@@ -8524,7 +8536,8 @@ export class CrmApiRouter {
             parseAssociationSort(query.sort),
             (c) => `${c.firstName || ''} ${c.lastName || ''}`.trim() || c.email || ''
           );
-          const contactsPage = paginate(sortedContacts, query.limit, query.offset);
+          // Revisão CISO (M1): sem limit a rota devolvia a lista inteira. Padrão 200, teto 500.
+          const contactsPage = paginate(sortedContacts, boundedListLimit(query.limit, CONTACTS_LIST_DEFAULT_LIMIT), query.offset);
           const enrichedList = contactsPage.page.map((c) => ({
             ...this.presentContactForSession(c, ctx),
           }));
@@ -9635,10 +9648,12 @@ export class CrmApiRouter {
         const timeline = this.repo.listTimelineEvents().filter((ev) => dupGuard.canSee(ev));
 
         const { contactDuplicates, companyDuplicates } = this.cachedDuplicates(contacts, companies, deals, timeline);
-        // CCE-2: ?limit=&offset= opcionais paginam os pares (9,6 mil pares = 38 MB sem paginação).
-        // Sem limit, resposta igual à anterior.
-        const cPage = paginate(contactDuplicates, query.limit, query.offset);
-        const kPage = paginate(companyDuplicates, query.limit, query.offset);
+        // CCE-2: ?limit=&offset= paginam os pares (9,6 mil pares = 38 MB sem paginação).
+        // Revisão CISO (M1): sem limit, padrão 200 e teto 500. As leituras internas da API v1
+        // paginam por dentro (data-port) para obter o conjunto completo.
+        const dupLimit = boundedListLimit(query.limit, DUPLICATES_LIST_DEFAULT_LIMIT);
+        const cPage = paginate(contactDuplicates, dupLimit, query.offset);
+        const kPage = paginate(companyDuplicates, dupLimit, query.offset);
 
         return {
           status: 200,

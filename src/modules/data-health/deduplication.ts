@@ -675,21 +675,6 @@ export function detectProtectedBranchCompanies(companies: Company[]): ProtectedB
   return pairs;
 }
 
-/**
- * Trigramas de caracteres do nome (com bordas). Lema usado no bloqueio: se a distância de
- * Levenshtein entre a e b é d, então |T(a) ∩ T(b)| >= max(|T(a)|, |T(b)|) − 3d (cada edição destrói
- * no máximo 3 trigramas). Logo, se 1 − d/maxLen >= 0.85 (d <= 0.15·maxLen) e max(|T(a)|,|T(b)|) >
- * 0.45·maxLen + folga, os nomes compartilham trigrama. Nomes com menos de 3 caracteres (sem
- * trigrama) e pares em que o limite não garante interseção caem na comparação completa.
- */
-export function nameTrigrams(name: string): string[] {
-  if (!name || name.length < 3) return [];
-  const s = `  ${name}  `;
-  const out = new Set<string>();
-  for (let i = 0; i + 3 <= s.length; i++) out.add(s.slice(i, i + 3));
-  return [...out];
-}
-
 export function detectDuplicateCompanies(
   companies: Company[],
   contacts: Contact[] = [],

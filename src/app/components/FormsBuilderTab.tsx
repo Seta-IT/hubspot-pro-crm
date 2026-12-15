@@ -569,7 +569,7 @@ export default function FormsBuilderTab({
 
               {/* CCE-2 (14/12/2026): rota antiga POST /api/migration/hubspot travada (410). Botão desativado. */}
               <p className="text-xs font-semibold text-amber-700" data-testid="hubspot-migration-disabled">
-                A migração antiga do CRM de origem foi desativada. A importação final do HubSpot é feita pelo processo revisado.
+                A migração antiga do CRM de origem foi desativada. A importação final do CRM de origem é feita pelo processo revisado.
               </p>
               <button
                 type="button"

@@ -4,7 +4,7 @@ import { CannotDeleteModal } from './CannotDeleteModal';
 import ContactFieldSelect from './ContactFieldSelect';
 import { CONTACT_DEPARTMENT_KIND, CONTACT_POSITION_KIND } from '../lib/contact-field-lists';
 
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { attachCompaniesToContacts } from '../lib/contacts-pages';
 import {
   Users,
@@ -290,37 +290,61 @@ export default function ContactsCompaniesTab({
   const CONTACTS_LIST_PAGE_SIZE = 50;
   const [contactsPage, setContactsPage] = useState(1);
   const [serverContacts, setServerContacts] = useState<{ rows: EnrichedContactItem[]; total: number; allTotal: number } | null>(null);
-  const [contactsListTick, setContactsListTick] = useState(0);
+  const [contactsListLoading, setContactsListLoading] = useState(true);
+  const [contactsListError, setContactsListError] = useState(false);
+  const contactsListSeq = useRef(0);
+  // Revisão Nova: ao trocar filtro/busca, volta para a página 1 antes de buscar (ajuste durante o render).
+  const contactsFilterKey = `${searchQuery.trim()}|${stageFilter}|${buyingRoleFilter}|${minScoreFilter}|${activeSegment}`;
+  const [prevContactsFilterKey, setPrevContactsFilterKey] = useState(contactsFilterKey);
+  if (prevContactsFilterKey !== contactsFilterKey) {
+    setPrevContactsFilterKey(contactsFilterKey);
+    setContactsPage(1);
+  }
   const loadContactsPage = useCallback(async () => {
+    const my = ++contactsListSeq.current;
     const q = new URLSearchParams();
     q.set('limit', String(CONTACTS_LIST_PAGE_SIZE));
     q.set('offset', String((contactsPage - 1) * CONTACTS_LIST_PAGE_SIZE));
+    // Revisão Nova: mais recentes primeiro, para o contato novo aparecer no topo.
+    q.set('sort', 'recent');
     if (searchQuery.trim()) q.set('search', searchQuery.trim());
     if (stageFilter !== 'ALL') q.set('lifecycleStage', stageFilter);
     if (buyingRoleFilter !== 'ALL') q.set('buyingRole', buyingRoleFilter);
     if (minScoreFilter > 0) q.set('minScore', String(minScoreFilter));
     if (activeSegment !== 'ALL') q.set('segment', activeSegment);
+    setContactsListLoading(true);
     try {
       const [res, allRes] = await Promise.all([
         fetch(`/api/contacts?${q.toString()}`, { cache: 'no-store' }),
         fetch('/api/contacts?limit=1&offset=0', { cache: 'no-store' }),
       ]);
-      if (!res.ok) return;
-      const json = await res.json();
-      const allJson = allRes.ok ? await allRes.json() : null;
-      const rows = attachCompaniesToContacts((json.data || []) as EnrichedContactItem[], companies) as EnrichedContactItem[];
+      if (my !== contactsListSeq.current) return; // resposta fora de ordem
+      if (!res.ok) {
+        setContactsListError(true);
+        return;
+      }
+      const json = await res.json().catch(() => null);
+      const allJson = allRes.ok ? await allRes.json().catch(() => null) : null;
+      if (my !== contactsListSeq.current) return;
+      if (!json || !Array.isArray(json.data)) {
+        setContactsListError(true);
+        return;
+      }
+      const rows = attachCompaniesToContacts(json.data as EnrichedContactItem[], companies) as EnrichedContactItem[];
       setServerContacts({ rows, total: typeof json.total === 'number' ? json.total : rows.length, allTotal: typeof allJson?.total === 'number' ? allJson.total : contacts.length });
+      setContactsListError(false);
     } catch {
-      // mantém a última página carregada
+      if (my === contactsListSeq.current) setContactsListError(true);
+    } finally {
+      if (my === contactsListSeq.current) setContactsListLoading(false);
     }
-  }, [contactsPage, searchQuery, stageFilter, buyingRoleFilter, minScoreFilter, activeSegment, companies, contacts.length]);
+    // Revisão Nova: depende da quantidade de contatos, não do array inteiro.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [contactsPage, contactsFilterKey, companies, contacts.length]);
   useEffect(() => {
     const t = setTimeout(() => void loadContactsPage(), 250);
     return () => clearTimeout(t);
-  }, [loadContactsPage, contactsListTick, contacts]);
-  useEffect(() => {
-    setContactsPage(1);
-  }, [searchQuery, stageFilter, buyingRoleFilter, minScoreFilter, activeSegment]);
+  }, [loadContactsPage]);
 
   const [showNewCompanyModal, setShowNewCompanyModal] = useState(false);
   const [gestaoClickModalCompany, setGestaoClickModalCompany] = useState<EnrichedCompanyItem | null>(null);
@@ -921,6 +945,16 @@ export default function ContactsCompaniesTab({
 
       {subView === 'CONTACTS' && (
         <>
+          {/* Revisão Nova: mensagens de carregando, erro e lista vazia. */}
+          {contactsListLoading && !serverContacts && (
+            <div data-testid="contacts-list-loading" className="px-4 py-3 text-xs text-[#516f90]">Carregando contatos…</div>
+          )}
+          {contactsListError && (
+            <div role="alert" data-testid="contacts-list-error" className="px-4 py-3 text-xs font-semibold text-rose-700">Não foi possível carregar a lista de contatos. Tente atualizar.</div>
+          )}
+          {serverContacts && !contactsListLoading && !contactsListError && displayedContacts.length === 0 && (
+            <div data-testid="contacts-list-empty" className="px-4 py-6 text-center text-xs text-[#516f90]">Nenhum contato encontrado.</div>
+          )}
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5 lg:hidden">
             {displayedContacts.map((contact) => {
               const scoreStyle = getScoreColorClasses(contact.leadScore);
