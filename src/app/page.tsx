@@ -76,6 +76,7 @@ import type { NavAccessContext, NavTarget } from './lib/hubspot-nav';
 import { resolveActiveRbacUser, resolveNavModuleAccess, readSavedSessionUserId } from './lib/nav-access';
 import type { MarketingHubSubView } from './components/MarketingAndSalesHubSuites';
 import GlobalHeaderSearch, { SearchResultEntry } from './components/GlobalHeaderSearch';
+import { resolveSearchOpenTarget } from './lib/global-search-open';
 import { CrmEmailTemplate, StiHubRbacState, StiHubUserRecord } from '../db/types';
 import { Settings, Menu, User, LogOut } from 'lucide-react';
 import { formatBRL } from './components/ui-helpers';
@@ -1968,68 +1969,25 @@ export default function HubSpotProCrmApp() {
             proposalsServerSearch={erpData?.proposalsStorage === 'table'}
             tickets={tickets}
             onSelectResult={(entry: SearchResultEntry) => {
-              if (entry.category === 'CONTACTS') {
-                setInitialContactIdForDrawer(entry.entityId);
-                setContactsInitialSubView('CONTACTS');
-                setContactsNavTrigger((n) => n + 1);
-                setLastCrmSubModule('CONTACTS_COMPANIES');
-                setActiveModule('CONTACTS_COMPANIES');
-              } else if (entry.category === 'COMPANIES') {
-                if (entry.id.startsWith('COMPANIES:sup-') || activeModule === 'ERP_GESTAOCLICK') {
-                  setErpInitialSection('CADASTROS');
-                  setErpTargetEntity({
-                    type: entry.id.startsWith('COMPANIES:sup-') ? 'SUPPLIER' : 'CUSTOMER',
-                    id: entry.entityId,
-                    query: entry.title,
-                  });
-                  setErpNavigationTrigger((n) => n + 1);
-                  setActiveModule('ERP_GESTAOCLICK');
-                } else {
-                  setContactsInitialSubView('COMPANIES');
-                  setInitialCompanyIdForModal(entry.entityId);
-                  setContactsNavTrigger((n) => n + 1);
-                  setLastCrmSubModule('CONTACTS_COMPANIES');
-                  setActiveModule('CONTACTS_COMPANIES');
-                }
-              } else if (entry.category === 'DEALS') {
-                const dealObj = deals.find((d) => d.id === entry.entityId);
-                if (dealObj?.pipelineId) setSelectedPipelineId(dealObj.pipelineId);
-                setInitialDealIdForDrawer(entry.entityId);
-                setLastCrmSubModule('DEALS_KANBAN');
-                setActiveModule('DEALS_KANBAN');
-              } else if (entry.category === 'PROPOSALS') {
-                setErpInitialSection('ORCAMENTOS');
-                setErpTargetEntity({ type: 'PROPOSAL', id: entry.entityId, query: entry.title });
-                setErpNavigationTrigger((n) => n + 1);
-                setActiveModule('ERP_GESTAOCLICK');
-              } else if (entry.category === 'PRODUCTS') {
-                setErpInitialSection('ITENS');
-                setErpTargetEntity({ type: 'PRODUCT', id: entry.entityId, query: entry.title });
-                setErpNavigationTrigger((n) => n + 1);
-                setActiveModule('ERP_GESTAOCLICK');
-              } else if (entry.category === 'CONTRACTS') {
-                setErpInitialSection('CONTRATOS');
-                setErpTargetEntity({ type: 'CONTRACT', id: entry.entityId, query: entry.title });
-                setErpNavigationTrigger((n) => n + 1);
-                setActiveModule('ERP_GESTAOCLICK');
-              } else if (entry.category === 'INVOICES') {
-                setErpInitialSection('FISCAL');
-                setErpTargetEntity({ type: 'INVOICE', id: entry.entityId, query: entry.title });
-                setErpNavigationTrigger((n) => n + 1);
-                setActiveModule('ERP_GESTAOCLICK');
-              } else if (entry.category === 'SERVICE_ORDERS') {
-                setErpInitialSection('ORDENS_SERVICOS');
-                setErpTargetEntity({ type: 'SERVICE_ORDER', id: entry.entityId, query: entry.title });
-                setErpNavigationTrigger((n) => n + 1);
-                setActiveModule('ERP_GESTAOCLICK');
-              } else if (entry.category === 'SALES_ORDERS') {
-                setErpInitialSection('VENDAS');
-                setErpTargetEntity({ type: 'SALE_ORDER', id: entry.entityId, query: entry.title });
-                setErpNavigationTrigger((n) => n + 1);
-                setActiveModule('ERP_GESTAOCLICK');
-              } else if (entry.category === 'TICKETS') {
-                setInitialTicketIdForDrawer(entry.entityId);
+              // Respeita o módulo atual: empresa no CRM abre a ficha da empresa no CRM;
+              // no ERP abre o cadastro do ERP. Tipos que não existem no módulo atual
+              // caem no módulo dono do registro.
+              const target = resolveSearchOpenTarget(entry, activeModule);
+              if (!target) return;
+              if (target.kind === 'CRM_COMPANY_RECORD') {
+                openCompanyRecord(target.id);
+              } else if (target.kind === 'CRM_CONTACT_RECORD') {
+                openContactRecord(target.id);
+              } else if (target.kind === 'CRM_DEAL') {
+                openDealRecord(target.id);
+              } else if (target.kind === 'DESK_TICKET') {
+                setInitialTicketIdForDrawer(target.id);
                 setActiveModule('SERVICE_DESK');
+              } else {
+                setErpInitialSection(target.section as GestaoClickMenuSection);
+                setErpTargetEntity({ type: target.erpType, id: target.id, query: target.query });
+                setErpNavigationTrigger((n) => n + 1);
+                setActiveModule('ERP_GESTAOCLICK');
               }
             }}
             onNavigateToCategory={(cat) => {
