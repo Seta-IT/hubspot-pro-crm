@@ -204,7 +204,7 @@ function sendRow(exp: Experiment, c: Contact, v: ExperimentVariant, phase: 'TEST
   return {
     campaignId: exp.campaignId,
     contactId: c.id,
-    email: c.email.trim().toLowerCase(),
+    email: (c.email || "").trim().toLowerCase(),
     templateId: v.templateId,
     templateVersion: v.templateVersion,
     purpose: exp.purpose as MarketingPurpose,

@@ -11320,7 +11320,7 @@ export class CrmApiRouter {
         }
 
         // 1. Find or Create Contact (preserving hard-bounce or explicit global suppression unless legitimate consent is given)
-        let contact = this.repo.listContacts().find((c) => c.email.toLowerCase() === email);
+        let contact = this.repo.listContacts().find((c) => (c.email || "").toLowerCase() === email);
         if (contact && body.publicSubmission === true) {
           // Parecer CISO 30/11: envio ANONIMO do site com e-mail de contato existente nao
           // sobrescreve nome, telefone, cargo, estagio, base legal, inscricao nem UTMs (qualquer um
@@ -12103,7 +12103,7 @@ export class CrmApiRouter {
             };
           }
 
-          let contact = this.repo.listContacts().find((c) => c.email.toLowerCase() === email);
+          let contact = this.repo.listContacts().find((c) => (c.email || "").toLowerCase() === email);
           const companyId = contact?.companyId || null;
 
           // Pacote G: o nome de empresa DIGITADO no portal anonimo nao vincula o chamado a uma
@@ -16955,6 +16955,11 @@ export class CrmApiRouter {
       // Pacote J (A1): criacao com id/codigo ja existente => 409 (nunca sobrepoe nem duplica).
       if (isRecordIdConflictError(err)) {
         return { status: 409, body: { error: err.message, code: err.code } };
+      }
+      // Item 3 da auditoria (15/12): o 500 ia para a tela sem rastro no log do Cloud Run.
+      // Registra rota e stack (sem corpo nem query, que podem ter dados pessoais).
+      if (!isTestRuntime() || process.env.STIHUB_LOG_500_IN_TESTS === '1') {
+        console.error('[STI-hub API 500]', method, cleanPath, err instanceof Error ? err.stack || err.message : String(err));
       }
       return {
         status: 500,
