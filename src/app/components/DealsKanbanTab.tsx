@@ -51,6 +51,7 @@ import { copySignedProposalLink } from '../lib/proposal-link-client';
 import { copyInternalProposalLink } from '../lib/internal-proposal-summary';
 import { SalesHubProToolsStrip } from './MarketingAndSalesHubSuites';
 import PipelineSelect from './PipelineSelect';
+import DealsListView from './DealsListView';
 import ListRefreshButton from './ListRefreshButton';
 import { formatPipelineDisplayName } from '../lib/pipeline-display';
 import { displayContactEmail } from '../../modules/data-health/invented-contact-email';
@@ -181,6 +182,10 @@ interface DealsKanbanTabProps {
   canViewContacts?: boolean;
   canViewCompanies?: boolean;
   canViewDeals?: boolean;
+  /** Alçada "Exportar dados" do CRM (CSV da lista de negócios). */
+  canExportDeals?: boolean;
+  /** Id/e-mail da sessão: as visualizações da tabela ficam salvas por usuário. */
+  listUserKey?: string | null;
 }
 
 function getInitials(name: string | undefined | null): string {
@@ -253,6 +258,8 @@ export default function DealsKanbanTab({
   canViewContacts = false,
   canViewCompanies = false,
   canViewDeals = false,
+  canExportDeals = false,
+  listUserKey = null,
 }: DealsKanbanTabProps) {
   const [localPipelineId, setLocalPipelineId] = useState<string>(
     selectedPipelineId || pipelines[0]?.id || 'pipe-enterprise-b2b'
@@ -676,6 +683,9 @@ export default function DealsKanbanTab({
     .slice()
     .sort((a, b) => compareDealsBySortKey(a, b, sortBy));
 
+  // A tabela (modo LIST) tem cabeçalho próprio (RecordListView); o cabeçalho do Kanban fica nos outros modos.
+  const showDealsChrome: boolean = (viewMode as string) !== 'LIST';
+
   const activeFilterCount = countActiveDealFilters({
     searchQuery,
     filterOwner,
@@ -839,7 +849,7 @@ export default function DealsKanbanTab({
         </div>
       )}
 
-      {!showSalesTools && (
+      {!showSalesTools && showDealsChrome && (
       <div className="space-y-3" data-testid="deals-hubspot-chrome">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-3 min-w-0">
@@ -1349,124 +1359,77 @@ export default function DealsKanbanTab({
       )}
 
 
+      {/* MODO 2: TABELA (visualizações salvas, colunas, filtros, ações em massa e paginação). */}
       {viewMode === 'LIST' && !showSalesTools && (
-        <div className="bg-white rounded-[6px] border border-[#cbd6e2] shadow-2xs overflow-hidden">
-          <div className="px-4 py-3 bg-[#f8f9fb] border-b border-[#cbd6e2] flex flex-wrap items-center justify-between gap-2 text-xs">
-            <span className="font-semibold text-accent">
-              Visão em Lista Corporativa — {formatPipelineDisplayName(activePipeline?.name)} ({filteredDeals.length} negócios)
-            </span>
-            <span className="text-slate-500">
-              Total Aberto: <strong>{formatBRL(pipeOpenValue)}</strong> • Forecast Ponderado:{' '}
-              <strong className="text-accent">{formatBRL(pipeWeightedValue)}</strong>
-            </span>
-          </div>
-          <div className="overflow-x-auto">
-            <table className="w-full min-w-[920px] text-left text-xs">
-              <thead className="bg-slate-900 text-white uppercase text-[10px]">
-                <tr>
-                  <th className="py-2.5 px-3">Negócio / Oportunidade</th>
-                  <th className="py-2.5 px-3">Empresa / CNPJ</th>
-                  <th className="py-2.5 px-3">Etapa do Funil (Inline)</th>
-                  <th className="py-2.5 px-3 text-right">Valor Total (TCV)</th>
-                  <th className="py-2.5 px-3 text-right">Valor mensal</th>
-                  <th className="py-2.5 px-3 text-center">Prob. %</th>
-                  <th className="py-2.5 px-3">Fechamento Previsto</th>
-                  <th className="py-2.5 px-3">Executivo Responsável</th>
-                  <th className="py-2.5 px-3 text-right">Ações</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-200">
-                {filteredDeals.map((deal) => {
-                  const contractMonths = deal.contractMonths || 24;
-                  const showsMonthly = dealShowsMonthlyAmount(deal, proposals);
-                  const mrr = showsMonthly ? (deal.mrr || Math.round(deal.value / contractMonths)) : 0;
-                  const priorityMeta = getPriorityMeta(deal.priority, deal.value);
-                  const closeDateStr = formatDealPropertyDate(deal.expectedCloseDate);
-                  return (
-                    <tr key={deal.id} className="hover:bg-slate-50 transition">
-                      <td className="py-2.5 px-3">
-                        <button
-                          type="button"
-                          onClick={() => openDealDetail(deal)}
-                          className="text-left font-semibold text-[#0091ae] hover:underline cursor-pointer block"
-                        >
-                          {deal.title}
-                        </button>
-                        <div className="flex items-center gap-1.5 mt-0.5">
-                          <span className={`px-1.5 py-0.2 rounded text-[9px] font-semibold border ${priorityMeta.cls}`}>
-                            {priorityMeta.short}
-                          </span>
-                          {deal.isRotting && (
-                            <span className="px-1.5 py-0.2 rounded bg-rose-100 text-rose-800 text-[9px] font-semibold">
-                              Inativo {deal.daysInactive}d
-                            </span>
-                          )}
-                        </div>
-                      </td>
-                      <td className="py-2.5 px-3">
-                        <div className="font-semibold text-slate-800">
-                          {deal.company?.name || 'Empresa B2B'}
-                        </div>
-                        <div className="text-[10px] font-mono text-slate-500">
-                          {deal.company?.cnpj || 'CNPJ em validação'}
-                        </div>
-                      </td>
-                      <td className="py-2.5 px-3">
-                        <select
-                          aria-label={`Etapa de ${deal.title}`}
-                          disabled={!canEditThisDeal(deal)}
-                          title={!canEditThisDeal(deal) ? dealLockHint() : undefined}
-                          value={deal.stageId}
-                          onChange={(e) => handleStageChange(deal.id, e.target.value)}
-                          className="px-2 py-1 rounded border border-slate-300 bg-white text-accent text-xs"
-                        >
-                          {stages.map((s) => (
-                            <option key={s.id} value={s.id}>
-                              {s.order}. {s.name}
-                            </option>
-                          ))}
-                        </select>
-                      </td>
-                      <td className="py-2.5 px-3 text-right font-semibold text-slate-900">
-                        {formatBRL(deal.value)}
-                      </td>
-                      <td className="py-2.5 px-3 text-right font-semibold text-emerald-700">
-                        {showsMonthly ? `${formatBRL(mrr)}/mês` : formatBRL(deal.value)}
-                      </td>
-                      <td className="py-2.5 px-3 text-center">
-                        <span className="px-2 py-0.5 rounded bg-slate-100 font-semibold text-slate-800">
-                          {deal.probability}%
-                        </span>
-                      </td>
-                      <td className="py-2.5 px-3 font-medium text-slate-700">{closeDateStr}</td>
-                      <td className="py-2.5 px-3 font-semibold text-slate-800">
-                        {deal.ownerName || 'Marcelo Lopes Mira'}
-                      </td>
-                      <td className="py-2.5 px-3 text-right">
-                        <div className="inline-flex items-center justify-end gap-1.5">
-                          <button
-                            type="button"
-                            onClick={() => openDealDetail(deal)}
-                            className="px-2.5 py-1 rounded bg-accent hover:bg-accent-hover text-white font-semibold text-[11px] cursor-pointer"
-                          >
-                            Abrir
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => handleQuickGenerateProposalForDeal(deal)}
-                            className="px-2 py-1 rounded bg-orange-50 hover:bg-orange-100 text-accent border border-orange-200 font-semibold text-[11px] cursor-pointer"
-                          >
-                            PDF
-                          </button>
-                        </div>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-        </div>
+        <DealsListView
+          deals={deals}
+          pipelines={pipelines}
+          onOpenDeal={(deal) => void openDealDetail(deal)}
+          onOpenContact={onOpenContact}
+          onOpenCompany={onOpenCompany}
+          canViewContacts={canViewContacts}
+          canViewCompanies={canViewCompanies}
+          onSelectPipeline={handleSelectPipe}
+          onDisplayChange={(d) => {
+            if (d === 'board') handleSelectViewMode('KANBAN');
+          }}
+          onCreateDeal={() => openCreateDealModal(stages[0]?.id || 'stage-discovery')}
+          canEditDeal={canEditDeal}
+          canDeleteDeal={canDeleteDeal}
+          canExport={canExportDeals}
+          dealEditActor={dealEditActor}
+          ownerOptions={ownerOptions}
+          currentUser={currentOwnerUser}
+          userKey={listUserKey || currentOwnerId || currentOwnerEmail}
+          onShowToast={onShowToast}
+          onBulkChanged={async () => {
+            if (onRefreshDeals) await onRefreshDeals();
+            else if (onRefreshAll) await onRefreshAll();
+          }}
+          headerActions={
+            onRefreshDeals ? (
+              <ListRefreshButton
+                listing="deals"
+                loading={refreshingDeals}
+                ariaLabel="Atualizar listagem de negócios"
+                onClick={async () => {
+                  setRefreshingDeals(true);
+                  try {
+                    await onRefreshDeals();
+                  } finally {
+                    setRefreshingDeals(false);
+                  }
+                }}
+              />
+            ) : null
+          }
+          renderMonthlyCell={(deal) => {
+            const contractMonths = deal.contractMonths || 24;
+            const mrr = deal.mrr || Math.round(deal.value / contractMonths);
+            const showsMonthly = dealShowsMonthlyAmount(deal, proposals);
+            return <span>{showsMonthly ? `${formatBRL(mrr)}/mês` : formatBRL(deal.value)}</span>;
+          }}
+          renderStageCell={(deal) => {
+            const dealPipe = pipelines.find((p) => p.id === deal.pipelineId);
+            const dealStages = dealPipe?.stages || stages;
+            return (
+              <select
+                aria-label={'Etapa de ' + deal.title}
+                disabled={!canEditThisDeal(deal)}
+                title={!canEditThisDeal(deal) ? dealLockHint() : undefined}
+                value={deal.stageId}
+                onChange={(e) => handleStageChange(deal.id, e.target.value)}
+                className="max-w-[240px] px-2 py-1 rounded border border-[#cbd6e2] bg-white text-[#33475b] text-xs disabled:bg-[#f5f8fa] disabled:text-[#516f90]"
+              >
+                {dealStages.map((st) => (
+                  <option key={st.id} value={st.id}>
+                    {st.name} ({formatPipelineDisplayName(dealPipe?.name)})
+                  </option>
+                ))}
+              </select>
+            );
+          }}
+        />
       )}
 
       {/* MODO 3: GRADE COMPACTA (CARDS EXECUTIVOS RESPONSIVOS PARA MOBILE E TABLET) */}

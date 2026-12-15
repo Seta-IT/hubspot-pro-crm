@@ -52,7 +52,7 @@ function setup() {
   const Adm = mk('cart2.adm@setatelecom.com.br', 'Admin Cart2', 'SUPER_ADMIN', 'TODOS', ALL);
   const Adm2 = mk('cart2.adm2@setatelecom.com.br', 'Admin Dois', 'SUPER_ADMIN', 'TODOS', ALL);
   // vendedor restrito com a trava de excluir liberada (para chegar na guarda de carteira do DELETE)
-  const Del = mk('cart2.del@setatelecom.com.br', 'Vendedor Del', 'VENDEDOR_SALES', 'PROPRIOS', ALL, { actionGuardsOverride: { canDeleteRecords: true } });
+  const Del = mk('cart2.del@setatelecom.com.br', 'Vendedor Del', 'VENDEDOR_SALES', 'PROPRIOS', ALL, { actionGuardsOverride: { canDeleteRecords: true }, crmItemPermissions: { 'crm.contacts': { view: true, edit: true, delete: true } } });
   const ErpOnly = mk('cart2.erp@setatelecom.com.br', 'So ERP', 'VENDEDOR_SALES', 'PROPRIOS', { crm: false, erp: true, chamados: false });
   const ChamOnly = mk('cart2.noc@setatelecom.com.br', 'So Chamados', 'VENDEDOR_SALES', 'PROPRIOS', { crm: false, erp: false, chamados: true });
 
