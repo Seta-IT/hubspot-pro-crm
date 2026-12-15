@@ -489,6 +489,8 @@ export class RouterDataPort implements IntegrationDataPort {
     let total = 0;
     let cTotal = 0;
     let kTotal = 0;
+    // Revisão CISO N3: só devolve sucesso quando todas as páginas foram lidas.
+    let complete = false;
     for (let i = 0; i < 1000; i += 1) {
       const offset = baseOffset + i * pageSize;
       const res = await this.load(path, { ...q, limit: String(pageSize), offset: String(offset) });
@@ -499,7 +501,11 @@ export class RouterDataPort implements IntegrationDataPort {
         const page = Array.isArray(body.data) ? body.data : [];
         contacts.push(...page);
         total = typeof body.total === 'number' ? body.total : contacts.length;
-        if (page.length === 0 || baseOffset + contacts.length >= total) break;
+        if (baseOffset + contacts.length >= total || (page.length === 0 && baseOffset >= total)) {
+          complete = true;
+          break;
+        }
+        if (page.length === 0) break;
       } else {
         const d = (body.data || {}) as { contactDuplicates?: unknown[]; companyDuplicates?: unknown[]; contactDuplicatesTotal?: number; companyDuplicatesTotal?: number; totalDuplicates?: number };
         const cp = Array.isArray(d.contactDuplicates) ? d.contactDuplicates : [];
@@ -508,8 +514,21 @@ export class RouterDataPort implements IntegrationDataPort {
         companyDuplicates.push(...kp);
         cTotal = typeof d.contactDuplicatesTotal === 'number' ? d.contactDuplicatesTotal : contactDuplicates.length;
         kTotal = typeof d.companyDuplicatesTotal === 'number' ? d.companyDuplicatesTotal : companyDuplicates.length;
-        if ((cp.length === 0 && kp.length === 0) || (baseOffset + contactDuplicates.length >= cTotal && baseOffset + companyDuplicates.length >= kTotal)) break;
+        if (
+          (baseOffset + contactDuplicates.length >= cTotal && baseOffset + companyDuplicates.length >= kTotal) ||
+          (cp.length === 0 && kp.length === 0 && baseOffset >= cTotal && baseOffset >= kTotal)
+        ) {
+          complete = true;
+          break;
+        }
+        if (cp.length === 0 && kp.length === 0) break;
       }
+    }
+    if (!complete) {
+      return {
+        status: 502,
+        body: { error: 'Leitura interna incompleta: nem todas as páginas foram carregadas.', code: 'INTERNAL_READ_INCOMPLETE' },
+      };
     }
     const firstBody = structuredClone((first?.body || {}) as Record<string, unknown>);
     if (path === '/api/contacts') {

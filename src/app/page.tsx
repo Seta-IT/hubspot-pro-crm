@@ -361,18 +361,25 @@ export default function HubSpotProCrmApp() {
   }, []);
 
   // Revisão CISO M2 + Nova: falha (403, rede, lista parcial) mantém os contatos já carregados e mostra aviso.
+  // Revisão CISO N1: contador de sequência; só a chamada mais recente aplica o resultado.
+  const contactsLoadSeq = useRef(0);
+  const contactsLoadedOnceRef = useRef(false);
   const loadContactsInBackground = useCallback(async (): Promise<boolean> => {
+    const my = ++contactsLoadSeq.current;
     let pages: Awaited<ReturnType<typeof fetchAllContactPages>>;
     try {
       pages = await fetchAllContactPages();
     } catch {
       pages = { ok: false, status: 0, data: [], total: 0 };
     }
+    if (my !== contactsLoadSeq.current) return false; // resposta fora de ordem: há uma carga mais recente
     if (!pages.ok) {
+      // Revisão CISO N4: na primeira carga não existe lista anterior.
+      const mantido = contactsLoadedOnceRef.current ? 'A lista anterior foi mantida' : 'Os contatos ainda não foram carregados';
       setContactsLoadWarning(
         pages.status === 403
-          ? 'Não foi possível carregar os contatos (sem permissão). A lista anterior foi mantida.'
-          : 'Não foi possível carregar todos os contatos. A lista anterior foi mantida; tente atualizar.'
+          ? `Não foi possível carregar os contatos (sem permissão). ${mantido}.`
+          : `Não foi possível carregar todos os contatos. ${mantido}; tente atualizar.`
       );
       return false;
     }
@@ -383,6 +390,7 @@ export default function HubSpotProCrmApp() {
       )
     );
     setContactsTotal(pages.total);
+    contactsLoadedOnceRef.current = true;
     setContactsLoadedOnce(true);
     setContactsLoadWarning(null);
     return true;
