@@ -45,6 +45,7 @@ import ErpGestaoClickTab, { ErpOverviewPayload, GestaoClickMenuSection } from '.
 import { EnrichedEnrollment } from './components/SequencesSection';
 import StiHubAdminRbacPanel from './components/StiHubAdminRbacPanel';
 import { useErpConfigAccess } from './components/useErpConfigAccess';
+import { pendingAccessHint } from './lib/hubspot-pending-ui';
 import UserAccountModal from './components/UserAccountModal';
 import HomeScreenPreferenceModal from './components/HomeScreenPreferenceModal';
 import {
@@ -205,6 +206,11 @@ export default function HubSpotProCrmApp() {
   // Central de Administração: só admin com 2FA (sessão do servidor + matriz rbac.ts). null = carregando => oculto.
   const adminCentralAccess = useErpConfigAccess(activeRbacUser?.id ?? null);
   const canOpenAdminCentralUi = adminCentralAccess?.isAdmin === true;
+  // CCE-5: dica de RBAC para o painel de pendentes de importação (o servidor sempre decide).
+  const hubspotPendingAccess = useMemo(
+    () => pendingAccessHint(activeRbacUser, adminCentralAccess ? adminCentralAccess.isAdmin === true : null),
+    [activeRbacUser, adminCentralAccess]
+  );
   const [userMenuOpen, setUserMenuOpen] = useState(false);
   const [showUserAccountModal, setShowUserAccountModal] = useState(false);
   const [showHomeScreenModal, setShowHomeScreenModal] = useState(false);
@@ -3141,6 +3147,7 @@ export default function HubSpotProCrmApp() {
                 {activeModule === 'DATA_HEALTH' && (
                   <DataHealthTab
                     systemScope="crm"
+                    hubspotPendingAccess={hubspotPendingAccess}
                     summary={healthSummary}
                     duplicates={duplicates}
                     contacts={contacts}
