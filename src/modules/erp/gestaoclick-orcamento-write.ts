@@ -14,6 +14,7 @@ export interface GcOrcamentoWriteResult {
   ok: boolean;
   status: number;
   id?: string;
+  codigo?: string;
   message: string;
 }
 
@@ -42,11 +43,30 @@ function readId(json: unknown): string {
   return id == null ? '' : String(id).trim();
 }
 
+function readCodigo(json: unknown): string {
+  if (!json || typeof json !== 'object') return '';
+  const rec = json as Record<string, unknown>;
+  const data = rec.data && typeof rec.data === 'object' ? (rec.data as Record<string, unknown>) : null;
+  const nested = data?.orcamento && typeof data.orcamento === 'object' ? (data.orcamento as Record<string, unknown>) : null;
+  const codigo = data?.codigo ?? nested?.codigo ?? rec.codigo;
+  return codigo == null ? '' : String(codigo).trim();
+}
+
 function readMessage(json: unknown, fallback: string): string {
   if (!json || typeof json !== 'object') return fallback;
   const rec = json as Record<string, unknown>;
   const msg = rec.message || rec.error || rec.mensagem;
   return msg == null ? fallback : String(msg);
+}
+
+export function assertGcApiHttps(url: string): void {
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    throw new Error('GESTAOCLICK_API_URL inválida');
+  }
+  if (parsed.protocol !== 'https:') throw new Error('GESTAOCLICK_API_URL precisa ser https');
 }
 
 /** POST/PUT /orcamentos. Sem credencial ou em teste, não há chamada de rede. */
@@ -55,9 +75,6 @@ export async function postOrPutGestaoClickOrcamento(
 ): Promise<GcOrcamentoWriteResult> {
   if (!gcProposalExportEnabled()) {
     return { ok: false, status: 0, message: 'Exportação de propostas ao GestãoClick desligada (GC_PROPOSAL_EXPORT_ENABLED). Nada foi enviado.' };
-  }
-  if (gcExportNetworkBlocked()) {
-    return { ok: false, status: 0, message: 'Exportação ao GestãoClick não chama a rede nos testes.' };
   }
   const creds = getEffectiveGestaoClickCredentials();
   if (!creds?.accessToken || !creds.secretAccessToken) {
@@ -68,6 +85,14 @@ export async function postOrPutGestaoClickOrcamento(
     };
   }
   const base = (creds.apiBaseUrl || 'https://api.gestaoclick.com/api').replace(/\/+$/, '');
+  try {
+    assertGcApiHttps(base);
+  } catch (err) {
+    return { ok: false, status: 0, message: err instanceof Error ? err.message : 'GESTAOCLICK_API_URL precisa ser https' };
+  }
+  if (gcExportNetworkBlocked()) {
+    return { ok: false, status: 0, message: 'Exportação ao GestãoClick não chama a rede nos testes.' };
+  }
   const path = req.path.startsWith('/') ? req.path : `/${req.path}`;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 8500);
@@ -91,10 +116,12 @@ export async function postOrPutGestaoClickOrcamento(
       json = null;
     }
     const id = readId(json);
+    const codigo = readCodigo(json);
     return {
       ok: res.ok,
       status: res.status,
       ...(id ? { id } : {}),
+      ...(codigo ? { codigo } : {}),
       message: readMessage(json, res.ok ? 'ok' : `HTTP ${res.status}`),
     };
   } catch (err) {

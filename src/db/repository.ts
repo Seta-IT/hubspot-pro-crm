@@ -5696,6 +5696,9 @@ export class CrmRepository {
       getProposal: (id) => this.ensureErp().proposals.find((p) => p.id === id) || null,
       listProposals: () => this.listProposals(),
       lookupsFor: (proposal) => ({
+        // A fila automática não consulta o GestãoClick. produto_id e servico_id
+        // só entram na carga do CLI, depois do GET que confirma o item.
+        // Sem itemLinks, o orçamento da fila sai com nome e valor.
         clienteId: gestaoClickClienteId(proposal, proposal.companyId ? this.getCompanyById(proposal.companyId) : undefined),
         catalog: this.ensureErp().catalog || [],
       }),
