@@ -21,6 +21,9 @@ import { API_V1_MANUAL_MIGRATION_SQL } from '../src/modules/integration/migratio
 import { CrmApiRouter } from '../src/api/router';
 import { createInMemoryRepository } from './helpers/legacy-proposal-fixtures';
 
+// CISO 14/12c (baixo 1): SQL na tabela com ou sem schema e com ou sem aspas
+// (api_deleted_records, public.api_deleted_records, "api_deleted_records", public."api_deleted_records", "public"."api_deleted_records").
+const TRASH_SQL_RE = /\b(?:FROM|INTO|UPDATE|JOIN|TRUNCATE|TABLE)\s+(?:ONLY\s+)?(?:(?:"public"|public)\s*\.\s*)?(?:"api_deleted_records"|api_deleted_records\b)/i;
 const DAY = 86_400_000;
 const NOW = new Date('2026-12-14T12:00:00.000Z');
 const rec = (id: string, ageDays: number) => ({
@@ -140,9 +143,37 @@ describe('CISO 14/12b (b): leitura/restauracao da lixeira so por SUPER_ADMIN (fa
       const rel = f.replace(/\\/g, '/');
       if (/\blistDeletedRecords\b/.test(src) && !allowedList.has(rel)) offenders.push(`${rel}: listDeletedRecords`);
       // SQL na tabela so no store Postgres (e no arquivo de migracao).
-      if (/(FROM|INTO|UPDATE|JOIN)\s+api_deleted_records\b/i.test(src) && !rel.endsWith('store-postgres.ts') && !rel.includes('/migrations/')) offenders.push(`${rel}: SQL api_deleted_records`);
+      if (TRASH_SQL_RE.test(src) && !rel.endsWith('store-postgres.ts') && !rel.includes('/migrations/')) offenders.push(`${rel}: SQL api_deleted_records`);
       if (/(restoreDeletedRecord|\/api\/[^'"`\s]*deleted-records\b|['"][a-z]+_(trash|deleted_records)_(list|get|restore)['"])/.test(src) && !allowedList.has(rel)) offenders.push(`${rel}: restauracao`);
     }
     assert.deepEqual(offenders, []);
+  });
+});
+
+describe('CISO 14/12c (baixo 1): o teste estatico da lixeira pega schema e aspas', () => {
+  it('casa todas as formas de referencia SQL a tabela', () => {
+    for (const sql of [
+      'SELECT * FROM api_deleted_records',
+      'select * from public.api_deleted_records where 1=1',
+      'SELECT * FROM "api_deleted_records"',
+      'SELECT * FROM public."api_deleted_records"',
+      'SELECT * FROM "public"."api_deleted_records"',
+      'SELECT * FROM public . "api_deleted_records"',
+      'DELETE FROM public.api_deleted_records WHERE id = $1',
+      'INSERT INTO "public"."api_deleted_records" (id) VALUES ($1)',
+      'UPDATE public."api_deleted_records" SET x = 1',
+      'SELECT 1 FROM t JOIN "api_deleted_records" d ON true',
+      'TRUNCATE public.api_deleted_records',
+      'TRUNCATE ONLY api_deleted_records',
+      'ALTER TABLE "api_deleted_records" ADD COLUMN y int',
+      `SELECT *\n  FROM\n    public."api_deleted_records"`,
+    ]) {
+      assert.ok(TRASH_SQL_RE.test(sql), sql);
+    }
+  });
+  it('nao casa outras tabelas nem prefixos parecidos', () => {
+    for (const sql of ['SELECT * FROM api_deleted_records_old', 'SELECT * FROM "api_deleted_records_x"', 'SELECT * FROM public.api_record_owners', 'import x from "./deleted-records-retention"']) {
+      assert.equal(TRASH_SQL_RE.test(sql), false, sql);
+    }
   });
 });
