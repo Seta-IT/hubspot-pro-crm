@@ -139,7 +139,15 @@ export interface HubspotPendingStore {
 }
 
 export const PENDING_LIST_DEFAULT_LIMIT = 50;
-export const PENDING_LIST_MAX_LIMIT = 200;
+/** Blocos de 500 (Marcéllo 15/12/2026). */
+export const PENDING_LIST_MAX_LIMIT = 500;
+
+/**
+ * Lista: só o que pendingListItem usa. Sem properties, contatos, related e o histórico completo
+ * (o detalhe /:id traz tudo). Corta ~1,36 MB -> poucas centenas de KB num bloco de 500.
+ */
+export const PENDING_LIST_DATA_SQL =
+  "(data - 'properties' - 'contacts' - 'related' - 'history') || jsonb_build_object('history', jsonb_build_object('summary', data->'history'->'summary'))";
 const RESOLVED: HubspotPendingStatus[] = ['MESCLADO', 'CRIADO', 'REJEITADO'];
 
 export function pendingIdFor(hubspotId: string): string {
@@ -424,7 +432,7 @@ export class PostgresHubspotPendingStore implements HubspotPendingStore {
     const total = await db.query('SELECT COUNT(*)::int AS n FROM crm_hubspot_pending_companies ' + whereSql, [...params]);
     params.push(f.limit, f.offset);
     const r = await db.query(
-      'SELECT data, row_version, updated_at FROM crm_hubspot_pending_companies ' + whereSql + ' ORDER BY ' + order +
+      'SELECT ' + PENDING_LIST_DATA_SQL + ' AS data, row_version, updated_at FROM crm_hubspot_pending_companies ' + whereSql + ' ORDER BY ' + order +
         ' LIMIT $' + (params.length - 1) + ' OFFSET $' + params.length,
       params
     );

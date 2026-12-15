@@ -1,4 +1,13 @@
 import { findSalesForProposal, proposalHasSale, proposalHasSaleBody } from '../modules/erp/proposal-sale-lock';
+import {
+  dataHealthBlockLimit,
+  dataHealthCounts,
+  dataHealthRecords,
+  decodeDataHealthCursor,
+  isDataHealthRecordKind,
+  ProtectedBranchCache,
+  DATA_HEALTH_BLOCK_SIZE,
+} from '../modules/data-health/data-health-blocks';
 import { createHash } from 'crypto';
 import {
   BOOTSTRAP_HEALTH_ISSUES_MAX,
@@ -6604,6 +6613,8 @@ export class CrmApiRouter {
    * e os ids visíveis (carteira), então qualquer alteração ou outro usuário recalcula.
    */
   private duplicatesCache: { key: string; refs: unknown[]; contactDuplicates: ReturnType<typeof detectDuplicateContacts>; companyDuplicates: ReturnType<typeof detectDuplicateCompanies> } | null = null;
+  /** Data Health em blocos: pares matriz/filial calculados no servidor (O(n²)) com cache. */
+  private protectedBranchCache = new ProtectedBranchCache();
 
   private cachedDuplicates(
     contacts: Contact[],
@@ -9822,8 +9833,22 @@ export class CrmApiRouter {
         // Revisão CISO (M1): sem limit, padrão 200 e teto 500. As leituras internas da API v1
         // paginam por dentro (data-port) para obter o conjunto completo.
         const dupLimit = boundedListLimit(query.limit, DUPLICATES_LIST_DEFAULT_LIMIT);
-        const cPage = paginate(contactDuplicates, dupLimit, query.offset);
-        const kPage = paginate(companyDuplicates, dupLimit, query.offset);
+        // Blocos de 500 (15/12): ?cursor= é sinônimo de ?offset=; ?kind=contact|company devolve só aquela lista
+        // (a outra vem vazia, com os totais), para a tela pedir "mais 500" de um tipo só.
+        const dupKind = query.kind === 'contact' || query.kind === 'company' ? query.kind : null;
+        if (query.kind !== undefined && query.kind !== '' && !dupKind) {
+          return { status: 400, body: { error: 'kind inválido (use contact ou company).', code: 'INVALID_FILTER' }, headers: this.noStoreHeaders() };
+        }
+        const dupStart = query.cursor !== undefined && query.cursor !== '' ? decodeDataHealthCursor(query.cursor) : Math.max(0, Math.floor(Number(query.offset) || 0));
+        if (dupStart === null) {
+          return { status: 400, body: { error: 'cursor inválido.', code: 'INVALID_CURSOR' }, headers: this.noStoreHeaders() };
+        }
+        const cPage = paginate(dupKind === 'company' ? [] : contactDuplicates, dupLimit, String(dupStart));
+        const kPage = paginate(dupKind === 'contact' ? [] : companyDuplicates, dupLimit, String(dupStart));
+        const cEnd = dupStart + cPage.page.length;
+        const kEnd = dupStart + kPage.page.length;
+        const contactNextCursor = dupKind !== 'company' && cEnd < contactDuplicates.length ? String(cEnd) : null;
+        const companyNextCursor = dupKind !== 'contact' && kEnd < companyDuplicates.length ? String(kEnd) : null;
 
         return {
           status: 200,
@@ -9836,9 +9861,39 @@ export class CrmApiRouter {
               companyDuplicatesTotal: companyDuplicates.length,
               limit: cPage.limit,
               offset: cPage.offset,
+              kind: dupKind,
+              contactNextCursor,
+              companyNextCursor,
             },
           },
         };
+      }
+
+      // Data Health em blocos de 500 (Marcéllo 15/12): listas do CRM paginadas no servidor, linhas enxutas.
+      if ((cleanPath === '/api/data-health/records' || cleanPath === '/api/data-health/records/counts') && method === 'GET') {
+        const recGuard = this.crmActivityRowGuard(query, ctx, {});
+        if (!recGuard.ok) return { status: recGuard.status, body: recGuard.body, headers: this.noStoreHeaders() };
+        const recContacts = this.repo.listContacts().filter((c) => recGuard.canSeeOwned(c.ownerId));
+        const recCompanies = this.repo.listCompanies().filter((c) => !recGuard.restricted || recGuard.canSee({ companyId: c.id }));
+        if (cleanPath === '/api/data-health/records/counts') {
+          return { status: 200, body: { data: dataHealthCounts(recContacts, recCompanies) }, headers: this.noStoreHeaders() };
+        }
+        if (!isDataHealthRecordKind(query.kind)) {
+          return {
+            status: 400,
+            body: { error: 'kind inválido (INCOMPLETE_CONTACTS, INCOMPLETE_COMPANIES, INVALID_CONTACTS ou PROTECTED_BRANCHES).', code: 'INVALID_FILTER' },
+            headers: this.noStoreHeaders(),
+          };
+        }
+        const recStart = decodeDataHealthCursor(query.cursor);
+        if (recStart === null) return { status: 400, body: { error: 'cursor inválido.', code: 'INVALID_CURSOR' }, headers: this.noStoreHeaders() };
+        const block = dataHealthRecords(
+          query.kind,
+          { contacts: recContacts, companies: recCompanies, protectedPairs: () => this.protectedBranchCache.get(recCompanies) },
+          dataHealthBlockLimit(query.limit),
+          recStart
+        );
+        return { status: 200, body: { kind: query.kind, blockSize: DATA_HEALTH_BLOCK_SIZE, ...block }, headers: this.noStoreHeaders() };
       }
 
       if (

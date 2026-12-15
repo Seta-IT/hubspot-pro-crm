@@ -227,7 +227,7 @@ describe('CCE-5 tela — erros do contrato em pt-BR', () => {
 describe('CCE-5 tela — lista paginada e filtros', () => {
   it('monta a URL padrão e com filtros, aceita pelo parser do servidor', () => {
     const u0 = buildPendingListUrl(f());
-    assert.equal(u0, '/api/data-health/hubspot-pending?status=PENDENTE&sort=score&limit=50&offset=0');
+    assert.equal(u0, '/api/data-health/hubspot-pending?status=PENDENTE&sort=score&limit=500&offset=0');
     const u = buildPendingListUrl(f({ kind: 'CONFLITO', status: 'ALL', band: 'MEDIA', hasSuggestion: 'true', q: '  São  Paulo ', sort: 'name', page: 3, pageSize: 25 }));
     const q = qsOf(u);
     assert.deepEqual(q, { kind: 'CONFLITO', status: 'ALL', band: 'MEDIA', hasSuggestion: 'true', q: 'São  Paulo', sort: 'name', limit: '25', offset: '50' });
@@ -246,10 +246,10 @@ describe('CCE-5 tela — lista paginada e filtros', () => {
     }
   });
 
-  it('limita a busca a 120 caracteres e o tamanho da página a 200', () => {
+  it('limita a busca a 120 caracteres e o tamanho da página a 500 (blocos de 500)', () => {
     assert.equal(qsOf(buildPendingListUrl(f({ q: 'a'.repeat(300) }))).q.length, 120);
-    assert.equal(qsOf(buildPendingListUrl(f({ pageSize: 9999 }))).limit, '200');
-    assert.equal(clampPageSize(0), 50);
+    assert.equal(qsOf(buildPendingListUrl(f({ pageSize: 9999 }))).limit, '500');
+    assert.equal(clampPageSize(0), 500);
     assert.equal(clampPageSize('100'), 100);
     assert.equal(qsOf(buildPendingListUrl(f({ page: 0 }))).offset, '0');
     assert.match(String(searchHint('12')), /4 dígitos/);

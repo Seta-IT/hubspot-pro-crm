@@ -194,7 +194,7 @@ describe('CCE-5 API: lista, filtros, paginação e busca sem acento', () => {
     }
     assert.equal(ids.size, 37, 'páginas sem repetição nem buraco');
     const capped = await s.call('GET', BASE, s.admin, {}, { limit: '5000' });
-    assert.equal(capped.body.limit, 200);
+    assert.equal(capped.body.limit, 500);
     // ordenado por nota: a primeira linha tem a maior nota
     assert.ok(p1.body.data[0].bestScore >= p1.body.data[1].bestScore);
   });
