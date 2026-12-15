@@ -179,6 +179,14 @@ import { omitMaskedTicketOverwrite } from '../app/lib/setadesk-ticket-search';
 import type { SetaDeskPipeline } from './types';
 import type { CrmCompanyAlias, CrmCompanyMergeSnapshot } from './types';
 import {
+  CRM_RECORD_AUDIT_MAX,
+  COMPANY_MERGE_SNAPSHOT_MAX,
+  auditCapacityStatus,
+  noteAuditCapacityAfterAppend,
+  trimMergeSnapshotsPreservingActive,
+  type AuditCapacityStatus,
+} from '../modules/crm-audit/audit-capacity';
+import {
   CLOSED_CARD_ID_PREFIX,
   applyUnifiedPipelinesMigration,
   closedDealSourceId,
@@ -1042,10 +1050,12 @@ function snapshotTombstoneIds(
   return out;
 }
 
-/** Teto do log de auditoria de registros do CRM (mais recentes primeiro). */
-export const CRM_RECORD_AUDIT_MAX = 5000;
-/** Fotos de merge de empresas guardadas para o desfazer (as mais antigas saem primeiro). */
-export const COMPANY_MERGE_SNAPSHOT_MAX = 2000;
+/**
+ * Teto do log de auditoria de registros do CRM (mais recentes primeiro). 15/12/2026: 5.000 -> 20.000
+ * (decisão do Marcéllo: "Aumentar o teto do histórico de auditoria."). O teto agora só gera aviso
+ * (>= 80% e no teto); nenhum registro de auditoria é apagado.
+ */
+export { CRM_RECORD_AUDIT_MAX, COMPANY_MERGE_SNAPSHOT_MAX };
 
 export class CrmRepository {
   private state: CrmDatabaseState;
@@ -2475,7 +2485,8 @@ export class CrmRepository {
   appendCompanyMergeSnapshot(snapshot: CrmCompanyMergeSnapshot): CrmCompanyMergeSnapshot {
     const list = (this.state.companyMergeSnapshots ||= []);
     list.unshift(snapshot);
-    if (list.length > COMPANY_MERGE_SNAPSHOT_MAX) list.length = COMPANY_MERGE_SNAPSHOT_MAX;
+    // 15/12/2026 (Marcéllo): guardar todas as fotos que ainda podem ser desfeitas, mesmo acima do teto.
+    trimMergeSnapshotsPreservingActive(list, COMPANY_MERGE_SNAPSHOT_MAX);
     this.save();
     return snapshot;
   }
@@ -9398,7 +9409,8 @@ export class CrmRepository {
       source: input.source || 'API',
     };
     logs.unshift(entry);
-    if (logs.length > CRM_RECORD_AUDIT_MAX) logs.length = CRM_RECORD_AUDIT_MAX;
+    // 15/12/2026: o teto não apaga mais os registros antigos; só avisa a partir de 80% e no teto.
+    noteAuditCapacityAfterAppend(logs.length, CRM_RECORD_AUDIT_MAX);
     return entry;
   }
 
@@ -9415,9 +9427,15 @@ export class CrmRepository {
       source: input.source || 'API',
     };
     logs.unshift(entry);
-    if (logs.length > CRM_RECORD_AUDIT_MAX) logs.length = CRM_RECORD_AUDIT_MAX;
+    // 15/12/2026: o teto não apaga mais os registros antigos; só avisa a partir de 80% e no teto.
+    noteAuditCapacityAfterAppend(logs.length, CRM_RECORD_AUDIT_MAX);
     this.save();
     return entry;
+  }
+
+  /** Situação do teto do histórico de auditoria (aviso a partir de 80%). Só leitura. */
+  getCrmRecordAuditCapacity(): AuditCapacityStatus {
+    return auditCapacityStatus((this.state.crmRecordAuditLogs || []).length, CRM_RECORD_AUDIT_MAX);
   }
 
   listCrmRecordAudit(filter: {
