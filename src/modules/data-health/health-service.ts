@@ -513,6 +513,25 @@ export class DataHealthService {
       },
       source: params.source || 'API',
     });
+    // CISO 15/12: registro também no id ABSORVIDO, para a busca do histórico por esse id achar a mescla.
+    if (params.entityType === 'CONTACT') {
+      repo.appendCrmRecordAudit({
+        actorName: params.actor?.name || 'Sistema STI-hub',
+        actorEmail: params.actor?.email || null,
+        action: 'MERGED_INTO',
+        entityType: 'CONTACT',
+        entityId: params.duplicateId,
+        entityLabel: label,
+        details: 'Contato ' + params.duplicateId + ' absorvido pelo contato ' + params.primaryId + ' na mescla.',
+        metadata: {
+          primaryId: params.primaryId,
+          duplicateId: params.duplicateId,
+          mergedIntoId: params.primaryId,
+          ...(snap as Record<string, unknown>),
+        },
+        source: params.source || 'API',
+      });
+    }
   }
 
   private mergeRecordsInternal(
@@ -604,7 +623,7 @@ export class DataHealthService {
       }
 
       // Remove duplicate record
-      repo.deleteContact(duplicate.id);
+      repo.deleteContact(duplicate.id, { skipAudit: true });
 
       // Mark matching health issues as MERGED
       for (const issue of state.dataHealthIssues) {

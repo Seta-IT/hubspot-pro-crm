@@ -43,6 +43,7 @@ import type { DhCompanyRow, DhContactRow, DhProtectedRow } from '../../modules/d
 import type { HpAccessHint } from '../lib/hubspot-pending-ui';
 
 import { formatPhoneForDisplay } from '../lib/phone-format';
+import { MirrorOrphansPanel } from './MirrorOrphansPanel';
 export interface DuplicatesPayload {
   contactDuplicates: DuplicateCandidatePair<Contact>[];
   companyDuplicates: DuplicateCandidatePair<Company>[];
@@ -1571,6 +1572,7 @@ export default function DataHealthTab({
       )}
         </>
       ) : null}
+      {isCrmScope && <MirrorOrphansPanel />}
     </div>
   );
 }

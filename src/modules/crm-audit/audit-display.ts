@@ -46,6 +46,7 @@ export const AUDIT_ACTION_LABEL: Record<CrmRecordAuditAction | string, string> =
   UPDATE: 'Editou',
   DELETE: 'Excluiu',
   MERGE: 'Mesclou',
+  MERGED_INTO: 'Mesclado em outro registro',
   REASSIGN_OWNER: 'Reatribuiu o dono',
   CLEANUP: 'Higienizou',
 };
@@ -56,6 +57,7 @@ export function auditActionLabel(action: string): string {
 
 export function auditSourceLabel(source: string | null | undefined): string {
   if (!source || source === 'API') return '';
+  if (source === 'JOURNAL') return 'journal do navegador';
   return source === 'AUTO_CLEAN' ? 'Auto-Clean' : 'script';
 }
 
@@ -527,7 +529,7 @@ export function presentAuditEntry(entry: CrmRecordAuditEntry, opts: AuditDisplay
     when: formatAuditWhen(entry.timestamp, opts),
     whenFull: formatAuditWhenFull(entry.timestamp, opts),
     details: isChange ? '' : String(entry.details || ''),
-    mergeText: entry.action === 'MERGE' && entry.metadata ? mergeSummary(entry.metadata) : '',
+    mergeText: (entry.action === 'MERGE' || entry.action === 'MERGED_INTO') && entry.metadata ? mergeSummary(entry.metadata) : '',
     lines: all.slice(0, AUDIT_MAX_LINES),
     hiddenLineCount: Math.max(0, all.length - AUDIT_MAX_LINES),
   };
