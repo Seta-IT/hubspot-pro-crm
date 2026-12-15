@@ -82,6 +82,7 @@ import { Settings, Menu, User, LogOut } from 'lucide-react';
 import { formatBRL } from './components/ui-helpers';
 import { dealEditActorFromSession, dealSaveErrorMessage, DEAL_NOT_OWNER_MESSAGE, type DealEditActor } from './lib/deal-owner-edit';
 import { canDeleteDealsFromPermissions, canEditCrmItemFromPermissions, canEditDealsFromPermissions, canViewCrmItemFromPermissions } from './lib/deal-sidebar-edit';
+import { canDeleteCrmItemFromPermissions, canExportCrmDataFromUser } from './lib/crm-list';
 import { canSendCrmEmailFromPermissions } from './lib/email-composer';
 import ClientEmailComposerModal, { ClientEmailInitialPayload } from './components/ClientEmailComposerModal';
 import AssistenteIaPanel from './components/AssistenteIaPanel';
@@ -1370,6 +1371,10 @@ export default function HubSpotProCrmApp() {
     setActiveModule('DEALS_KANBAN');
   };
   const canDeleteDealDrawer = canDeleteDealsFromPermissions(activeRbacUser);
+  // Listas do CRM (ações em massa): Excluir só com delete do item + alçada de excluir; Exportar com a alçada.
+  const canDeleteContactsInList = canDeleteCrmItemFromPermissions(activeRbacUser, 'crm.contacts');
+  const canDeleteCompaniesInList = canDeleteCrmItemFromPermissions(activeRbacUser, 'crm.companies');
+  const canExportCrmList = canExportCrmDataFromUser(activeRbacUser);
   const canSendDealEmail = canSendCrmEmailFromPermissions(activeRbacUser, 'deal');
   const canSendContactEmail = canSendCrmEmailFromPermissions(activeRbacUser, 'contact');
   const canSendCompanyEmail = canSendCrmEmailFromPermissions(activeRbacUser, 'company');
@@ -3005,6 +3010,8 @@ export default function HubSpotProCrmApp() {
                     canViewContacts={canViewContactRecord}
                     canViewCompanies={canViewCompanyRecord}
                     canViewDeals={canViewDealRecord}
+                    canExportDeals={canExportCrmList}
+                    listUserKey={activeRbacUser?.id || activeRbacUser?.email || null}
                   />
                 )}
 
@@ -3095,6 +3102,13 @@ export default function HubSpotProCrmApp() {
                     canSendContactEmail={canSendContactEmail}
                     canSendCompanyEmail={canSendCompanyEmail}
                     onRefreshList={async (sub) => refreshCrmListing(sub === 'COMPANIES' ? 'companies' : 'contacts')}
+                    canEditContacts={canCreateContactInPanel}
+                    canDeleteContacts={canDeleteContactsInList}
+                    canEditCompanies={canCreateCompanyInPanel}
+                    canDeleteCompanies={canDeleteCompaniesInList}
+                    canExportCrm={canExportCrmList}
+                    ownerOptions={dealOwnerOptions}
+                    listUserKey={activeRbacUser?.id || activeRbacUser?.email || null}
                   />
                 )}
 
