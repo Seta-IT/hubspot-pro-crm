@@ -724,9 +724,26 @@ export default function ErpGestaoClickTab({
     mode: CompanySuggestionMode;
     current: CompanySummaryItem | null;
     suggestions: CompanySuggestionItem[];
+    canMerge: boolean;
+    canCreate: boolean;
     busy: boolean;
     error: string | null;
   }>(null);
+
+  /** Grava a escolha (modal ou confirmação simples) em POST /resolve-company. */
+  const postProposalCompanyChoice = async (proposalId: string, choice: CompanyChoicePayload): Promise<{ ok: true; proposal?: ErpCommercialProposal } | { ok: false; error: string }> => {
+    const res = await fetch(`/api/erp/proposals/${encodeURIComponent(proposalId)}/resolve-company`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(choice),
+    }).catch(() => null);
+    const j = res ? await res.json().catch(() => null) : null;
+    if (!res || !res.ok) return { ok: false, error: (j && typeof j.error === 'string' && j.error) || (!res ? 'Falha de conexão.' : `Erro ${res.status}.`) };
+    return { ok: true, proposal: j?.data?.proposal as ErpCommercialProposal | undefined };
+  };
+
+  const pendingCompanyNotice = (code: string) =>
+    onShowToast(`Empresa do CRM pendente no orçamento ${code}. Para decidir depois, use "Definir empresa do CRM" no menu do orçamento.`);
 
   /** Depois de salvar/gerar o negócio: sem empresa => sugere; orçamento novo => sugere unificar. */
   const offerProposalCompanyChoice = async (saved: ErpCommercialProposal, isNew: boolean) => {
@@ -741,12 +758,39 @@ export default function ErpGestaoClickTab({
       const suggestions = (data.suggestions || []) as CompanySuggestionItem[];
       const mode = (data.mode === 'UNIFY' ? 'UNIFY' : 'LINK') as CompanySuggestionMode;
       if (mode === 'UNIFY' && !suggestions.length) return;
+      const code = showCode(saved);
+      const canCreate = data.canCreate !== false;
+      if (mode === 'LINK' && !suggestions.length) {
+        // Nova 15/12: sem sugestões não abre o modal; criação direta com confirmação simples.
+        if (!canCreate) {
+          pendingCompanyNotice(code);
+          return;
+        }
+        const ok =
+          typeof window !== 'undefined' &&
+          window.confirm(`Nenhuma empresa do CRM parecida com "${saved.companyName || 'o cliente'}". Criar esta empresa no CRM para o negócio do orçamento ${code}?`);
+        if (!ok) {
+          pendingCompanyNotice(code);
+          return;
+        }
+        const r = await postProposalCompanyChoice(saved.id, { action: 'CREATE' });
+        if (!r.ok) {
+          onShowToast(`Não foi possível criar a empresa: ${r.error}`);
+          return;
+        }
+        if (r.proposal) recordUpsertedProposal(r.proposal);
+        onShowToast(`Empresa criada no negócio do orçamento ${code}.`);
+        await onRefresh();
+        return;
+      }
       setProposalCompanyChoice({
         proposalId: saved.id,
-        code: showCode(saved),
+        code,
         mode,
         current: (data.company || null) as CompanySummaryItem | null,
         suggestions,
+        canMerge: data.canMerge !== false,
+        canCreate,
         busy: false,
         error: null,
       });
@@ -759,18 +803,12 @@ export default function ErpGestaoClickTab({
     const cur = proposalCompanyChoice;
     if (!cur) return;
     setProposalCompanyChoice({ ...cur, busy: true, error: null });
-    const res = await fetch(`/api/erp/proposals/${encodeURIComponent(cur.proposalId)}/resolve-company`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(choice),
-    }).catch(() => null);
-    const j = res ? await res.json().catch(() => null) : null;
-    if (!res || !res.ok) {
-      const msg = (j && typeof j.error === 'string' && j.error) || (!res ? 'Falha de conexão.' : `Erro ${res.status}.`);
-      setProposalCompanyChoice({ ...cur, busy: false, error: msg });
+    const r = await postProposalCompanyChoice(cur.proposalId, choice);
+    if (!r.ok) {
+      setProposalCompanyChoice({ ...cur, busy: false, error: r.error });
       return;
     }
-    if (j?.data?.proposal) recordUpsertedProposal(j.data.proposal as ErpCommercialProposal);
+    if (r.proposal) recordUpsertedProposal(r.proposal);
     setProposalCompanyChoice(null);
     const label =
       choice.action === 'MERGE' ? 'Empresas unificadas' : choice.action === 'USE' ? 'Empresa vinculada' : choice.action === 'CREATE' ? 'Empresa criada' : 'Empresa mantida';
@@ -2312,6 +2350,23 @@ export default function ErpGestaoClickTab({
               </button>
             )}
 
+            {/* Base principal (15/12): sugestão pendente ("Decidir depois") — volta à decisão. */}
+            {canAccessCrm && prop.dealId && !prop.companyId && (
+              <button
+                type="button"
+                data-testid="menu-definir-empresa-crm"
+                title="O negócio deste orçamento está sem empresa do CRM: escolha uma sugestão ou crie uma nova"
+                onClick={() => {
+                  setOpenProposalMenuId(null);
+                  void offerProposalCompanyChoice(prop, false);
+                }}
+                className="w-full px-3.5 py-2 hover:bg-amber-50 flex items-center gap-2.5 text-amber-800 font-semibold cursor-pointer text-left text-xs"
+              >
+                <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                <span>Definir empresa do CRM (pendente)</span>
+              </button>
+            )}
+
             {/* Ver proposta */}
             <a
               href={publicUrl}
@@ -3499,6 +3554,17 @@ export default function ErpGestaoClickTab({
                             <span>
                               CNPJ: {prop.companyCnpj} • A/C: {prop.careOf || prop.contactName}
                             </span>
+                            {canAccessCrm && prop.dealId && !prop.companyId && (
+                              <button
+                                type="button"
+                                data-testid="proposta-empresa-crm-pendente"
+                                onClick={() => void offerProposalCompanyChoice(prop, false)}
+                                className="px-1.5 py-0.5 rounded border border-amber-300 bg-amber-50 text-amber-800 font-semibold cursor-pointer"
+                                title="Sugestão de empresa pendente: clique para escolher a empresa do CRM deste negócio"
+                              >
+                                Empresa do CRM pendente
+                              </button>
+                            )}
                             {prop.serviceType && (
                               <span className="text-slate-800 font-semibold">
                                 • {prop.serviceType}
@@ -5814,8 +5880,14 @@ export default function ErpGestaoClickTab({
           suggestions={proposalCompanyChoice.suggestions}
           busy={proposalCompanyChoice.busy}
           error={proposalCompanyChoice.error}
+          canMerge={proposalCompanyChoice.canMerge}
+          canCreate={proposalCompanyChoice.canCreate}
           onChoose={(choice) => void submitProposalCompanyChoice(choice)}
-          onClose={() => setProposalCompanyChoice(null)}
+          onClose={() => {
+            const pending = proposalCompanyChoice;
+            setProposalCompanyChoice(null);
+            if (pending && pending.mode === 'LINK') pendingCompanyNotice(pending.code);
+          }}
         />
       )}
       {createdProposalBanner && (

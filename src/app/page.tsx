@@ -608,7 +608,8 @@ export default function HubSpotProCrmApp() {
     });
     if (!res.ok) {
       const errJson = await res.json().catch(() => ({}));
-      showToast(`Erro ao criar negócio: ${errJson.error || res.statusText}`);
+      // Com escolha de empresa (modal de sugestão), o erro aparece só no modal: sem toast duplicado.
+      if (!payload.companyResolution) showToast(`Erro ao criar negócio: ${errJson.error || res.statusText}`);
       throw new Error(errJson.error || 'Falha ao criar negócio');
     }
     const json = await res.json();

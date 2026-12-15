@@ -462,6 +462,8 @@ export default function DealsKanbanTab({
     payload: Parameters<DealsKanbanTabProps['onCreateDeal']>[0];
     current: CompanySummaryItem;
     suggestions: CompanySuggestionItem[];
+    canMerge: boolean;
+    canCreate: boolean;
     error: string | null;
   }>(null);
 
@@ -580,7 +582,9 @@ export default function DealsKanbanTab({
   };
 
   /** Empresa secundária: busca a principal correspondente (sugestão nunca é merge). */
-  const findCompanyCounterparts = async (companyId: string): Promise<{ current: CompanySummaryItem; suggestions: CompanySuggestionItem[] } | null> => {
+  const findCompanyCounterparts = async (
+    companyId: string
+  ): Promise<{ current: CompanySummaryItem; suggestions: CompanySuggestionItem[]; canMerge: boolean; canCreate: boolean } | null> => {
     const company = companies.find((c) => c.id === companyId);
     if (!company || getCompanyBase(company) !== 'SECUNDARIA') return null;
     try {
@@ -589,7 +593,12 @@ export default function DealsKanbanTab({
       const json = await res.json().catch(() => null);
       const suggestions = (json?.data?.suggestions || []) as CompanySuggestionItem[];
       if (!suggestions.length) return null;
-      return { current: json.data.company as CompanySummaryItem, suggestions };
+      return {
+        current: json.data.company as CompanySummaryItem,
+        suggestions,
+        canMerge: json.data.canMerge !== false,
+        canCreate: json.data.canCreate !== false,
+      };
     } catch {
       return null; // sem sugestão: segue a criação normal
     }
@@ -603,6 +612,7 @@ export default function DealsKanbanTab({
       setCompanyChoice(null);
       resetCreateForm();
     } catch (err) {
+      // O erro aparece só no modal (a página não repete em toast quando há companyResolution).
       setCompanyChoice((c) => (c ? { ...c, error: err instanceof Error ? err.message : 'Não foi possível criar o negócio.' } : c));
     } finally {
       setCreating(false);
@@ -1882,6 +1892,9 @@ export default function DealsKanbanTab({
           suggestions={companyChoice.suggestions}
           busy={creating}
           error={companyChoice.error}
+          canMerge={companyChoice.canMerge}
+          canCreate={companyChoice.canCreate}
+          closeLabel="Voltar ao formulário"
           onChoose={(choice) => void submitCompanyChoice(choice)}
           onClose={() => setCompanyChoice(null)}
         />

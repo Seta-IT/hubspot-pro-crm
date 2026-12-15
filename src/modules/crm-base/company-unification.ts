@@ -80,6 +80,17 @@ export interface SuggestCompaniesInput {
 
 const STRONG_SIGNALS = new Set(['CNPJ', 'NOME']);
 
+/** Sinal sem contagem de contatos (o motor diz "N contato(s) com e-mail @x"; N pode vazar a carteira). */
+export function publicSignal(x: HubspotPendingSignal): HubspotPendingSignal {
+  if (x.type !== 'DOMINIO_EMAIL') return x;
+  const doms = String(x.detail || '').match(/@[a-z0-9.-]+/gi) || [];
+  return {
+    ...x,
+    points: 80,
+    detail: (doms.length ? 'Contatos com e-mail ' + Array.from(new Set(doms)).join(', ') : 'Contatos com o mesmo domínio de e-mail') + ' apontam para esta empresa',
+  };
+}
+
 export function suggestCompaniesForDeal(input: SuggestCompaniesInput): CompanyUnificationSuggestion[] {
   const exclude = new Set((input.excludeIds || []).filter(Boolean));
   const pool = (input.companies || []).filter(
@@ -102,7 +113,9 @@ export function suggestCompaniesForDeal(input: SuggestCompaniesInput): CompanyUn
   );
   const inputCnpj = digitsOnly(cnpj);
   const out: CompanyUnificationSuggestion[] = [];
-  for (const s of raw) {
+  for (const s0 of raw) {
+    // CISO 15/12: a nota e os sinais não contam contatos (podem estar fora da carteira de quem vê).
+    const s = { ...s0, signals: s0.signals.map(publicSignal) };
     // Regra fiscal (redundante ao motor, de propósito): CNPJ diferente nunca é sugerido.
     const cCnpj = digitsOnly(s.companyCnpj);
     if (inputCnpj && cCnpj && inputCnpj !== cCnpj) continue;
@@ -180,6 +193,21 @@ export function scoreCompanyPair(a: Company, b: Company, contacts: Contact[]): {
   })[0];
   if (!hit) return { score: 0, band: null, note: 'Sem sugestão automática: unificação escolhida pelo usuário.' };
   return { score: hit.score, band: hit.band, note: hit.note };
+}
+
+/**
+ * CISO 15/12 (médio 1): o MERGE da criação de negócio só vale para um par que o servidor sugeriu
+ * (recalculado aqui, com a carteira de quem pede). Fora disso exige a alçada de mesclar.
+ */
+export function isSuggestedCompanyPair(
+  a: Company,
+  b: Company,
+  companies: Company[],
+  contacts: Contact[],
+  opts: { canSee?: (id: string) => boolean } = {}
+): boolean {
+  const inList = (from: Company, to: Company) => suggestCounterparts(from, companies, contacts, { canSee: opts.canSee }).some((s) => s.companyId === to.id);
+  return inList(a, b) || inList(b, a);
 }
 
 // ----------------------------------------------------------------------------
@@ -454,6 +482,29 @@ const sameJson = (a: unknown, b: unknown) => JSON.stringify(a ?? null) === JSON.
  * merge moveu e que ainda apontam para a que ficou, restaura as listas de associação e os campos
  * da que ficou que o merge mudou (só se ninguém editou depois). Auditoria fica com o chamador.
  */
+/**
+ * Lista de associação depois do desfazer: só desfaz a troca do merge (mergedId -> keptId).
+ * Devolve null quando não há o que mudar.
+ */
+export function restoreAssociatedCompanyIds(
+  currentRaw: unknown,
+  before: string[],
+  mergedId: string,
+  keptId: string,
+  _holderCompanyId?: string | null
+): string[] | null {
+  const current = Array.isArray(currentRaw) ? currentRaw.map((x) => String(x)) : [];
+  const next = current.slice();
+  if (!before.includes(keptId)) {
+    const i = next.indexOf(keptId);
+    if (i >= 0) next.splice(i, 1);
+  }
+  if (before.includes(mergedId) && !next.includes(mergedId)) {
+    next.splice(Math.min(before.indexOf(mergedId), next.length), 0, mergedId);
+  }
+  return JSON.stringify(next) === JSON.stringify(current) ? null : next;
+}
+
 export function undoCompanyMerge(repo: CrmRepository, mergeId: string, actorName: string): UndoCompanyMergeResult {
   const snap = repo.getCompanyMergeSnapshot(mergeId);
   if (!snap) return { ok: false, status: 404, code: 'MERGE_NOT_FOUND', error: 'Unificação não encontrada.' };
@@ -488,12 +539,16 @@ export function undoCompanyMerge(repo: CrmRepository, mergeId: string, actorName
     }
     movedBack[key] = n;
   }
+  // CISO 15/12: devolve só o que o merge mudou na lista (volta a arquivada, tira a que ficou se o
+  // merge a colocou), preservando o que alguém associou ou removeu depois.
   const restoreAssoc = (rows: AssocHolder[], before: Record<string, string[]>, label: 'assocContacts' | 'assocDeals') => {
     let n = 0;
     for (const row of rows) {
       const prev = before[row.id];
       if (!prev) continue;
-      row.customProperties = { ...(row.customProperties || {}), associatedCompanyIds: [...prev] };
+      const next = restoreAssociatedCompanyIds(row.customProperties?.associatedCompanyIds, prev, snap.mergedId, snap.keptId, row.companyId);
+      if (!next) continue;
+      row.customProperties = { ...(row.customProperties || {}), associatedCompanyIds: next };
       n++;
     }
     movedBack[label] = n;

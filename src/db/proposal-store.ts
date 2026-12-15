@@ -304,15 +304,44 @@ export async function getProposalsByDealOrCompany(db: PgQ, dealId: string, compa
   return (res.rows || []).map(rowToStored);
 }
 
-/** Base principal (15/12): propostas das empresas de um merge/desfazer (reaponta company_id). */
-export async function getProposalsByCompanyIds(db: PgQ, companyIds: string[], limit = 500): Promise<StoredProposal[]> {
-  const ids = Array.from(new Set(companyIds.map((x) => String(x || '').trim()).filter(Boolean))).slice(0, 10);
-  if (!ids.length) return [];
-  const res = await db.query(
-    `SELECT data, row_version FROM erp_proposals WHERE company_id = ANY($1::text[]) ORDER BY code_num DESC NULLS LAST, created_at DESC LIMIT $2`,
-    [ids, limit]
-  );
-  return (res.rows || []).map(rowToStored);
+export const PROPOSALS_BY_COMPANY_PAGE = 500;
+const PROPOSAL_ID_CHUNK = 200;
+
+/**
+ * Base principal (15/12): TODAS as propostas das empresas de um merge/Auto-Clean (reaponta
+ * company_id). Paginação completa por id (keyset), sem teto: CISO 15/12 (médio 3) — o LIMIT 500
+ * deixava propostas para trás. Ids em lotes de 200.
+ */
+export async function getProposalsByCompanyIds(db: PgQ, companyIds: string[], pageSize = PROPOSALS_BY_COMPANY_PAGE): Promise<StoredProposal[]> {
+  const ids = Array.from(new Set(companyIds.map((x) => String(x || '').trim()).filter(Boolean)));
+  const out: StoredProposal[] = [];
+  const page = Math.max(1, Math.floor(pageSize));
+  for (let i = 0; i < ids.length; i += PROPOSAL_ID_CHUNK) {
+    const chunk = ids.slice(i, i + PROPOSAL_ID_CHUNK);
+    let after = '';
+    for (;;) {
+      const res = await db.query(
+        `SELECT id, data, row_version FROM erp_proposals WHERE company_id = ANY($1::text[]) AND id > $2 ORDER BY id ASC LIMIT $3`,
+        [chunk, after, page]
+      );
+      const rows = res.rows || [];
+      for (const r of rows) out.push(rowToStored(r));
+      if (rows.length < page) break;
+      after = String(rows[rows.length - 1].id);
+    }
+  }
+  return out;
+}
+
+/** Propostas por id exato, todas (lotes de 200): desfazer de merge com qualquer quantidade. */
+export async function getProposalsByIds(db: PgQ, proposalIds: string[]): Promise<StoredProposal[]> {
+  const ids = Array.from(new Set(proposalIds.map((x) => String(x || '').trim()).filter(Boolean)));
+  const out: StoredProposal[] = [];
+  for (let i = 0; i < ids.length; i += PROPOSAL_ID_CHUNK) {
+    const res = await db.query(`SELECT id, data, row_version FROM erp_proposals WHERE id = ANY($1::text[])`, [ids.slice(i, i + PROPOSAL_ID_CHUNK)]);
+    for (const r of res.rows || []) out.push(rowToStored(r));
+  }
+  return out;
 }
 
 /** Maior numero GC ocupado (piso GESTAOCLICK_LAST_IMPORTED_PROPOSAL_NUMBER). Proximo = este + 1. */

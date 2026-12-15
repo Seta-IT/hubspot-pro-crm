@@ -49,3 +49,13 @@ Decisões do Marcéllo (15/12/2026, 13:33 ET):
 ## Teto da auditoria
 - crmRecordAudit tem teto CRM_RECORD_AUDIT_MAX = 5.000 (não alterado). Merge, desfazer, CREATE e resolve-company gravam
   entradas novas; ao passar do teto, appendCrmRecordAudit corta as mais antigas em silêncio (FIFO, sem erro).
+
+## Revisão CISO + Nova (15/12/2026)
+- MERGE na criação do negócio (POST /api/deals companyResolution e POST /api/erp/proposals/:id/resolve-company) só vale
+  para um par que o servidor sugere agora (recalculado com a carteira) e que envolve a empresa atual; fora disso exige a
+  alçada de mesclar (403 CRM_MERGE_NOT_SUGGESTED).
+- Modo tabela: Auto-Clean carrega antes as propostas das empresas candidatas; merge carrega TODAS as propostas das
+  empresas (paginação por id, sem LIMIT 500) e o desfazer todas as da foto (lotes de 200 por id).
+- canUndo e o desfazer exigem editar empresas. O desfazer só devolve a troca do merge em associatedCompanyIds.
+- Notas e sinais de sugestão não contam contatos. Sugestão aceita no ERP grava audit enxuto (UPDATE na empresa).
+- Respostas de sugestão trazem canMerge/canCreate; a UI oculta Unificar/Criar para quem não pode.

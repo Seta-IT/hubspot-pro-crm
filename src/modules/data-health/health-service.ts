@@ -841,6 +841,20 @@ export class DataHealthService {
    * - Padroniza telefones E.164 e domínios corporativos
    * - Enriquece contatos corporativos incompletos
    */
+  /**
+   * Empresas que o Auto-Clean pode unificar (mesma detecção e corte de confiança), para o modo
+   * tabela carregar antes as propostas delas (CISO 15/12, médio 2: reapontar erp_proposals).
+   */
+  autoCleanCompanyCandidateIds(repo: CrmRepository, minConfidence = 80): string[] {
+    const ids = new Set<string>();
+    for (const pair of detectDuplicateCompanies(repo.listCompanies(), repo.listContacts(), repo.listDeals(), repo.listTimelineEvents())) {
+      if (pair.confidenceScore < minConfidence) continue;
+      ids.add(pair.primary.id);
+      ids.add(pair.duplicate.id);
+    }
+    return Array.from(ids);
+  }
+
   autoCleanDatabase(
     repo: CrmRepository,
     options: { minConfidence?: number; autoEnrich?: boolean; actor?: CrmAuditActor } = {}

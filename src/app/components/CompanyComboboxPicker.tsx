@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import type { Company } from '../../db/types';
 import { CATALOG_GRID_INPUT } from './CatalogItemPicker';
 import { companyTradeName, filterCompaniesForPicker } from '../lib/company-search';
@@ -38,6 +38,10 @@ export function CompanyComboboxPicker({
   const [open, setOpen] = useState(false);
   const [highlight, setHighlight] = useState(0);
   const [base, setBase] = useState<CompanyBaseFilter>('TODAS');
+  // Nova 15/12: ao fechar o seletor, o filtro Base volta para "Todas".
+  useEffect(() => {
+    if (!open) setBase('TODAS');
+  }, [open]);
   const inputRef = useRef<HTMLInputElement | null>(null);
   const typed = query ?? '';
 
@@ -112,6 +116,7 @@ export function CompanyComboboxPicker({
                 key={b}
                 type="button"
                 data-testid={`${testIdPrefix}-base-${b}`}
+                aria-pressed={base === b}
                 onMouseDown={(e) => e.preventDefault()}
                 onClick={() => {
                   setBase(b);

@@ -24,8 +24,19 @@ import { DataHealthService } from '../src/modules/data-health/health-service';
 import { findCompanyForProposal, linkProposalToCrmDeal } from '../src/modules/deals/create-deal-from-proposal';
 import { mergeGcCompanies } from '../src/modules/erp/gestaoclick-merge';
 import { filterCompaniesForPicker } from '../src/app/lib/company-search';
-import { buildCompanyChoice, canUnify, noneLabel, type CompanySuggestionItem } from '../src/app/lib/company-suggestion-ui';
-import { movedSummary } from '../src/app/components/company-record/CompanyMergesPanel';
+import {
+  buildCompanyChoice,
+  canUnify,
+  nextFocusIndex,
+  noneLabel,
+  suggestionIntroText,
+  unifyConfirmText,
+  visibleSuggestionActions,
+  type CompanySuggestionItem,
+} from '../src/app/lib/company-suggestion-ui';
+import { mergesLoadErrorText, movedSummary } from '../src/app/components/company-record/CompanyMergesPanel';
+import { getProposalsByCompanyIds, getProposalsByIds, type PgQ } from '../src/db/proposal-store';
+import { publicSignal, restoreAssociatedCompanyIds } from '../src/modules/crm-base/company-unification';
 
 const HTTP = { _fromHttpBridge: '1' };
 const saved: Record<string, string | undefined> = {};
@@ -413,5 +424,209 @@ describe('Base principal: helpers puros da UI', () => {
     assert.match(noneLabel('UNIFY', cur), /manter/);
     assert.equal(movedSummary({ contacts: 1 }), '1 registro movido');
     assert.equal(movedSummary({ contacts: 2, deals: 1 }), '3 registros movidos');
+  });
+});
+
+// ============================================================================
+// Revisão CISO + Nova (15/12/2026)
+// ============================================================================
+const MARIA = 'Maria Luiza';
+/** Empresa na carteira da Maria Luiza (PROPRIOS): contato dela ligado à empresa. */
+const own = (repo: CrmRepository, name: string, extra: Partial<Company> = {}) => {
+  const c = repo.createCompany({ name, ownerName: MARIA, ...extra, customProperties: { accountExecutive: MARIA, ...(extra.customProperties || {}) } } as Partial<Company> & { name: string });
+  repo.createContact({ firstName: 'Ct', lastName: name.slice(0, 10), email: 'ct.' + c.id.replace(/[^a-z0-9]/gi, '') + '@carteira.example', companyId: c.id, ownerId: 'usr-seta-03' } as never);
+  return c;
+};
+
+describe('Revisão CISO (médio 1): MERGE preso às sugestões', () => {
+  it('ataque: vendedor PROPRIOS sem alçada unifica par fora das sugestões via POST /api/deals => 403', async () => {
+    const repo = createInMemoryRepository();
+    const router = new CrmApiRouter(repo);
+    const alpha = own(repo, 'Alpha Logística Integrada Ltda', { id: 'comp-gc-770001', cnpj: '53.113.791/0001-22', customProperties: { gestaoClickClientId: '770001' } });
+    const zeta = own(repo, 'Zeta Padarias Artesanais');
+    const res = await call(router, repo, 'POST', '/api/deals', {
+      title: 'Negócio ataque', value: 10, companyId: zeta.id,
+      companyResolution: { action: 'MERGE', companyId: alpha.id, withCompanyId: zeta.id, confirmMissingCnpj: true },
+    }, {}, 'usr-seta-03');
+    assert.equal(res.status, 403, JSON.stringify(res.body));
+    assert.equal((res.body as { code: string }).code, 'CRM_MERGE_NOT_SUGGESTED', JSON.stringify(res.body));
+    assert.ok(repo.getCompanyByExactId(zeta.id));
+    assert.ok(repo.getCompanyByExactId(alpha.id));
+    assert.equal(repo.listCompanyMergeSnapshots({ companyId: alpha.id }).length, 0);
+  });
+
+  it('ataque: par fora das sugestões pelo /resolve-company do ERP => 403; admin com alçada passa', async () => {
+    const repo = createInMemoryRepository();
+    const router = new CrmApiRouter(repo);
+    const alpha = own(repo, 'Alpha Logística Integrada Ltda', { id: 'comp-gc-770002', cnpj: '53.113.791/0001-22', customProperties: { gestaoClickClientId: '770002' } });
+    const zeta = own(repo, 'Zeta Padarias Artesanais');
+    const created = await call(router, repo, 'POST', '/api/erp/proposals', { title: 'Orç Zeta', companyName: 'Zeta Padarias Artesanais', createCrmDeal: true }, {}, 'usr-seta-03');
+    assert.equal(created.status, 201, JSON.stringify(created.body));
+    const pid = (created.body as { data: { id: string } }).data.id;
+    const use = await call(router, repo, 'POST', '/api/erp/proposals/' + pid + '/resolve-company', { action: 'USE', companyId: zeta.id }, {}, 'usr-seta-03');
+    assert.equal(use.status, 200, JSON.stringify(use.body));
+    const attack = await call(router, repo, 'POST', '/api/erp/proposals/' + pid + '/resolve-company', {
+      action: 'MERGE', companyId: alpha.id, withCompanyId: zeta.id, confirmMissingCnpj: true,
+    }, {}, 'usr-seta-03');
+    assert.equal(attack.status, 403, JSON.stringify(attack.body));
+    assert.equal((attack.body as { code: string }).code, 'CRM_MERGE_NOT_SUGGESTED');
+    assert.ok(repo.getCompanyByExactId(zeta.id));
+    // Mesma escolha por quem tem a alçada de mesclar (admin): permitida (o servidor ainda aplica as travas).
+    const admin = await call(router, repo, 'POST', '/api/erp/proposals/' + pid + '/resolve-company', {
+      action: 'MERGE', companyId: alpha.id, withCompanyId: zeta.id, confirmMissingCnpj: true,
+    });
+    assert.equal(admin.status, 200, JSON.stringify(admin.body));
+    assert.equal(repo.getCompanyByExactId(zeta.id), undefined);
+  });
+
+  it('par sugerido pelo servidor continua liberado para quem cria o negócio (com edição de empresas)', async () => {
+    const repo = createInMemoryRepository();
+    const router = new CrmApiRouter(repo);
+    const pri = gcCompany(repo, '770003', 'Rho Telecomunicações Ltda', '53.113.791/0001-22');
+    const sec = repo.createCompany({ name: 'Rho Telecomunicações' });
+    const s = await call(router, repo, 'GET', '/api/companies/suggestions', undefined, { companyId: sec.id });
+    const data = (s.body as { data: { suggestions: Array<{ companyId: string }>; canMerge: boolean; canCreate: boolean } }).data;
+    assert.ok(data.suggestions.some((x) => x.companyId === pri.id));
+    assert.equal(data.canMerge, true);
+    assert.equal(data.canCreate, true);
+  });
+});
+
+describe('Revisão CISO (médio 2 e 3): Auto-Clean e mais de 500 propostas', () => {
+  it('Auto-Clean entra no carregamento de propostas do modo tabela (candidatas do merge)', () => {
+    const repo = createInMemoryRepository();
+    const router = new CrmApiRouter(repo);
+    const a = repo.createCompany({ name: 'Beta Fibra Ótica Ltda', cnpj: '53.113.791/0001-22', domain: 'betafibra.com.br' });
+    const b = repo.createCompany({ name: 'Beta Fibra Otica', cnpj: '53.113.791/0001-22', domain: 'betafibra.com.br' });
+    const ids = (router as unknown as { companyIdsForMergeRoute: (m: string, p: string, b: Record<string, unknown>, r: unknown[]) => string[] })
+      .companyIdsForMergeRoute('POST', '/api/data-health/auto-clean', {}, []);
+    assert.ok(ids.includes(a.id) && ids.includes(b.id), JSON.stringify(ids));
+  });
+
+  const fakeDb = (rows: Array<{ id: string; company_id: string }>) => {
+    const calls: string[] = [];
+    const db: PgQ = {
+      query: async (sql: string, params?: unknown[]) => {
+        calls.push(sql);
+        const p = params || [];
+        const ids = new Set((p[0] as string[]) || []);
+        let out = rows;
+        if (/company_id = ANY/.test(sql)) {
+          const after = String(p[1] || '');
+          out = rows.filter((r) => ids.has(r.company_id) && r.id > after).sort((x, y) => (x.id < y.id ? -1 : 1)).slice(0, Number(p[2]));
+        } else {
+          out = rows.filter((r) => ids.has(r.id));
+        }
+        return { rows: out.map((r) => ({ id: r.id, data: { id: r.id, companyId: r.company_id }, row_version: 1 })) };
+      },
+    };
+    return { db, calls };
+  };
+
+  it('getProposalsByCompanyIds traz TODAS (1.200 > 500) com paginação; getProposalsByIds também (650)', async () => {
+    const rows = Array.from({ length: 1200 }, (_, i) => ({ id: 'prop-' + String(i).padStart(5, '0'), company_id: i % 2 ? 'comp-a' : 'comp-b' }));
+    const { db, calls } = fakeDb(rows);
+    const all = await getProposalsByCompanyIds(db, ['comp-a', 'comp-b']);
+    assert.equal(all.length, 1200);
+    assert.equal(new Set(all.map((r) => r.proposal.id)).size, 1200);
+    assert.ok(calls.length >= 3);
+    assert.ok(calls.every((s) => !/LIMIT 500\b/.test(s)));
+    const byIds = await getProposalsByIds(fakeDb(rows).db, rows.slice(0, 650).map((r) => r.id));
+    assert.equal(byIds.length, 650);
+  });
+
+  it('merge e desfazer com 600 propostas: todas reapontadas e devolvidas; refs do desfazer sem teto', async () => {
+    const repo = createInMemoryRepository();
+    const router = new CrmApiRouter(repo);
+    const pri = gcCompany(repo, '770010', 'Sigma Big Ltda', '53.113.791/0001-22');
+    const sec = repo.createCompany({ name: 'Sigma Big' });
+    for (let i = 0; i < 600; i++) repo.createProposal({ title: 'P' + i, companyName: 'Sigma Big', companyId: sec.id, totalContractValue: 1 });
+    const res = new DataHealthService().mergeRecords(repo, { entityType: 'COMPANY', primaryId: pri.id, duplicateId: sec.id, confirmMissingCnpj: true } as never) as unknown as { mergeId: string };
+    assert.equal(repo.listProposals().filter((p) => p.companyId === pri.id).length, 600);
+    const refs = (router as unknown as { proposalRefsForMergeUndo: (m: string, p: string, b: Record<string, unknown>) => string[] })
+      .proposalRefsForMergeUndo('POST', '/api/companies/merge/undo', { mergeId: res.mergeId });
+    assert.equal(refs.length, 600);
+    const u = await call(router, repo, 'POST', '/api/companies/merge/undo', { mergeId: res.mergeId });
+    assert.equal(u.status, 200, JSON.stringify(u.body));
+    assert.equal(repo.listProposals().filter((p) => p.companyId === sec.id).length, 600);
+  });
+});
+
+describe('Revisão CISO (baixos)', () => {
+  it('desfazer preserva mudanças posteriores em associatedCompanyIds', () => {
+    // antes: [dup, x]; merge => [keep, x]; depois alguém adicionou y e tirou x => [keep, y]
+    assert.deepEqual(restoreAssociatedCompanyIds(['keep', 'y'], ['dup', 'x'], 'dup', 'keep'), ['dup', 'y']);
+    // keep já estava antes: fica
+    assert.deepEqual(restoreAssociatedCompanyIds(['keep', 'x'], ['dup', 'keep', 'x'], 'dup', 'keep'), ['dup', 'keep', 'x']);
+    // nada a mudar
+    assert.equal(restoreAssociatedCompanyIds(['dup', 'x'], ['dup', 'x'], 'dup', 'keep'), null);
+  });
+
+  it('desfazer pelo router não sobrescreve associação feita depois do merge', async () => {
+    const repo = createInMemoryRepository();
+    const router = new CrmApiRouter(repo);
+    const pri = gcCompany(repo, '770020', 'Tau Redes Ltda', '53.113.791/0001-22');
+    const sec = repo.createCompany({ name: 'Tau Redes' });
+    const other = repo.createCompany({ name: 'Outra Associada' });
+    const ct = repo.createContact({ firstName: 'Ana', lastName: 'Tau', email: 'ana@tau.example', customProperties: { associatedCompanyIds: [sec.id] } } as never);
+    const m = await call(router, repo, 'POST', '/api/companies/merge', { entityType: 'COMPANY', primaryId: pri.id, duplicateId: sec.id, confirmMissingCnpj: true });
+    assert.equal(m.status, 200, JSON.stringify(m.body));
+    const now = repo.getContactById(ct.id)!;
+    now.customProperties = { ...(now.customProperties || {}), associatedCompanyIds: [...((now.customProperties?.associatedCompanyIds as string[]) || []), other.id] };
+    const mergeId = repo.listCompanyMergeSnapshots({ companyId: pri.id })[0].id;
+    const u = await call(router, repo, 'POST', '/api/companies/merge/undo', { mergeId });
+    assert.equal(u.status, 200, JSON.stringify(u.body));
+    const list = repo.getContactById(ct.id)!.customProperties?.associatedCompanyIds as string[];
+    assert.ok(list.includes(sec.id) && list.includes(other.id) && !list.includes(pri.id), JSON.stringify(list));
+  });
+
+  it('nota e sinais da sugestão não contam contatos', () => {
+    const s = publicSignal({ type: 'DOMINIO_EMAIL', points: 90, detail: '5 contato(s) com e-mail @acme.com.br apontam para esta empresa' } as never);
+    assert.equal(s.points, 80);
+    assert.equal(/\d+ contato/.test(s.detail), false);
+    assert.match(s.detail, /@acme\.com\.br/);
+    const companies = [{ id: 'comp-z', name: 'Acme Redes Ltda', cnpj: null, domain: null, customProperties: {} } as unknown as Company];
+    const contacts = [1, 2, 3].map((i) => ({ id: 'ct' + i, companyId: 'comp-z', email: 'p' + i + '@acmeredes.com.br' })) as never;
+    const out = suggestCompaniesForDeal({ companies, contacts, name: 'Acme Redes Ltda', contactEmails: ['novo@acmeredes.com.br'] });
+    assert.ok(out.length);
+    assert.equal(/\d+ contato/.test(out[0].note), false, out[0].note);
+    assert.equal(out[0].signals.some((x) => /\d+ contato/.test(x.detail)), false);
+  });
+
+  it('sugestão aceita no ERP grava audit enxuto na empresa', async () => {
+    const repo = createInMemoryRepository();
+    const router = new CrmApiRouter(repo);
+    const target = repo.createCompany({ name: 'Upsilon Dados Ltda' });
+    const created = await call(router, repo, 'POST', '/api/erp/proposals', { title: 'Orç Ups', companyName: 'Upsilon Dados Ltda', createCrmDeal: true });
+    const pid = (created.body as { data: { id: string } }).data.id;
+    const r = await call(router, repo, 'POST', '/api/erp/proposals/' + pid + '/resolve-company', { action: 'USE', companyId: target.id });
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+    const logs = repo.listCrmRecordAudit({ entityType: 'COMPANY', entityId: target.id } as never).data as unknown as Array<{ action: string; metadata?: Record<string, unknown> }>;
+    const e = logs.find((l) => l.metadata?.suggestionAccepted === 'USE');
+    assert.ok(e, JSON.stringify(logs));
+    assert.equal(e!.metadata?.proposalId, pid);
+  });
+});
+
+describe('Revisão Nova (UI): helpers', () => {
+  const s: CompanySuggestionItem = { companyId: 'comp-gc-1', companyName: 'Alfa ERP', companyCnpj: null, base: 'PRINCIPAL', score: 90, band: 'ALTA', note: 'n', requiresMissingCnpjConfirmation: false };
+  const cur = { id: 'comp-2', name: 'Alfa CRM', cnpj: null, base: 'SECUNDARIA' as const };
+  it('texto de confirmação do Unificar, introdução neutra e botões por permissão', () => {
+    assert.equal(unifyConfirmText(cur, s), 'Unificar Alfa CRM com Alfa ERP? Fica a empresa ligada ao ERP. Dá para desfazer na página da empresa.');
+    assert.match(unifyConfirmText(cur, { ...s, requiresMissingCnpjConfirmation: true }), /não tem CNPJ/);
+    assert.equal(/Nenhuma empresa do CRM tem o mesmo CNPJ/.test(suggestionIntroText('UNIFY', null)), false);
+    assert.match(suggestionIntroText('UNIFY', cur), /Alfa CRM/);
+    assert.deepEqual(visibleSuggestionActions('UNIFY', cur, { canMerge: false, canCreate: false }), { merge: false, none: true });
+    assert.deepEqual(visibleSuggestionActions('LINK', null, { canMerge: true, canCreate: false }), { merge: false, none: false });
+    assert.deepEqual(visibleSuggestionActions('UNIFY', cur, {}), { merge: true, none: true });
+  });
+  it('focus trap dá a volta e erros do painel de unificações', () => {
+    assert.equal(nextFocusIndex(2, 3, false), 0);
+    assert.equal(nextFocusIndex(0, 3, true), 2);
+    assert.equal(nextFocusIndex(-1, 3, false), 0);
+    assert.equal(nextFocusIndex(0, 0, false), -1);
+    assert.match(mergesLoadErrorText(403), /não pode ver/);
+    assert.match(mergesLoadErrorText(null), /conexão/);
+    assert.match(mergesLoadErrorText(500), /500/);
   });
 });

@@ -70,3 +70,40 @@ export function buildCompanyChoice(
 export function missingCnpjConfirmText(s: CompanySuggestionItem): string {
   return 'Uma das empresas não tem CNPJ. Confirma que "' + s.companyName + '" é a mesma empresa e deve ser unificada? A empresa ligada ao ERP é a que fica; dá para desfazer depois na página da empresa.';
 }
+
+/** Nova 15/12 (ALTA): Unificar sempre pede confirmação com este texto. */
+export function unifyConfirmText(current: CompanySummaryItem | null | undefined, s: CompanySuggestionItem): string {
+  const base = 'Unificar ' + (current?.name || 'a empresa atual') + ' com ' + s.companyName + '? Fica a empresa ligada ao ERP. Dá para desfazer na página da empresa.';
+  return s.requiresMissingCnpjConfirmation ? base + ' Atenção: uma das empresas não tem CNPJ.' : base;
+}
+
+/** Texto de abertura do modal (neutro no modo UNIFY sem empresa atual). */
+export function suggestionIntroText(mode: CompanySuggestionMode, current: CompanySummaryItem | null | undefined): string {
+  if (mode === 'UNIFY' && current) {
+    return 'Encontramos empresa(s) parecida(s) com "' + current.name + '" na outra base. Unificar junta os registros e fica sempre a empresa ligada ao ERP.';
+  }
+  if (mode === 'UNIFY') return 'Encontramos empresa(s) parecida(s) no CRM. Escolha uma delas ou siga sem mudar.';
+  return 'Nenhuma empresa do CRM tem o mesmo CNPJ. Escolha uma sugestão ou crie uma nova.';
+}
+
+/** Botões que o modal mostra (o servidor diz quem pode unificar/criar e confere de novo). */
+export function visibleSuggestionActions(
+  mode: CompanySuggestionMode,
+  current: CompanySummaryItem | null | undefined,
+  perms: { canMerge?: boolean; canCreate?: boolean } = {}
+): { merge: boolean; none: boolean } {
+  const canMerge = perms.canMerge !== false;
+  const canCreate = perms.canCreate !== false;
+  const keepsCurrent = mode === 'UNIFY' && Boolean(current);
+  return { merge: canUnify(mode, current) && canMerge, none: keepsCurrent || canCreate };
+}
+
+/** Elementos focáveis do modal (focus trap). */
+export const FOCUSABLE_SELECTOR = 'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
+/** Próximo índice do focus trap (Tab / Shift+Tab dão a volta). */
+export function nextFocusIndex(current: number, total: number, shift: boolean): number {
+  if (total <= 0) return -1;
+  if (current < 0) return shift ? total - 1 : 0;
+  return shift ? (current - 1 + total) % total : (current + 1) % total;
+}
