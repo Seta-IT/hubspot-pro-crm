@@ -431,6 +431,10 @@ const MSG: Record<string, string> = {
   DEAL_NOT_PENDING: 'Este negócio não está mais no painel de pendentes.',
   CANDIDATE_STILL_PENDING: 'A empresa sugerida ainda está na fila de pendentes; o vínculo do negócio não resolve o pendente.',
   DEAL_ALREADY_HAS_COMPANY: 'Este negócio já tem empresa vinculada.',
+  BATCH_ITEMS_REQUIRED: 'Nenhum item foi enviado para o lote. Abra a prévia de novo.',
+  BATCH_TOO_LARGE: 'O lote aceita no máximo 500 itens por vez. Divida em partes menores.',
+  BATCH_DUPLICATE_ITEM: 'Um item aparece repetido na lista do lote. Abra a prévia de novo.',
+  BATCH_VERSION_REQUIRED: 'Falta a versão de um item do lote. Abra a prévia de novo.',
 };
 
 function str(v: unknown): string { return typeof v === 'string' ? v : v == null ? '' : String(v); }
