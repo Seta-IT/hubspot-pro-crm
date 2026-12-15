@@ -19,6 +19,9 @@ export async function crmRecordRequest(
     if (res.ok) return { ok: true };
     const json = (await res.json().catch(() => null)) as { error?: string; code?: string; usageText?: string } | null;
     if (json?.code === DEAL_NOT_OWNER_CODE) return { ok: false, code: DEAL_NOT_OWNER_CODE, message: DEAL_NOT_OWNER_MESSAGE };
+    if (res.status === 403 && json?.code === 'CRM_ITEM_FORBIDDEN') {
+      return { ok: false, code: json.code, message: json.error || 'Seu perfil não tem permissão para esta ação.' };
+    }
     return { ok: false, code: json?.code, message: json?.usageText || json?.error || 'Falha (' + res.status + ').' };
   } catch {
     return { ok: false, message: 'Sem conexão com o servidor.' };

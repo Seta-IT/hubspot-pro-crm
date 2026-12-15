@@ -5443,6 +5443,24 @@ export class CrmApiRouter {
    * Permissão de item do CRM (matriz IAM) da sessão: usuário e, na falta, o papel.
    * Contexto interno / conta de serviço: liberado. Sem sessão ou sem matriz: negado.
    */
+  /**
+   * CISO 15/12 (PR #116): DELETE de contato, empresa e negócio exige o delete do item na matriz
+   * (mais a alçada de exclusão) no servidor. Mesmo 403 das outras recusas de item do CRM.
+   */
+  private rejectCrmItemDelete(
+    query: Record<string, string | undefined>,
+    ctx: { trustedInternal: boolean; serviceAccount?: boolean },
+    itemId: 'crm.contacts' | 'crm.companies' | 'crm.deals_kanban'
+  ): ApiResponse | null {
+    if (this.sessionCrmItemPermission(query, ctx, itemId).delete) return null;
+    const label = itemId === 'crm.contacts' ? 'contatos' : itemId === 'crm.companies' ? 'empresas' : 'negócios';
+    return {
+      status: 403,
+      headers: this.noStoreHeaders(),
+      body: { error: 'Seu perfil não tem permissão para excluir ' + label + '.', code: 'CRM_ITEM_FORBIDDEN', item: itemId },
+    };
+  }
+
   private sessionCrmItemPermission(
     query: Record<string, string | undefined>,
     ctx: { trustedInternal: boolean; serviceAccount?: boolean },
@@ -8747,6 +8765,9 @@ export class CrmApiRouter {
           if (!existing || !delGuard.canSeeOwned(existing.ownerId)) {
             return { status: 404, body: { error: 'Contato não encontrado.' }, headers: this.noStoreHeaders() };
           }
+          // CISO 15/12 (PR #116): exige crm.contacts.delete no servidor (depois da carteira: fora dela segue 404).
+          const contactDelDenied = this.rejectCrmItemDelete(query, ctx, 'crm.contacts');
+          if (contactDelDenied) return contactDelDenied;
           const usage = await this.ticketUsageOverrides('contact', existing.id);
           if ('status' in usage) return usage;
           const blocked = this.rejectIfRecordInUse('contact', { id: existing.id, email: existing.email }, usage);
@@ -8917,6 +8938,10 @@ export class CrmApiRouter {
         }
 
         if (method === 'PATCH' || method === 'PUT') {
+          // Carteira (CISO 15/12, PR #116): empresa fora da carteira responde igual à inexistente (404).
+          if (!this.sessionCanSeeCrmRecord(query, ctx, { companyId: id })) {
+            return { status: 404, body: { error: 'Empresa não encontrada.' }, headers: this.noStoreHeaders() };
+          }
           if (typeof body.cnpj === 'string' && body.cnpj.trim().length > 0) {
             const cpObj = (body.customProperties || {}) as Record<string, unknown>;
             const pType = String(cpObj.customerType || body.personType || '');
@@ -8964,10 +8989,13 @@ export class CrmApiRouter {
         }
 
         if (method === 'DELETE') {
+          // CISO 15/12 (PR #116): carteira (404 fora dela, igual à inexistente) e crm.companies.delete no servidor.
           const existing = this.repo.getCompanyById(id);
-          if (!existing) {
-            return { status: 404, body: { error: 'Empresa não encontrada.' } };
+          if (!existing || !this.sessionCanSeeCrmRecord(query, ctx, { companyId: existing.id })) {
+            return { status: 404, body: { error: 'Empresa não encontrada.' }, headers: this.noStoreHeaders() };
           }
+          const companyDelDenied = this.rejectCrmItemDelete(query, ctx, 'crm.companies');
+          if (companyDelDenied) return companyDelDenied;
           const usage = await this.ticketUsageOverrides('company', existing.id);
           if ('status' in usage) return usage;
           const blocked = this.rejectIfRecordInUse('company', { id: existing.id, name: existing.name, cnpj: existing.cnpj }, usage);
@@ -9226,12 +9254,23 @@ export class CrmApiRouter {
         if (method === 'DELETE') {
           const existing = this.repo.getDealById(id);
           if (!existing) return { status: 404, body: { error: 'Negócio não encontrado.' } };
+          // CISO 15/12 (PR #116): exige crm.deals_kanban.delete no servidor; mantém DEAL_NOT_OWNER.
+          const dealDelDenied = this.rejectCrmItemDelete(query, ctx, 'crm.deals_kanban');
+          if (dealDelDenied) return dealDelDenied;
           const notOwnerDel = this.rejectDealNotOwner(existing, method, cleanPath, query, ctx);
           if (notOwnerDel) return notOwnerDel;
           const blocked = this.rejectIfRecordInUse('deal', { id: existing.id });
           if (blocked) return blocked;
+          const dealBeforeSnapshot = JSON.parse(JSON.stringify(existing)) as Record<string, unknown>;
           const deleted = this.repo.deleteDeal(id);
           if (!deleted) return { status: 404, body: { error: 'Negócio não encontrado.' } };
+          this.auditCrmRecord(query, {
+            action: 'DELETE',
+            entityType: 'DEAL',
+            entityId: id,
+            entityLabel: existing.title,
+            changes: diffRecordFields(dealBeforeSnapshot, {}),
+          });
           return { status: 200, body: { success: true, deletedId: id } };
         }
       }

@@ -564,6 +564,11 @@ export function bulkResultMessage(r: BulkResult, verb: string, noun: { one: stri
   const n = r.ok.length;
   const base = n + ' ' + (n === 1 ? noun.one : noun.many) + ' ' + verb + (n === 1 ? '' : 's');
   if (!r.failed.length) return base + '.';
+  // CISO 15/12 (PR #116): recusa de permissão do servidor (403 CRM_ITEM_FORBIDDEN) aparece explícita.
+  const forbidden = r.failed.find((f) => f.code === 'CRM_ITEM_FORBIDDEN');
+  if (forbidden) {
+    return base + '; ' + r.failed.length + ' recusado' + (r.failed.length === 1 ? '' : 's') + '. Recusado pelo servidor: ' + forbidden.message;
+  }
   const first = r.failed[0].message;
   return base + '; ' + r.failed.length + ' não ' + (r.failed.length === 1 ? 'pôde' : 'puderam') + ' ser alterado' + (r.failed.length === 1 ? '' : 's') + ' (' + first + ').';
 }
