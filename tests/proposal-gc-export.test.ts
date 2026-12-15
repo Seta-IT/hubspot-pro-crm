@@ -1043,7 +1043,8 @@ test('marca disfarçada com colchete fullwidth, espaços e caixa diferente tamb�
   assert.equal(stripStiHubRefs('antes [STI-hub  ref: outro] depois'), 'antes depois');
   assert.equal(hasExactStiHubRef('\uFF3Bsti-hub   ref:   p4860\uFF3D', 'p4860'), true);
   assert.equal(hasExactStiHubRef('texto [STI-hub ref: p4860] no meio', 'p4860'), false);
-  assert.equal(hasExactStiHubRef('[sti-hub ref: P4860]', 'p4860'), true);
+  assert.equal(hasExactStiHubRef('[sti-hub ref: P4860]', 'p4860'), false, 'id comparado sem ignorar caixa');
+  assert.equal(hasExactStiHubRef('[sti-hub ref: p4860]', 'p4860'), true);
 });
 
 test('conflito de número também impede o segundo POST do mesmo código', async () => {
@@ -1094,4 +1095,94 @@ test('temporário não segue link simbólico', () => {
   fs.symlinkSync(secret, link);
   assert.throws(() => openExclusiveNoFollow(link));
   assert.equal(fs.readFileSync(secret, 'utf8'), 'original');
+});
+
+test('GC: condição a_vista/parcelado, situacao_id e parcelas a partir do 1º vencimento (caso 4731)', () => {
+  const p = proposal({
+    id: 'prop-1795808074691-0035da',
+    code: '4731',
+    status: 'ENVIADA',
+    contractMonths: 24,
+    paymentCondition: 'Boleto • 24 mensalidades • 1º vencimento 12/12/2026',
+    billingFirstDueDate: '2026-12-12',
+    shippingCost: 80,
+    discountAmount: 0,
+    discountPercentGlobal: 0,
+    installments: [],
+    internalNotes: '',
+    items: [
+      {
+        id: 'it-4731', sku: 'STACK-T1-1M', description: 'STACK-T1-1M', itemType: 'PRODUCT',
+        quantity: 1, unitPrice: 45, subtotal: 45, discountPercent: 0, discountAmount: 0, unit: 'UN',
+      } as ErpCommercialProposal['items'][number],
+    ],
+  });
+  const payload = buildGcOrcamentoPayload(p, { clienteId: '41979068' });
+  assert.equal(payload.condicao_pagamento, 'parcelado');
+  assert.equal(payload.situacao_id, '1406914');
+  assert.equal(payload.nome_situacao, 'Em andamento');
+  assert.equal(payload.forma_pagamento_id, '6321209');
+  assert.equal(payload.numero_parcelas, 24);
+  assert.equal(payload.data_primeira_parcela, '2026-12-12');
+  const pags = payload.pagamentos as Array<{ pagamento: Record<string, unknown> }>;
+  assert.equal(pags.length, 24);
+  assert.equal(pags[0].pagamento.data_vencimento, '2026-12-12');
+  assert.equal(pags[1].pagamento.data_vencimento, '2027-01-12');
+  assert.equal(pags[0].pagamento.forma_pagamento_id, '6321209');
+  const soma = pags.reduce((acc, x) => acc + Number(x.pagamento.valor), 0);
+  assert.equal(Math.round(soma * 100) / 100, 125);
+  assert.match(String(payload.observacoes), /Condição de pagamento: Boleto • 24 mensalidades/);
+  assert.equal(String(payload.observacoes).includes('STI-hub ref'), false);
+  assert.equal(payload.observacoes_interna, '[STI-hub ref: prop-1795808074691-0035da]');
+});
+
+test('GC: à vista com vencimento no texto vira uma parcela; sem data não inventa parcela', () => {
+  const a = buildGcOrcamentoPayload(
+    proposal({ id: 'prop-4747', code: '4747', status: 'ENVIADA', contractMonths: 1, paymentCondition: 'À Vista (Boleto) — Vencimento 2026-12-25', installments: [] }),
+    { clienteId: '55' }
+  );
+  assert.equal(a.condicao_pagamento, 'a_vista');
+  assert.equal(a.numero_parcelas, 1);
+  assert.equal((a.pagamentos as Array<{ pagamento: Record<string, unknown> }>)[0].pagamento.data_vencimento, '2026-12-25');
+  const b = buildGcOrcamentoPayload(
+    proposal({ id: 'prop-4705', code: '4705', status: 'ENVIADA', contractMonths: 1, paymentCondition: '30 dias — PIX ou Boleto', installments: [] }),
+    { clienteId: '55' }
+  );
+  assert.equal(b.condicao_pagamento, 'a_vista');
+  assert.equal(b.numero_parcelas, 0);
+  assert.deepEqual(b.pagamentos, []);
+  assert.equal(b.forma_pagamento_id, '6321209');
+  const c = buildGcOrcamentoPayload(proposal({ id: 'prop-r', status: 'RASCUNHO' }), { clienteId: '55' });
+  assert.equal(c.situacao_id, '1406913');
+  const d = buildGcOrcamentoPayload(proposal({ id: 'prop-c', status: 'CONVERTIDA_CONTRATO' }), { clienteId: '55' });
+  assert.equal(d.situacao_id, '1406915');
+});
+
+test('com --only, pendente de proposta fora da execução bloqueia outra com o mesmo código', async () => {
+  const key = gcProofKey('access', 'secret');
+  const sealed = sealGcExportResult({
+    proofs: [],
+    results: [],
+    propostas: [],
+    pending: [{ proposalId: 'prop-pend-fora', ref: '[STI-hub ref: prop-pend-fora]' }],
+  }, key);
+  const base = directoryFrom({ clientes: [{ id: '55', nome: 'Cliente Exemplo LTDA', cnpjDigits: '00000000000191' }] });
+  const directory: GcExportDirectory = { ...base, async findOrcamentosDaProposta() { return []; } };
+  const fora = proposal({ id: 'prop-pend-fora', code: '4863', companyId: 'comp-gc-55' });
+  const dentro = proposal({ id: 'prop-dentro', code: '4863', companyId: 'comp-gc-55' });
+  const rows = await buildGcExportPreview([fora, dentro], directory, { only: new Set(['4863']) });
+  // Simula uma execução em que a linha da proposta pendente não está entre as linhas.
+  const semFora = rows.filter((row) => row.id !== 'prop-pend-fora');
+  const calls: string[] = [];
+  const results = await applyGcExportPreview(semFora, [fora, dentro], {
+    directory,
+    resultadoAnterior: sealed,
+    proofKey: key,
+    transport: async (req) => {
+      calls.push(req.method);
+      return { ok: true, status: 201, id: '1', codigo: '4863', message: 'criado' };
+    },
+  });
+  assert.deepEqual(calls, []);
+  assert.equal(results.find((row) => row.id === 'prop-dentro')?.motivo, 'pending_sem_desfecho');
 });
