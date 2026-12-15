@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import {
   Plus,
   Building2,
@@ -46,6 +46,7 @@ import { buildDealProposalEmailPayload, buildProposalCrmEmailPayload } from '../
 import { dealIsOneTimeCharge, resolveDealLinkedProposal } from '../../modules/deals/proposal-deal-link';
 import { isOneTimeChargeProposal } from '../lib/proposal-share';
 import DealRecordDrawer from './DealRecordDrawer';
+import { canEditDealAsOwner, DEAL_NOT_OWNER_HINT, DEAL_PROFILE_NO_EDIT_HINT, type DealEditActor } from '../lib/deal-owner-edit';
 import { copySignedProposalLink } from '../lib/proposal-link-client';
 import { copyInternalProposalLink } from '../lib/internal-proposal-summary';
 import { SalesHubProToolsStrip } from './MarketingAndSalesHubSuites';
@@ -64,6 +65,15 @@ import {
   isInCloseDateRange,
   isInPastDateRange,
 } from '../lib/deals-kanban-format';
+import {
+  OWNER_FILTER_ALL,
+  OWNER_FILTER_NONE,
+  OWNER_FILTER_STORAGE_KEY,
+  buildOwnerFilterOptions,
+  dealMatchesOwnerFilter,
+  ownerFilterLabel,
+  sanitizeOwnerFilterValue,
+} from '../lib/deals-owner-filter';
 
 export type DealsViewMode =
   | 'KANBAN'
@@ -122,7 +132,8 @@ interface DealsKanbanTabProps {
   financialEntries?: ErpFinancialEntry[];
   canViewChamados?: boolean;
   canViewFinance?: boolean;
-  onMoveDealStage: (dealId: string, newStageId: string) => Promise<void>;
+  /** Devolve false quando o servidor recusou a mudança de etapa (a tela mantém a etapa anterior). */
+  onMoveDealStage: (dealId: string, newStageId: string) => Promise<boolean | void>;
   onCreateDeal: (payload: {
     title: string;
     value: number;
@@ -146,6 +157,8 @@ interface DealsKanbanTabProps {
   onUpdateDeal?: (dealId: string, patch: Record<string, unknown>, options?: { silent?: boolean }) => Promise<void>;
   onDeleteDeal?: (dealId: string) => Promise<void>;
   canEditDeal?: boolean;
+  /** Ator da sessão real: trava por proprietário (só o dono, admin, escopo TODOS ou diretoria editam). */
+  dealEditActor?: DealEditActor | null;
   canDeleteDeal?: boolean;
   canSendEmail?: boolean;
   ownerOptions?: Array<{ id: string; name: string }>;
@@ -156,6 +169,9 @@ interface DealsKanbanTabProps {
   onRefreshDeals?: () => Promise<boolean | void> | void;
   /** Nome do usuário autenticado, para a aba salva “Meus negócios”. */
   currentOwnerName?: string | null;
+  /** Id/e-mail do usuário autenticado, para o filtro “Meus negócios” por proprietário. */
+  currentOwnerId?: string | null;
+  currentOwnerEmail?: string | null;
   /** RBAC do item (crm.contacts / crm.companies edit): "Criar novo" do painel de associação. */
   canCreateContact?: boolean;
   canCreateCompany?: boolean;
@@ -217,6 +233,7 @@ export default function DealsKanbanTab({
   onUpdateDeal,
   onDeleteDeal,
   canEditDeal = false,
+  dealEditActor = null,
   canDeleteDeal = false,
   canSendEmail = false,
   ownerOptions = [],
@@ -226,6 +243,8 @@ export default function DealsKanbanTab({
   onRefreshAll,
   onRefreshDeals,
   currentOwnerName = null,
+  currentOwnerId = null,
+  currentOwnerEmail = null,
   canCreateContact = false,
   canCreateCompany = false,
   onOpenContact,
@@ -298,7 +317,24 @@ export default function DealsKanbanTab({
   }, [initialSelectedDealId, deals]);
 
   const [filterRottingOnly, setFilterRottingOnly] = useState(false);
-  const [filterOwner, setFilterOwner] = useState<string>('ALL');
+  // Filtro visual por proprietário (persistido no navegador, como o modo de visualização).
+  const [filterOwner, setFilterOwnerState] = useState<string>(() => {
+    if (typeof window !== 'undefined') {
+      try {
+        return sanitizeOwnerFilterValue(window.localStorage.getItem(OWNER_FILTER_STORAGE_KEY));
+      } catch {}
+    }
+    return OWNER_FILTER_ALL;
+  });
+  const setFilterOwner = (value: string) => {
+    const next = sanitizeOwnerFilterValue(value);
+    setFilterOwnerState(next);
+    if (typeof window !== 'undefined') {
+      try {
+        window.localStorage.setItem(OWNER_FILTER_STORAGE_KEY, next);
+      } catch {}
+    }
+  };
   const [filterPriority, setFilterPriority] = useState<string>('ALL');
   const [searchQuery, setSearchQuery] = useState('');
   const [savedView, setSavedView] = useState<'MINE' | 'ALL'>('ALL');
@@ -470,10 +506,23 @@ export default function DealsKanbanTab({
     }
   };
 
-  const handleStageChange = async (dealId: string, targetStageId: string) => {
+  /** Trava por proprietário: o cartão só arrasta e a etapa só muda se o usuário pode editar este negócio. */
+  const canEditThisDeal = (deal: { ownerId?: string | null } | null | undefined) =>
+    Boolean(canEditDeal) && canEditDealAsOwner(deal, dealEditActor);
+  /** Motivo do bloqueio: primeiro a permissão do perfil, depois a regra de dono. */
+  const dealLockHint = () => (canEditDeal ? DEAL_NOT_OWNER_HINT : DEAL_PROFILE_NO_EDIT_HINT);
+
+  /** true só quando a etapa foi realmente gravada no servidor. */
+  const handleStageChange = async (dealId: string, targetStageId: string): Promise<boolean> => {
+    const target = deals.find((d) => d.id === dealId) || (selectedDeal && selectedDeal.id === dealId ? selectedDeal : null);
+    if (target && !canEditThisDeal(target)) {
+      onShowToast?.(dealLockHint());
+      return false;
+    }
     setUpdatingDealId(dealId);
     try {
-      await onMoveDealStage(dealId, targetStageId);
+      const moved = await onMoveDealStage(dealId, targetStageId);
+      if (moved === false) return false;
       if (selectedDeal && selectedDeal.id === dealId) {
         const res = await fetch(`/api/deals/${dealId}`);
         if (res.ok) {
@@ -481,6 +530,9 @@ export default function DealsKanbanTab({
           setDealTimeline(json.data?.timeline || []);
         }
       }
+      return true;
+    } catch {
+      return false; // falha de rede ou erro já avisado: mantém a etapa anterior
     } finally {
       setUpdatingDealId(null);
     }
@@ -556,6 +608,23 @@ export default function DealsKanbanTab({
     ])
   );
 
+  // Filtro "Proprietário do negócio": usuários do sistema (RBAC ativos) + proprietários presentes nos negócios.
+  const currentOwnerUser = useMemo(
+    () =>
+      currentOwnerName || currentOwnerId
+        ? { id: currentOwnerId || '', name: currentOwnerName || '', email: currentOwnerEmail || null }
+        : null,
+    [currentOwnerId, currentOwnerName, currentOwnerEmail]
+  );
+  const ownerFilterOptions = useMemo(
+    () => buildOwnerFilterOptions({ users: ownerOptions, deals, currentUser: currentOwnerUser }),
+    [ownerOptions, deals, currentOwnerUser]
+  );
+  const ownerFilterCtx = useMemo(
+    () => ({ currentUser: currentOwnerUser, users: ownerOptions }),
+    [currentOwnerUser, ownerOptions]
+  );
+
   const normDealStr = (v: unknown) =>
     String(v ?? '')
       .normalize('NFD')
@@ -580,7 +649,7 @@ export default function DealsKanbanTab({
         return false;
       }
       if (filterRottingOnly && !d.isRotting) return false;
-      if (filterOwner !== 'ALL' && !ownerMatches(d.ownerName || 'Marcelo Lopes Mira', filterOwner)) {
+      if (filterOwner !== 'ALL' && !dealMatchesOwnerFilter(d, filterOwner, ownerFilterCtx)) {
         return false;
       }
       if (filterPriority !== 'ALL') {
@@ -927,7 +996,14 @@ export default function DealsKanbanTab({
           </label>
 
           {[
-            { id: 'owner', label: 'Proprietário do negócio', active: filterOwner !== 'ALL' },
+            {
+              id: 'owner',
+              label:
+                filterOwner !== 'ALL'
+                  ? `Proprietário do negócio: ${ownerFilterLabel(filterOwner, ownerFilterOptions)}`
+                  : 'Proprietário do negócio',
+              active: filterOwner !== 'ALL',
+            },
             { id: 'created', label: 'Data de criação', active: filterCreatedRange !== 'ALL' },
             { id: 'activity', label: 'Data da última atividade', active: filterActivityRange !== 'ALL' },
             { id: 'close', label: 'Data de fechamento', active: filterCloseRange !== 'ALL' },
@@ -947,9 +1023,18 @@ export default function DealsKanbanTab({
               </button>
               {openChip === chip.id && chip.id === 'owner' && (
                 <div className="absolute z-30 mt-1 w-56 rounded-[6px] border border-[#cbd6e2] bg-white shadow-lg p-1">
-                  <button type="button" className="w-full text-left px-2 py-1.5 text-xs hover:bg-[#f5f8fa] cursor-pointer" onClick={() => { setFilterOwner('ALL'); setOpenChip(null); }}>Todos</button>
-                  {availableOwners.map((owner) => (
-                    <button key={owner} type="button" className="w-full text-left px-2 py-1.5 text-xs hover:bg-[#f5f8fa] cursor-pointer" onClick={() => { setFilterOwner(owner); setOpenChip(null); }}>{owner}</button>
+                  <button type="button" onClick={() => { setFilterOwner('ALL'); setOpenChip(null); }} className={`w-full text-left px-2 py-1.5 text-xs hover:bg-[#f5f8fa] cursor-pointer ${filterOwner === 'ALL' ? 'font-semibold text-[#0091ae]' : ''}`}>Todos</button>
+                  {ownerFilterOptions.filter((o) => o.value !== 'ALL').map((option) => (
+                    <button
+                      key={option.value}
+                      type="button"
+                      data-testid={`deals-owner-filter-${option.value}`}
+                      aria-pressed={filterOwner === option.value}
+                      className={`w-full text-left px-2 py-1.5 text-xs hover:bg-[#f5f8fa] cursor-pointer ${filterOwner === option.value ? 'font-semibold text-[#0091ae]' : ''} ${option.value === OWNER_FILTER_NONE ? 'border-t border-[#eaf0f6] mt-1 pt-2' : ''}`}
+                      onClick={() => { setFilterOwner(option.value); setOpenChip(null); }}
+                    >
+                      {option.label}
+                    </button>
                   ))}
                 </div>
               )}
@@ -1095,8 +1180,12 @@ export default function DealsKanbanTab({
                         return (
                           <div
                             key={deal.id}
-                            draggable
+                            draggable={canEditThisDeal(deal)}
                             onDragStart={(e) => {
+                              if (!canEditThisDeal(deal)) {
+                                e.preventDefault();
+                                return;
+                              }
                               setDraggingDealId(deal.id);
                               e.dataTransfer.setData('text/plain', deal.id);
                             }}
@@ -1105,7 +1194,9 @@ export default function DealsKanbanTab({
                               setDragOverStageId(null);
                             }}
                             data-testid="deals-kanban-card"
-                            className={`group relative bg-white rounded-md px-2.5 py-2 border border-[#dfe3eb] shadow-xs hover:shadow-sm transition cursor-grab active:cursor-grabbing ${
+                            data-owner-locked={canEditThisDeal(deal) ? undefined : 'true'}
+                            title={canEditThisDeal(deal) ? undefined : dealLockHint()}
+                            className={`group relative bg-white rounded-md px-2.5 py-2 border border-[#dfe3eb] shadow-xs hover:shadow-sm transition ${canEditThisDeal(deal) ? 'cursor-grab active:cursor-grabbing' : 'cursor-default'} ${
                               isUpdating ? 'opacity-60 pointer-events-none' : ''
                             }`}
                           >
@@ -1119,6 +1210,11 @@ export default function DealsKanbanTab({
                                 <h4 className="text-[12px] font-semibold text-[#0091ae] hover:underline leading-[1.25] line-clamp-2 break-words">
                                   {deal.title}
                                 </h4>
+                                {typeof deal.customProperties?.sourceDealId === 'string' && (
+                                  <p className="mt-0.5 text-[10px] text-[#7c98b6] truncate" title={`Negócio original: ${String(deal.customProperties?.sourceDealTitle || deal.customProperties.sourceDealId)}`}>
+                                    Ref. negócio original (valor e proposta ficam lá)
+                                  </p>
+                                )}
                               </button>
                               <Clock
                                 className="w-3.5 h-3.5 mt-px shrink-0 text-[#7c98b6]"
@@ -1214,6 +1310,8 @@ export default function DealsKanbanTab({
                                       Mudar etapa
                                       <select
                                         aria-label={`Mudar estágio de ${deal.title}`}
+                                        disabled={!canEditThisDeal(deal)}
+                                        title={!canEditThisDeal(deal) ? dealLockHint() : undefined}
                                         value={deal.stageId}
                                         onChange={(e) => handleStageChange(deal.id, e.target.value)}
                                         className="mt-1 w-full text-[11px] border border-[#cbd6e2] rounded px-1 py-0.5"
@@ -1316,6 +1414,8 @@ export default function DealsKanbanTab({
                       <td className="py-2.5 px-3">
                         <select
                           aria-label={`Etapa de ${deal.title}`}
+                          disabled={!canEditThisDeal(deal)}
+                          title={!canEditThisDeal(deal) ? dealLockHint() : undefined}
                           value={deal.stageId}
                           onChange={(e) => handleStageChange(deal.id, e.target.value)}
                           className="px-2 py-1 rounded border border-slate-300 bg-white text-accent text-xs"
@@ -2025,6 +2125,7 @@ export default function DealsKanbanTab({
               : undefined
           }
           canEditDeal={canEditDeal}
+          dealEditActor={dealEditActor}
           canDeleteDeal={Boolean(canDeleteDeal && onDeleteDeal)}
           canSendEmail={canSendEmail}
           ownerOptions={(() => {

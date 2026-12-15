@@ -73,6 +73,8 @@ export default function DealInlineProperty({
     } catch (err) {
       setStatus('error');
       setError(err instanceof Error ? err.message : 'Não foi possível salvar.');
+      // Seleção: volta para o valor anterior (ex.: etapa recusada com 403 DEAL_NOT_OWNER).
+      if (kind === 'select') setDraft(editValue);
     }
   };
 
@@ -168,7 +170,7 @@ export default function DealInlineProperty({
         <a
           href={href}
           target="_blank"
-          rel="noreferrer"
+          rel="noopener noreferrer"
           className="inline-flex items-center gap-1 text-xs font-semibold text-sky-700 hover:underline break-all"
         >
           <span className="break-all">{displayValue}</span>

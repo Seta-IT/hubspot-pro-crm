@@ -1067,6 +1067,16 @@ export interface ErpProposalGcExportState {
   status: 'PENDING' | 'SYNCED' | 'FAILED' | 'SKIPPED';
   /** Id do orçamento no GestãoClick. Ausente até o primeiro POST. */
   orcamentoId?: string | null;
+  /** Cliente resolvido no GC. Ausente quando a exportação não chegou a resolver. */
+  clienteId?: string | null;
+  clienteMetodo?: 'comp-gc' | 'cnpj' | 'nome' | null;
+  /** De/para quando o número do STI-hub não pôde ser o código do GC. */
+  codeMap?: {
+    stiCode: string;
+    gcCode: string | null;
+    gcId: string | null;
+    conflitoNumero: boolean;
+  } | null;
   attempts: number;
   nextRetryAt?: string | null;
   lastAttemptAt?: string | null;

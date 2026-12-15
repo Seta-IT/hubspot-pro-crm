@@ -176,7 +176,18 @@ import { cleanTrashReason, isTicketTrashed } from './setadesk-trash';
 import { assertUniquePipelineMailbox } from '../api/setadesk-pipeline-guards';
 import { omitMaskedTicketOverwrite } from '../app/lib/setadesk-ticket-search';
 import type { SetaDeskPipeline } from './types';
-import { applySalesPipelineStageMigration } from '../modules/deals/sales-pipeline-stages';
+import {
+  CLOSED_CARD_ID_PREFIX,
+  applyUnifiedPipelinesMigration,
+  closedDealSourceId,
+  ensureClosedDealCard,
+  isClosedPipelineEntryBlocked,
+  isFirstWonTransition,
+  protectClosedDealPatch,
+  sanitizeClientDealCustomProperties,
+  type EnsureClosedDealCardResult,
+} from '../modules/deals/unified-pipelines';
+import { sanitizeJournalDeal } from '../modules/deals/deal-proposal-fields';
 import { deriveServerTotpSecret, isTotpPairingPinnedByServer, unsealIamRecord } from './iam-security';
 import { SALES_AGENT_SERVICE_ID } from '../app/lib/service-account';
 import type { StiHubServiceAccountRecord } from './types';
@@ -214,6 +225,7 @@ export function buildDefaultSalesAgentServiceAccount(): StiHubServiceAccountReco
     allowedOperations: [
       'GET /api/erp/proposals',
       'POST /api/erp/proposals',
+      'PATCH /api/erp/proposals/:id (propostas criadas pela conta ou vindas do GestãoClick; situação/aprovação; desconto até 10%)',
       'GET /api/erp/proposals/:id',
       'GET /api/erp/proposals/:id/acceptance-status',
       'GET /api/companies',
@@ -1032,7 +1044,7 @@ export class CrmRepository {
         const parsed = JSON.parse(raw) as CrmDatabaseState;
         this.state = this.hydrateParsedState(parsed);
         this.lastLoadedMtimeMs = stat.mtimeMs;
-        const salesStagesMigrated = applySalesPipelineStageMigration(this.state).applied;
+        const salesStagesMigrated = applyUnifiedPipelinesMigration(this.state).applied;
         const needsContactBackfill = (parsed.contacts || []).some(
           (c) => !c.ownerName || !c.buyingRole
         );
@@ -1394,7 +1406,7 @@ export class CrmRepository {
         this.state = this.hydrateParsedState(parsed);
         this.persistPath = candidatePath;
         this.lastLoadedMtimeMs = stat.mtimeMs;
-        if (applySalesPipelineStageMigration(this.state).applied) {
+        if (applyUnifiedPipelinesMigration(this.state).applied) {
           this.save();
         }
       }
@@ -1718,7 +1730,32 @@ export class CrmRepository {
       : incomingContacts;
     upsertCollection(this.state.contacts, contactsForUpsert, deletedContacts);
     upsertCollection(this.state.pipelines, journal.upsertedPipelines);
-    upsertCollection(this.state.deals, this.canonicalizeJournalIds(this.state.deals, journal.upsertedDeals), deletedDeals);
+    // CISO 14/12 (CSR-4 + CSR-9, encadeados): o journal do navegador não cria ids deal-fechado-*,
+    // não forja nem apaga o vínculo do card (sourceDealId etc.), não dá valor/proposta/outro funil a
+    // um card do servidor (protectClosedDealPatch) e edita número/link da proposta só se válidos,
+    // sem nunca trocar o vínculo proposalId (sanitizeJournalDeal). As duas proteções valem em toda gravação via journal.
+    const dealsIncomingRaw = this.canonicalizeJournalIds(this.state.deals, journal.upsertedDeals);
+    const dealsIncoming = Array.isArray(dealsIncomingRaw)
+      ? dealsIncomingRaw.flatMap((d) => {
+          if (!d || typeof d !== 'object' || typeof d.id !== 'string') return [];
+          const current = this.state.deals.find((x) => x.id === d.id);
+          if (!current) {
+            if (d.id.trim().toLowerCase().startsWith(CLOSED_CARD_ID_PREFIX)) return [];
+            // Negócio novo pelo journal não nasce no funil Negócios Fechados (só o servidor abre card).
+            if (isClosedPipelineEntryBlocked(this.state.pipelines, d as unknown as Record<string, unknown>, null)) return [];
+            const fresh = { ...d, customProperties: sanitizeClientDealCustomProperties(null, d.customProperties as Record<string, unknown> | undefined) };
+            return [sanitizeJournalDeal(fresh as unknown as Record<string, unknown>, undefined) as unknown as Deal];
+          }
+          const protectedPatch = protectClosedDealPatch(current, d);
+          return [
+            sanitizeJournalDeal(
+              protectedPatch as unknown as Record<string, unknown>,
+              current as unknown as Record<string, unknown>
+            ) as unknown as Deal,
+          ];
+        })
+      : dealsIncomingRaw;
+    upsertCollection(this.state.deals, dealsIncoming, deletedDeals);
     if (!this.state.serviceTickets) this.state.serviceTickets = [];
     upsertCollection(this.state.serviceTickets, journal.upsertedTickets, deletedTickets);
     if (!this.state.webForms) this.state.webForms = [];
@@ -1922,6 +1959,9 @@ export class CrmRepository {
         }
       }
     }
+    // Funis unificados (Vendas/Locação 9 etapas + Negócios Fechados): também no caminho Postgres
+    // (crm_state_v1). Idempotente; se mudar algo, a próxima gravação da requisição persiste.
+    applyUnifiedPipelinesMigration(cloned);
     this.state = cloned;
     this.save();
   }
@@ -2604,6 +2644,19 @@ export class CrmRepository {
       }
     }
     assertNewRecordId(this.state.deals, input.id, 'DEAL_ID_CONFLICT', 'um negócio'); // Pacote J (A1)
+    // CISO 14/12 (CSR-4): o espaço de ids deal-fechado-* é do servidor (card idempotente por
+    // sourceDealId); o cliente não "pré-registra" o card de outro negócio.
+    if (typeof input.id === 'string' && input.id.trim().toLowerCase().startsWith(CLOSED_CARD_ID_PREFIX)) {
+      throw new RecordIdConflictError('DEAL_ID_CONFLICT', 'Este identificador é reservado ao sistema.');
+    }
+    input = {
+      ...input,
+      customProperties: sanitizeClientDealCustomProperties(null, input.customProperties as Record<string, unknown> | undefined),
+    };
+    // CISO 14/12 (CSR-4): o funil Negócios Fechados só recebe o card aberto pelo servidor no ganho.
+    if (isClosedPipelineEntryBlocked(this.state.pipelines, input as unknown as Record<string, unknown>, null)) {
+      throw new RecordIdConflictError('DEAL_PIPELINE_RESERVED', 'O funil Negócios Fechados é preenchido só pelo sistema, no ganho do negócio.');
+    }
     const now = new Date().toISOString();
     const defaultPipeline = this.state.pipelines[0];
     const matchedPipeForStage = input.stageId
@@ -2695,11 +2748,13 @@ export class CrmRepository {
     return deal;
   }
 
-  updateDeal(id: string, patch: Partial<Deal>): Deal | null {
+  updateDeal(id: string, patchIn: Partial<Deal>): Deal | null {
     const idx = this.state.deals.findIndex((d) => d.id === id);
     if (idx === -1) return null;
 
     const existing = this.state.deals[idx];
+    // CISO 14/12 (CSR-4): vínculo do card (sourceDealId etc.) e campos do card do servidor são do servidor.
+    const patch = protectClosedDealPatch(existing, patchIn);
     const now = new Date().toISOString();
     const stageChanged = Boolean(patch.stageId && patch.stageId !== existing.stageId);
 
@@ -2812,6 +2867,11 @@ export class CrmRepository {
       });
     }
 
+    if (isFirstWonTransition(existing, updated, this.state.pipelines)) {
+      // Primeira ida para Ganho (Vendas/Locação): abre o card em Negócios Fechados (idempotente).
+      this.openClosedDealCard(updated);
+    }
+
     try {
       const { syncProposalFollowupOnDealChange } = require('../modules/deals/proposal-followup-service') as typeof import('../modules/deals/proposal-followup-service');
       syncProposalFollowupOnDealChange(this, existing, updated);
@@ -2821,6 +2881,38 @@ export class CrmRepository {
 
     this.save();
     return updated;
+  }
+
+  /**
+   * Garante o card em Negócios Fechados de um negócio que está na etapa de ganho (Vendas/Locação).
+   * Idempotente por sourceDealId. Usado após a aprovação da proposta (afterProposalOutcome), que
+   * pode criar o negócio já em Ganho sem passar por updateDeal. null se não está ganho/fora do escopo.
+   */
+  ensureClosedDealCardForWonDeal(dealId: string): EnsureClosedDealCardResult | null {
+    const deal = this.state.deals.find((d) => d.id === dealId);
+    if (!deal) return null;
+    const stage = this.getPipelineById(deal.pipelineId)?.stages.find((s) => s.id === deal.stageId);
+    if (!stage?.isWon) return null;
+    const res = this.openClosedDealCard(deal);
+    if (res?.created) this.save();
+    return res;
+  }
+
+  private openClosedDealCard(source: Deal): EnsureClosedDealCardResult | null {
+    const res = ensureClosedDealCard(this.state, source);
+    if (res?.created) {
+      this.createTimelineEvent({
+        type: "STAGE_CHANGE",
+        title: "Card aberto em Negócios Fechados",
+        body: `O negócio "${source.title}" foi ganho e ganhou um card de pós-venda em Negócios Fechados (${res.card.id}). Valor, MRR e proposta continuam neste negócio.`,
+        contactId: source.contactId,
+        companyId: source.companyId,
+        dealId: source.id,
+        actor: source.ownerName || "Sistema STI-hub",
+        metadata: { closedDealCardId: res.card.id, closedDealStageId: res.card.stageId },
+      });
+    }
+    return res;
   }
 
   deleteDeal(id: string): boolean {
@@ -2847,7 +2939,13 @@ export class CrmRepository {
     let list = [...this.state.timelineEvents];
     if (filters?.contactId) list = list.filter((e) => e.contactId === filters.contactId);
     if (filters?.companyId) list = list.filter((e) => e.companyId === filters.companyId);
-    if (filters?.dealId) list = list.filter((e) => e.dealId === filters.dealId);
+    if (filters?.dealId) {
+      // Negócios Fechados: o card mostra o histórico do negócio de origem por referência
+      // (sourceDealId), sem copiar atividades.
+      const card = this.state.deals.find((d) => d.id === filters.dealId);
+      const sourceId = closedDealSourceId(card);
+      list = list.filter((e) => e.dealId === filters.dealId || (sourceId !== null && e.dealId === sourceId));
+    }
     if (filters?.type) list = list.filter((e) => e.type === filters.type);
     return list.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
   }
@@ -5603,6 +5701,9 @@ export class CrmRepository {
       getProposal: (id) => this.ensureErp().proposals.find((p) => p.id === id) || null,
       listProposals: () => this.listProposals(),
       lookupsFor: (proposal) => ({
+        // A fila automática não consulta o GestãoClick. produto_id e servico_id
+        // só entram na carga do CLI, depois do GET que confirma o item.
+        // Sem itemLinks, o orçamento da fila sai com nome e valor.
         clienteId: gestaoClickClienteId(proposal, proposal.companyId ? this.getCompanyById(proposal.companyId) : undefined),
         catalog: this.ensureErp().catalog || [],
       }),

@@ -16,9 +16,31 @@ import {
   planInitialGcExport,
   proposalCameFromGestaoClick,
   reprocessProposalGcExports,
+  applyGcExportPreview,
+  assertGcApiHttps,
+  assessGcNumeroConflict,
+  buildGcExportPreview,
+  createGcExportLookupCache,
+  acquireGcExportLock,
+  decideGcOrcamentoWrite,
+  GcReadIndeterminate,
+  openExclusiveNoFollow,
+  parseGcExportCliArgs,
+  readTrustedProofs,
+  readTrustedPending,
+  gcProofKey,
+  stripStiHubRefs,
+  hasExactStiHubRef,
+  resolveListedOrcamentoHits,
+  sealGcExportResult,
+  resolveGcClienteForProposal,
+  resolveGcItemForExport,
+  resolveGcItemsForProposal,
   runProposalGcExport,
   runProposalGcExportCli,
   sanitizeGcExportMessage,
+  writeGcExportResultFile,
+  type GcExportDirectory,
   setProposalGcExportAutoFlush,
   type ProposalGcExportStore,
 } from '../src/modules/erp/proposal-gc-export';
@@ -128,8 +150,9 @@ test('mapeamento STI-hub → orçamento GC, com nota interna só em observacoes_
   assert.equal(payload.intervalo_dias, 30);
   assert.equal(payload.loja_id, GC_EXPORT_EMITTER.lojaId);
   assert.equal(payload.nome_loja, 'Matriz');
-  assert.equal(GC_EXPORT_EMITTER.cnpj, '14.806.925/0001-32');
-  assert.equal(payload.observacoes_interna, SECRET);
+  assert.equal(GC_EXPORT_EMITTER.cnpj, '09.449.088/0001-06');
+  assert.match(String(payload.observacoes_interna), /\[STI-hub ref: prop-sti-4745\]/);
+  assert.equal(String(payload.observacoes_interna).includes(SECRET), true);
   assert.equal(payload.introducao, 'Introdução comercial');
   assert.match(String(payload.observacoes), /Observação ao cliente/);
   assert.match(String(payload.observacoes), /Cláusula técnica/);
@@ -137,10 +160,10 @@ test('mapeamento STI-hub → orçamento GC, com nota interna só em observacoes_
   assert.equal(String(payload.introducao).includes(SECRET), false);
   const produtos = payload.produtos as Array<{ produto: Record<string, unknown> }>;
   const servicos = payload.servicos as Array<{ servico: Record<string, unknown> }>;
-  assert.equal(produtos[0].produto.produto_id, '101');
+  assert.equal(produtos[0].produto.produto_id, undefined);
   assert.equal(produtos[0].produto.detalhes, 'porta 24');
   assert.equal(produtos[0].produto.nome_produto, 'Switch');
-  assert.equal(servicos[0].servico.servico_id, '900');
+  assert.equal(servicos[0].servico.servico_id, undefined);
   assert.equal(servicos[0].servico.detalhes, 'no térreo');
   assert.equal(JSON.stringify(payload).includes('dealId'), false);
   assert.equal(mapProposalStatusToGcSituacao('CONCRETIZADA'), 'Concretizado');
@@ -198,7 +221,8 @@ test('criar e salvar enfileira, grava o id e o segundo envio é PUT; falha não 
   };
   const transport = async (req: { method: 'POST' | 'PUT'; path: string; body: Record<string, unknown> }) => {
     calls.push({ method: req.method, path: req.path });
-    assert.equal(req.body.observacoes_interna, SECRET);
+    assert.match(String(req.body.observacoes_interna), new RegExp(`^${SECRET}\\n\\[STI-hub ref: ${created.id}\\]$`));
+    assert.equal(String(req.body.observacoes || '').includes('STI-hub ref'), false);
     assert.equal(String(req.body.observacoes || '').includes(SECRET), false);
     if (req.method === 'POST') return { ok: true, status: 201, id: '88001', message: 'criado' };
     return { ok: true, status: 200, id: '88001', message: 'atualizado' };
@@ -334,4 +358,740 @@ test('marcador na tabela só atualiza o JSON da exportação', async () => {
   assert.equal(calls[0].params[0], 'prop-sti-4745');
   assert.equal(calls[0].params[1], '88001');
   assert.equal(calls[0].sql.includes('DELETE'), false);
+});
+
+function directoryFrom(seed: {
+  clientes?: Array<{ id: string; nome: string; cnpjDigits?: string }>;
+  orcamentos?: Array<{ id: string; codigo: string; clienteId: string | null }>;
+  counts?: { getCliente: number; cnpj: number; nome: number; orcamento: number };
+}): GcExportDirectory {
+  const counts = seed.counts || { getCliente: 0, cnpj: 0, nome: 0, orcamento: 0 };
+  seed.counts = counts;
+  const clientes = seed.clientes || [];
+  return {
+    async getCliente(id) {
+      counts.getCliente += 1;
+      return clientes.find((cliente) => cliente.id === id) ? { id, nome: clientes.find((cliente) => cliente.id === id)!.nome, cnpjDigits: clientes.find((cliente) => cliente.id === id)!.cnpjDigits || '' } : null;
+    },
+    async findClientesByCnpj(digits) {
+      counts.cnpj += 1;
+      return clientes.filter((cliente) => cliente.cnpjDigits === digits).map((cliente) => ({ id: cliente.id, nome: cliente.nome, cnpjDigits: cliente.cnpjDigits || '' }));
+    },
+    async findClientesByNome() {
+      counts.nome += 1;
+      return clientes.map((cliente) => ({ id: cliente.id, nome: cliente.nome, cnpjDigits: cliente.cnpjDigits || '' }));
+    },
+    async findOrcamentoByCodigo(codigo) {
+      counts.orcamento += 1;
+      const found = (seed.orcamentos || []).find((orcamento) => orcamento.codigo === codigo);
+      return found ? { id: found.id, codigo: found.codigo, clienteId: found.clienteId } : null;
+    },
+    async findOrcamentoByCodigoECliente(codigo, clienteId) {
+      const found = (seed.orcamentos || []).find((orcamento) => orcamento.codigo === codigo && orcamento.clienteId === clienteId);
+      return found ? { id: found.id, codigo: found.codigo, clienteId: found.clienteId } : null;
+    },
+    async findOrcamentosDaProposta() {
+      return [];
+    },
+    async getOrcamento(id) {
+      const found = (seed.orcamentos || []).find((orcamento) => orcamento.id === id);
+      return found ? { id: found.id, codigo: found.codigo, clienteId: found.clienteId } : null;
+    },
+    getProduto: async () => null,
+    getServico: async () => null,
+    findProdutosByCodigo: async () => [],
+    findServicosByCodigo: async () => [],
+    findProdutosByCodigoBarra: async () => [],
+    findProdutosByNome: async () => [],
+    findServicosByNome: async () => [],
+  };
+}
+
+test('resolvedor de cliente_id: comp-gc confirmado, CNPJ, nome exato, cache e não encontrado', async () => {
+  const counts = { getCliente: 0, cnpj: 0, nome: 0, orcamento: 0 };
+  const directory = createGcExportLookupCache(directoryFrom({
+    counts,
+    clientes: [
+      { id: '55', nome: 'Cliente Exemplo LTDA', cnpjDigits: '00000000000191' },
+      { id: '70', nome: 'Outra Empresa', cnpjDigits: '11222333000181' },
+    ],
+  }));
+  const byCompany = await resolveGcClienteForProposal({ companyId: 'comp-gc-55', companyName: 'Ignorado', companyCnpj: '' }, null, directory);
+  assert.deepEqual(byCompany, { clienteId: '55', metodo: 'comp-gc', motivo: null });
+  await resolveGcClienteForProposal({ companyId: 'comp-gc-55', companyName: 'Ignorado' }, null, directory);
+  assert.equal(counts.getCliente, 1, 'o GET /clientes/55 entra no cache da execução');
+
+  const byCnpj = await resolveGcClienteForProposal(
+    { companyId: 'comp-local', companyName: 'Nome diferente', companyCnpj: '11.222.333/0001-81' },
+    null,
+    directory
+  );
+  assert.deepEqual(byCnpj, { clienteId: '70', metodo: 'cnpj', motivo: null });
+  await resolveGcClienteForProposal({ companyId: null, companyName: 'x', companyCnpj: '11222333000181' }, null, directory);
+  assert.equal(counts.cnpj, 1);
+
+  const nomeAntes = counts.nome;
+  const unconfirmed = await resolveGcClienteForProposal(
+    { companyId: 'comp-gc-999', companyName: 'Cliente Exemplo Ltda', companyCnpj: '' },
+    null,
+    directory
+  );
+  assert.equal(unconfirmed.motivo, 'cliente_nao_encontrado');
+  assert.equal(counts.nome, nomeAntes, 'comp-gc não confirmado não cai no nome');
+  const cnpjDiferente = await resolveGcClienteForProposal(
+    { companyId: null, companyName: 'Cliente Exemplo Ltda', companyCnpj: '99.999.999/0001-99' },
+    null,
+    directory
+  );
+  assert.equal(cnpjDiferente.motivo, 'cliente_nao_encontrado');
+  const byName = await resolveGcClienteForProposal(
+    { companyId: null, companyName: 'Cliente Exemplo Ltda', companyCnpj: '' },
+    { name: 'Cliente Exemplo LTDA', cnpj: '' },
+    directory
+  );
+  assert.deepEqual(byName, { clienteId: '55', metodo: 'nome', motivo: null });
+  const byCompanyRecord = await resolveGcClienteForProposal(
+    { companyId: 'comp-local', companyName: 'Nome da proposta', companyCnpj: '' },
+    { name: 'Nome da proposta', cnpj: '11.222.333/0001-81' },
+    directory
+  );
+  assert.equal(byCompanyRecord.clienteId, '70');
+  assert.equal(byCompanyRecord.metodo, 'cnpj');
+  const partial = await resolveGcClienteForProposal({ companyId: null, companyName: 'Cliente Exemplo', companyCnpj: '' }, null, directory);
+  assert.equal(partial.motivo, 'cliente_nao_encontrado');
+  const missing = await resolveGcClienteForProposal({ companyId: null, companyName: 'Ninguém', companyCnpj: '99.999.999/0001-99' }, null, directory);
+  assert.equal(missing.motivo, 'cliente_nao_encontrado');
+  assert.equal(missing.clienteId, null);
+});
+
+test('conflito de número: outro cliente não força o código e o de/para fica no gestaoClickExport', async () => {
+  const directory = directoryFrom({
+    clientes: [{ id: '55', nome: 'Cliente Exemplo LTDA', cnpjDigits: '00000000000191' }],
+    orcamentos: [{ id: 'gc-old', codigo: '4745', clienteId: '99' }],
+  });
+  const conflict = await assessGcNumeroConflict('4745', '55', null, directory);
+  assert.deepEqual(conflict, { conflito: true, existingId: null });
+  const same = await assessGcNumeroConflict('4745', '99', null, directory);
+  assert.deepEqual(same, { conflito: false, existingId: 'gc-old' });
+
+  const payload = buildGcOrcamentoPayload(proposal({ id: 'prop-sti-4745', code: '4745' }), { clienteId: '55', omitCodigo: true });
+  assert.equal(payload.codigo, undefined);
+  assert.equal(payload.cliente_id, '55');
+  assert.equal(payload.loja_id, '118887');
+  assert.equal(String(payload.observacoes_interna).includes(SECRET), true);
+  assert.equal(String(payload.observacoes).includes(SECRET), false);
+
+  const rows = await buildGcExportPreview([proposal({ id: 'prop-sti-4745', code: '4745', companyId: 'comp-gc-55' })], directory);
+  assert.equal(rows[0].conflitoNumero, true);
+  assert.equal(rows[0].acao, 'CREATE');
+  assert.equal(rows[0].clienteId, '55');
+  assert.equal(rows[0].metodo, 'comp-gc');
+  assert.equal(rows[0].pulada, false);
+
+  const sent: Array<Record<string, unknown>> = [];
+  const results = await applyGcExportPreview(rows, [proposal({ id: 'prop-sti-4745', code: '4745', companyId: 'comp-gc-55' })], {
+    transport: async (req) => {
+      sent.push(req.body);
+      return { ok: true, status: 201, id: '88010', codigo: '4750', message: 'criado' };
+    },
+  });
+  assert.equal(results[0].action, 'SYNCED');
+  assert.equal(sent[0].codigo, undefined);
+  assert.equal(sent[0].cliente_id, '55');
+  assert.deepEqual(results[0].state?.codeMap, {
+    stiCode: '4745',
+    gcCode: '4750',
+    gcId: '88010',
+    conflitoNumero: true,
+  });
+});
+
+test('--exclude pula os códigos e o dry-run mostra cliente, método e motivo', async () => {
+  const directory = directoryFrom({
+    clientes: [{ id: '55', nome: 'Cliente Exemplo LTDA', cnpjDigits: '00000000000191' }],
+  });
+  const list = [
+    proposal({ id: 'p-4726', code: '4726', companyId: 'comp-gc-55' }),
+    proposal({ id: 'p-4745', code: '4745', companyId: 'comp-gc-55' }),
+    proposal({ id: 'p-gc', code: '4700', companyId: 'comp-gc-55' }),
+  ];
+  list[2].id = 'prop-gc-4700';
+  const rows = await buildGcExportPreview(list, directory, { exclude: new Set(['4726', '4730', '4732', '4720']) });
+  const excluded = rows.find((row) => row.code === '4726');
+  assert.equal(excluded?.pulada, true);
+  assert.equal(excluded?.motivo, 'exclude');
+  assert.equal(excluded?.acao, 'SKIP');
+  const kept = rows.find((row) => row.code === '4745');
+  assert.equal(kept?.pulada, false);
+  assert.equal(kept?.clienteId, '55');
+  assert.equal(kept?.metodo, 'comp-gc');
+  assert.equal(kept?.conflitoNumero, false);
+  assert.equal(rows.find((row) => row.id === 'prop-gc-4700')?.motivo, 'origem GestãoClick');
+
+  const only = await buildGcExportPreview(list, directory, { only: new Set(['4745']) });
+  assert.equal(only.find((row) => row.code === '4726')?.motivo, 'fora de --only');
+  assert.equal(only.find((row) => row.code === '4745')?.pulada, false);
+
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gc-export-exclude-'));
+  const file = path.join(dir, 'propostas.json');
+  fs.writeFileSync(file, JSON.stringify(list));
+  let fetchCalls = 0;
+  const original = globalThis.fetch;
+  globalThis.fetch = (async () => {
+    fetchCalls += 1;
+    return new Response('{}', { status: 200 });
+  }) as typeof fetch;
+  try {
+    const code = await runProposalGcExportCli(['--dry-run', '--file', file, '--exclude', '4726,4730,4732,4720'], { directory });
+    assert.equal(code, 0);
+    assert.equal(fetchCalls, 0);
+  } finally {
+    globalThis.fetch = original;
+  }
+});
+
+test('produto e serviço: id confirmado, código, nome e item sem vínculo', async () => {
+  const counts = { produto: 0, servico: 0, codigo: 0 };
+  const raw: GcExportDirectory = {
+    ...directoryFrom({ clientes: [{ id: '55', nome: 'Cliente Exemplo LTDA', cnpjDigits: '00000000000191' }] }),
+    async getProduto(id) {
+      counts.produto += 1;
+      return id === '900' ? { id: '900', nome: 'Switch', codigo: 'SW-1', codigoBarra: '7891234567895' } : null;
+    },
+    async getServico(id) {
+      counts.servico += 1;
+      return id === '44' ? { id: '44', nome: 'Instalação', codigo: 'INST', codigoBarra: '' } : null;
+    },
+    async findProdutosByCodigo(codigo) {
+      counts.codigo += 1;
+      return codigo === 'SW-2' ? [{ id: '901', nome: 'Switch 2', codigo: 'SW-2', codigoBarra: '' }] : [];
+    },
+    async findProdutosByCodigoBarra(codigo) {
+      return codigo === '7891234567895' ? [{ id: '902', nome: 'Leitor', codigo: 'LEI', codigoBarra: '7891234567895' }] : [];
+    },
+    async findProdutosByNome(nome) {
+      return nome === 'Patch cord' ? [{ id: '903', nome: 'Patch cord', codigo: 'PC', codigoBarra: '' }] : [];
+    },
+    async findServicosByNome() {
+      return [{ id: '45', nome: 'Visita técnica', codigo: 'VIS', codigoBarra: '' }];
+    },
+  };
+  const directory = createGcExportLookupCache(raw);
+  const byId = await resolveGcItemForExport(
+    { id: 'it-sw', sku: 'SW-1', description: 'Switch', itemType: 'PRODUCT', fiscalNature: 'VENDA_EQUIPAMENTO', ncmOrServiceCode: '', quantity: 1, unitPrice: 10, discountPercent: 0, isRecurring: false, totalMonthly: 10 },
+    [{ id: 'cat-1', gestaoClickId: '900', gestaoClickCode: 'SW-1' }],
+    directory
+  );
+  assert.equal(byId.gcId, '900');
+  assert.equal(byId.metodo, 'id');
+  await resolveGcItemForExport(
+    { id: 'it-sw-2', sku: 'SW-1', description: 'Switch', itemType: 'PRODUCT', fiscalNature: 'VENDA_EQUIPAMENTO', ncmOrServiceCode: '', quantity: 1, unitPrice: 10, discountPercent: 0, isRecurring: false, totalMonthly: 10 },
+    [{ id: 'cat-1', gestaoClickId: '900', gestaoClickCode: 'SW-1' }],
+    directory
+  );
+  assert.equal(counts.produto, 1, 'o GET do produto entra no cache');
+
+  const byCode = await resolveGcItemForExport(
+    { id: 'it-code', sku: 'SW-2', description: 'Outro', itemType: 'PRODUCT', fiscalNature: 'VENDA_EQUIPAMENTO', ncmOrServiceCode: '', quantity: 1, unitPrice: 10, discountPercent: 0, isRecurring: false, totalMonthly: 10 },
+    [{ id: 'cat-2', gestaoClickId: '777', gestaoClickCode: 'SW-2' }],
+    directory
+  );
+  assert.equal(byCode.metodo, 'codigo');
+  assert.equal(byCode.gcId, '901');
+  assert.notEqual(byCode.gcId, '777');
+
+  const byBarcode = await resolveGcItemForExport(
+    { id: 'it-bar', sku: 'SEM-CODIGO', description: 'Leitor', itemType: 'PRODUCT', fiscalNature: 'VENDA_EQUIPAMENTO', ncmOrServiceCode: '', quantity: 1, unitPrice: 10, discountPercent: 0, isRecurring: false, totalMonthly: 10 },
+    [{ id: 'cat-3', gestaoClickCode: 'SEM-CODIGO', barcodeEan: '7891234567895' }],
+    directory
+  );
+  assert.equal(byBarcode.metodo, 'codigo_barra');
+  assert.equal(byBarcode.gcId, '902');
+
+  const byName = await resolveGcItemForExport(
+    { id: 'it-nome', sku: 'nao-existe', description: 'Visita Técnica', itemType: 'SERVICE', fiscalNature: 'SERVICO_TECNICO_TI_TELECOM', ncmOrServiceCode: '', quantity: 1, unitPrice: 10, discountPercent: 0, isRecurring: false, totalMonthly: 10 },
+    [],
+    directory
+  );
+  assert.equal(byName.metodo, 'nome');
+  assert.equal(byName.gcId, '45');
+  assert.equal(byName.tipo, 'servico');
+
+  const missing = await resolveGcItemForExport(
+    { id: 'it-miss', sku: '101', description: 'Sem cadastro', itemType: 'PRODUCT', fiscalNature: 'VENDA_EQUIPAMENTO', ncmOrServiceCode: '', quantity: 1, unitPrice: 10, discountPercent: 0, isRecurring: false, totalMonthly: 10 },
+    [],
+    directory
+  );
+  assert.equal(missing.motivo, 'item_sem_vinculo');
+  assert.equal(missing.gcId, null);
+
+  const payload = buildGcOrcamentoPayload(proposal({ id: 'prop-itens', companyId: 'comp-gc-55' }), {
+    clienteId: '55',
+    itemLinks: [{ itemId: 'it-1', gcId: null }, { itemId: 'it-2', gcId: '44' }],
+  });
+  const produtos = payload.produtos as Array<{ produto: Record<string, unknown> }>;
+  const servicos = payload.servicos as Array<{ servico: Record<string, unknown> }>;
+  assert.equal(produtos[0].produto.produto_id, undefined);
+  assert.equal(produtos[0].produto.nome_produto, 'Switch');
+  assert.equal(servicos[0].servico.servico_id, '44');
+
+  const preview = await buildGcExportPreview(
+    [proposal({ id: 'prop-itens', code: '4748', companyId: 'comp-gc-55' })],
+    directory
+  );
+  assert.ok(preview[0].itens.some((item) => item.motivo === 'item_sem_vinculo' || item.gcId));
+  const links = await resolveGcItemsForProposal(proposal({ id: 'prop-itens' }), [], directory);
+  assert.ok(links.length >= 1);
+});
+
+test('rodar de novo não duplica: PUT só com prova da carga anterior', async () => {
+  const created: Array<{ id: string; codigo: string; clienteId: string }> = [];
+  const calls: string[] = [];
+  const base = directoryFrom({
+    clientes: [{ id: '55', nome: 'Cliente Exemplo LTDA', cnpjDigits: '00000000000191' }],
+  });
+  const directory: GcExportDirectory = {
+    ...base,
+    async findOrcamentoByCodigoECliente(codigo, clienteId) {
+      const found = created.find((orcamento) => orcamento.codigo === codigo && orcamento.clienteId === clienteId);
+      return found ? { id: found.id, codigo: found.codigo, clienteId: found.clienteId } : null;
+    },
+    async getOrcamento(id) {
+      const found = created.find((orcamento) => orcamento.id === id);
+      return found ? { id: found.id, codigo: found.codigo, clienteId: found.clienteId } : null;
+    },
+  };
+  const source = proposal({ id: 'prop-rerun', code: '4749', companyId: 'comp-gc-55' });
+  const rows = await buildGcExportPreview([source], directory);
+  assert.equal(rows[0].acao, 'CREATE');
+  const first = await applyGcExportPreview(rows, [source], {
+    directory,
+    proofs: [],
+    transport: async (req) => {
+      calls.push(req.method);
+      assert.equal(req.method, 'POST');
+      created.push({ id: '88100', codigo: '4749', clienteId: '55' });
+      return { ok: true, status: 201, id: '88100', codigo: '4749', message: 'criado' };
+    },
+  });
+  assert.equal(first[0].action, 'SYNCED');
+  const proved = { proposalId: 'prop-rerun', stiCode: '4749', gcId: '88100', clienteId: '55' };
+  const second = await applyGcExportPreview(rows, [{ ...source, gestaoClickOrcamentoId: 'do-arquivo' }], {
+    directory,
+    proofs: [proved],
+    transport: async (req) => {
+      calls.push(`${req.method} ${req.path}`);
+      assert.equal(req.method, 'PUT');
+      assert.equal(req.path, '/orcamentos/88100');
+      return { ok: true, status: 200, id: '88100', codigo: '4749', message: 'atualizado' };
+    },
+  });
+  assert.equal(second[0].action, 'SYNCED');
+  assert.deepEqual(calls, ['POST', 'PUT /orcamentos/88100']);
+  const hijack = decideGcOrcamentoWrite({
+    provedGcId: null,
+    inputOrcamentoId: 'do-arquivo',
+    clienteId: '55',
+    stiCode: '4749',
+    conflitoNumero: false,
+    codigoConflito: null,
+    proposalId: 'prop-rerun',
+    byCodigoCliente: { status: 'ok', value: { id: 'do-arquivo', codigo: '4749', clienteId: '55' } },
+    verifiedProof: { status: 'ok', value: { id: 'do-arquivo', codigo: '4749', clienteId: '55' } },
+    porReferencia: { status: 'ok', value: [] },
+  });
+  assert.equal(hijack.action, 'SKIP');
+  assert.equal(hijack.motivo, 'orcamento_ja_existe');
+});
+
+test('falha de leitura é indeterminada e não vira ausência', async () => {
+  const base = directoryFrom({ clientes: [] });
+  const directory: GcExportDirectory = {
+    ...base,
+    async getCliente() {
+      throw new GcReadIndeterminate('HTTP 429');
+    },
+  };
+  const rows = await buildGcExportPreview(
+    [proposal({ id: 'prop-429', code: '4751', companyId: 'comp-gc-55' })],
+    directory
+  );
+  assert.equal(rows[0].motivo, 'leitura_indeterminada');
+  assert.equal(rows[0].pulada, true);
+  let called = 0;
+  const applied = await applyGcExportPreview(rows, [proposal({ id: 'prop-429', code: '4751', companyId: 'comp-gc-55' })], {
+    directory,
+    transport: async () => {
+      called += 1;
+      return { ok: true, status: 201, id: '1', message: 'nao' };
+    },
+  });
+  assert.equal(applied[0].action, 'SKIP');
+  assert.equal(called, 0);
+  const decision = decideGcOrcamentoWrite({
+    provedGcId: null,
+    inputOrcamentoId: null,
+    clienteId: '55',
+    stiCode: '4751',
+    conflitoNumero: false,
+    codigoConflito: null,
+    proposalId: 'prop-429',
+    byCodigoCliente: { status: 'indeterminate', value: null },
+    verifiedProof: { status: 'ok', value: null },
+    porReferencia: { status: 'ok', value: [] },
+  });
+  assert.equal(decision.motivo, 'leitura_indeterminada');
+  assert.throws(() => assertGcApiHttps('http://api.gestaoclick.com/api'), /https/);
+});
+
+test('--only e --exclude vazios são recusados e o resultado fica com permissão 600', async () => {
+  assert.equal(parseGcExportCliArgs(['--file', 'a.json', '--only']).error, '--only exige uma lista de códigos');
+  assert.equal(parseGcExportCliArgs(['--file', 'a.json', '--exclude', '--apply']).error, '--exclude exige uma lista de códigos');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gc-export-mode-'));
+  const file = path.join(dir, 'propostas.json');
+  fs.writeFileSync(file, JSON.stringify([proposal({ id: 'prop-mode', code: '4752', companyId: 'comp-gc-55' })]));
+  const empty = await runProposalGcExportCli(['--dry-run', '--file', file, '--only']);
+  assert.equal(empty, 2);
+  const code = await runProposalGcExportCli(['--dry-run', '--file', file, '--exclude', '4726'], {
+    directory: directoryFrom({ clientes: [{ id: '55', nome: 'Cliente Exemplo LTDA', cnpjDigits: '00000000000191' }] }),
+  });
+  assert.equal(code, 0);
+  const written = `${file}.gc-export-dry-run.json`;
+  assert.equal(fs.statSync(written).mode & 0o777, 0o600);
+  const manual = path.join(dir, 'manual.json');
+  writeGcExportResultFile(manual, { ok: true });
+  assert.equal(fs.statSync(manual).mode & 0o777, 0o600);
+});
+
+test('prova forjada com outro cliente não gera PUT', () => {
+  const key = 'chave-de-teste';
+  const forged = sealGcExportResult({
+    proofs: [{ proposalId: 'prop-x', stiCode: '4749', gcId: '88010', clienteId: '55' }],
+    results: [],
+    propostas: [],
+    pending: null,
+  }, key) as { hmac?: string };
+  forged.hmac = 'ab'.repeat(32);
+  assert.deepEqual(readTrustedProofs(forged, key), []);
+  const decision = decideGcOrcamentoWrite({
+    provedGcId: '88010',
+    inputOrcamentoId: null,
+    clienteId: '55',
+    stiCode: '4749',
+    conflitoNumero: false,
+    codigoConflito: null,
+    proposalId: 'prop-x',
+    byCodigoCliente: { status: 'ok', value: null },
+    verifiedProof: { status: 'ok', value: { id: '88010', codigo: '4749', clienteId: '99' } },
+    porReferencia: { status: 'ok', value: [] },
+  });
+  assert.notEqual(decision.action, 'PUT');
+});
+
+test('timeout depois da criação: a segunda execução acha a referência e não duplica', async () => {
+  const gc: Array<{ id: string; codigo: string; clienteId: string; ref: string }> = [];
+  const base = directoryFrom({ clientes: [{ id: '55', nome: 'Cliente Exemplo LTDA', cnpjDigits: '00000000000191' }] });
+  const directory: GcExportDirectory = {
+    ...base,
+    async findOrcamentosDaProposta(query) {
+      return gc
+        .filter((row) => row.ref.includes(query.proposalId) && row.clienteId === query.clienteId)
+        .map((row) => ({
+          id: row.id,
+          codigo: row.codigo,
+          clienteId: row.clienteId,
+          observacoesInterna: `[STI-hub ref: ${query.proposalId}]`,
+        }));
+    },
+    async getOrcamento(id) {
+      const found = gc.find((row) => row.id === id);
+      return found ? { id: found.id, codigo: found.codigo, clienteId: found.clienteId } : null;
+    },
+  };
+  const source = proposal({ id: 'prop-timeout', code: '4760', companyId: 'comp-gc-55' });
+  const rows = await buildGcExportPreview([source], directory);
+  const calls: string[] = [];
+  let progressBeforePost = false;
+  await applyGcExportPreview(rows, [source], {
+    directory,
+    onProgress: (snapshot) => {
+      if (snapshot.pending.some((item) => item.proposalId === 'prop-timeout')) progressBeforePost = true;
+    },
+    transport: async () => {
+      assert.equal(progressBeforePost, true);
+      gc.push({ id: '88200', codigo: '4760', clienteId: '55', ref: '[STI-hub ref: prop-timeout]' });
+      throw new Error('timeout');
+    },
+  });
+  const again = await applyGcExportPreview(rows, [source], {
+    directory,
+    proofs: [],
+    transport: async (req) => {
+      calls.push(req.method);
+      return { ok: true, status: 200, id: '88200', codigo: '4760', message: 'atualizado' };
+    },
+  });
+  assert.deepEqual(calls, ['PUT']);
+  assert.equal(again[0].action, 'SYNCED');
+});
+
+test('duas propostas com o mesmo código geram um POST só', async () => {
+  const directory = directoryFrom({ clientes: [{ id: '55', nome: 'Cliente Exemplo LTDA', cnpjDigits: '00000000000191' }] });
+  const a = proposal({ id: 'prop-a', code: '4800', companyId: 'comp-gc-55' });
+  const b = proposal({ id: 'prop-b', code: '4800', companyId: 'comp-gc-55' });
+  const rows = await buildGcExportPreview([a, b], directory);
+  const calls: string[] = [];
+  const results = await applyGcExportPreview(rows, [a, b], {
+    directory,
+    transport: async (req) => {
+      calls.push(req.method);
+      return { ok: true, status: 201, id: '88300', codigo: '4800', message: 'criado' };
+    },
+  });
+  assert.deepEqual(calls, ['POST']);
+  assert.equal(results.filter((row) => row.action === 'SYNCED').length, 1);
+  assert.equal(results.some((row) => row.motivo === 'codigo_ja_enviado_nesta_execucao'), true);
+});
+
+test('falha no número durante a prévia pula só aquela proposta', async () => {
+  const base = directoryFrom({ clientes: [{ id: '55', nome: 'Cliente Exemplo LTDA', cnpjDigits: '00000000000191' }] });
+  const directory: GcExportDirectory = {
+    ...base,
+    async findOrcamentoByCodigo(codigo) {
+      if (codigo === '111') throw new GcReadIndeterminate('timeout');
+      return null;
+    },
+  };
+  const rows = await buildGcExportPreview([
+    proposal({ id: 'prop-111', code: '111', companyId: 'comp-gc-55' }),
+    proposal({ id: 'prop-222', code: '222', companyId: 'comp-gc-55' }),
+  ], directory);
+  assert.equal(rows.find((row) => row.code === '111')?.motivo, 'leitura_indeterminada');
+  assert.equal(rows.find((row) => row.code === '222')?.acao, 'CREATE');
+});
+
+test('cliente, data e valor iguais, sem referência válida, não gera PUT', async () => {
+  const base = directoryFrom({ clientes: [{ id: '55', nome: 'Cliente Exemplo LTDA', cnpjDigits: '00000000000191' }] });
+  const directory: GcExportDirectory = {
+    ...base,
+    async findOrcamentosDaProposta() {
+      return [{
+        id: 'manual-1',
+        codigo: '4860',
+        clienteId: '55',
+        observacoesInterna: 'Orçamento digitado no GestãoClick',
+      }];
+    },
+  };
+  const source = proposal({ id: 'p4860', code: '4860', companyId: 'comp-gc-55', proposalDate: '2026-12-10' });
+  const rows = await buildGcExportPreview([source], directory);
+  const calls: string[] = [];
+  const results = await applyGcExportPreview(rows, [source], {
+    directory,
+    transport: async (req) => {
+      calls.push(req.method);
+      return { ok: true, status: 201, id: '1', message: 'nao' };
+    },
+  });
+  assert.deepEqual(calls, []);
+  assert.equal(results[0].motivo, 'revisao_manual');
+});
+
+test('referência forjada não gera PUT', async () => {
+  const base = directoryFrom({ clientes: [{ id: '55', nome: 'Cliente Exemplo LTDA', cnpjDigits: '00000000000191' }] });
+  const directory: GcExportDirectory = {
+    ...base,
+    async findOrcamentosDaProposta() {
+      return [{
+        id: 'falso',
+        codigo: '9999',
+        clienteId: '55',
+        observacoesInterna: '[STI-hub ref: p4860]',
+      }];
+    },
+  };
+  const source = proposal({ id: 'p4860', code: '4860', companyId: 'comp-gc-55' });
+  const rows = await buildGcExportPreview([source], directory);
+  const calls: string[] = [];
+  const results = await applyGcExportPreview(rows, [source], {
+    directory,
+    transport: async (req) => {
+      calls.push(req.method);
+      return { ok: true, status: 201, id: '1', message: 'nao' };
+    },
+  });
+  assert.deepEqual(calls, []);
+  assert.notEqual(results[0].action, 'SYNCED');
+  assert.equal(results[0].motivo, 'revisao_manual');
+});
+
+test('listagem sem observacoes_interna exige GET e, sem o campo, pula', async () => {
+  const gets: string[] = [];
+  await assert.rejects(
+    () => resolveListedOrcamentoHits(
+      [{ id: '77', cliente_id: '55', codigo: '4861', valor_total: 100 }],
+      { proposalId: 'prop-sem-nota', valor: 100 },
+      async (id) => {
+        gets.push(id);
+        return { id, cliente_id: '55', codigo: '4861' };
+      }
+    ),
+    (err: unknown) => err instanceof GcReadIndeterminate
+  );
+  assert.deepEqual(gets, ['77']);
+  const comCampo = await resolveListedOrcamentoHits(
+    [{ id: '78', cliente_id: '55', codigo: '4861', valor_total: 100, observacoes_interna: '[STI-hub ref: prop-com-nota]' }],
+    { proposalId: 'prop-com-nota', valor: 100 },
+    async () => {
+      throw new Error('GET não deveria ocorrer');
+    }
+  );
+  assert.equal(comCampo.length, 1);
+  assert.equal(comCampo[0].id, '78');
+});
+
+test('pending sem desfecho bloqueia novo POST do código até conferência', async () => {
+  const key = gcProofKey('access', 'secret');
+  const sealed = sealGcExportResult({
+    proofs: [],
+    results: [],
+    propostas: [],
+    pending: [{ proposalId: 'prop-pend', ref: '[STI-hub ref: prop-pend]' }],
+  }, key);
+  assert.equal(readTrustedPending(sealed, key)[0]?.proposalId, 'prop-pend');
+  assert.deepEqual(readTrustedPending({ pending: [{ proposalId: 'prop-pend' }] }, key), []);
+  const base = directoryFrom({ clientes: [{ id: '55', nome: 'Cliente Exemplo LTDA', cnpjDigits: '00000000000191' }] });
+  let searched = false;
+  const directory: GcExportDirectory = {
+    ...base,
+    async findOrcamentosDaProposta() {
+      searched = true;
+      return [];
+    },
+  };
+  const source = proposal({ id: 'prop-pend', code: '4862', companyId: 'comp-gc-55' });
+  const outro = proposal({ id: 'prop-outro', code: '4862', companyId: 'comp-gc-55' });
+  const rows = await buildGcExportPreview([source, outro], directory);
+  const calls: string[] = [];
+  const results = await applyGcExportPreview(rows, [source, outro], {
+    directory,
+    resultadoAnterior: sealed,
+    proofKey: key,
+    transport: async (req) => {
+      calls.push(req.method);
+      return { ok: true, status: 201, id: '1', codigo: '4862', message: 'criado' };
+    },
+  });
+  assert.equal(searched, true);
+  assert.deepEqual(calls, []);
+  assert.equal(results.every((row) => row.status === 'revisao_manual'), true);
+  assert.equal(results.every((row) => row.motivo === 'pending_sem_desfecho'), true);
+});
+
+test('pending sem desfecho não bloqueia PUT quando a referência válida aparece', async () => {
+  const key = gcProofKey('access', 'secret');
+  const sealed = sealGcExportResult({
+    proofs: [],
+    results: [],
+    propostas: [],
+    pending: [{ proposalId: 'prop-pend', ref: '[STI-hub ref: prop-pend]' }],
+  }, key);
+  const base = directoryFrom({ clientes: [{ id: '55', nome: 'Cliente Exemplo LTDA', cnpjDigits: '00000000000191' }] });
+  const directory: GcExportDirectory = {
+    ...base,
+    async findOrcamentosDaProposta(query) {
+      return [{
+        id: '88220',
+        codigo: '4862',
+        clienteId: query.clienteId,
+        observacoesInterna: `[STI-hub ref: ${query.proposalId}]`,
+      }];
+    },
+  };
+  const source = proposal({ id: 'prop-pend', code: '4862', companyId: 'comp-gc-55' });
+  const rows = await buildGcExportPreview([source], directory);
+  const calls: string[] = [];
+  const results = await applyGcExportPreview(rows, [source], {
+    directory,
+    resultadoAnterior: sealed,
+    proofKey: key,
+    transport: async (req) => {
+      calls.push(req.method);
+      return { ok: true, status: 200, id: '88220', codigo: '4862', message: 'atualizado' };
+    },
+  });
+  assert.deepEqual(calls, ['PUT']);
+  assert.equal(results[0].action, 'SYNCED');
+  assert.notEqual(results[0].motivo, 'pending_sem_desfecho');
+});
+
+test('marca colada pelo usuário sai do texto antes do payload', () => {
+  const payload = buildGcOrcamentoPayload(proposal({
+    id: 'p4860',
+    internalNotes: 'nota [STI-hub ref: p4860] interna',
+    introductionText: '[STI-hub ref: p4860]',
+    commercialNotes: 'comercial [STI-hub ref: outro]',
+  }), { clienteId: '55' });
+  assert.equal(payload.observacoes_interna, 'nota interna\n[STI-hub ref: p4860]');
+  assert.equal(String(payload.introducao).includes('STI-hub ref'), false);
+  assert.equal(String(payload.observacoes).includes('STI-hub ref'), false);
+});
+
+test('marca disfarçada com colchete fullwidth, espaços e caixa diferente também sai', () => {
+  const fullwidth = 'nota \uFF3Bsti-hub   REF:   p4860\uFF3D interna';
+  assert.equal(stripStiHubRefs(fullwidth), 'nota interna');
+  assert.equal(stripStiHubRefs('antes [STI-hub  ref: outro] depois'), 'antes depois');
+  assert.equal(hasExactStiHubRef('\uFF3Bsti-hub   ref:   p4860\uFF3D', 'p4860'), true);
+  assert.equal(hasExactStiHubRef('texto [STI-hub ref: p4860] no meio', 'p4860'), false);
+  assert.equal(hasExactStiHubRef('[sti-hub ref: P4860]', 'p4860'), true);
+});
+
+test('conflito de número também impede o segundo POST do mesmo código', async () => {
+  const directory = directoryFrom({
+    clientes: [{ id: '55', nome: 'Cliente Exemplo LTDA', cnpjDigits: '00000000000191' }],
+    orcamentos: [{ id: 'old', codigo: '4810', clienteId: '99' }],
+  });
+  const a = proposal({ id: 'prop-c1', code: '4810', companyId: 'comp-gc-55' });
+  const b = proposal({ id: 'prop-c2', code: '4810', companyId: 'comp-gc-55' });
+  const rows = await buildGcExportPreview([a, b], directory);
+  assert.equal(rows[0].conflitoNumero, true);
+  assert.equal(rows[1].conflitoNumero, true);
+  const calls: string[] = [];
+  const results = await applyGcExportPreview(rows, [a, b], {
+    directory,
+    transport: async (req) => {
+      calls.push(req.method);
+      return { ok: true, status: 201, id: '88400', codigo: '4900', message: 'criado' };
+    },
+  });
+  assert.deepEqual(calls, ['POST']);
+  assert.equal(results.some((row) => row.motivo === 'codigo_ja_enviado_nesta_execucao'), true);
+});
+
+test('trava contra execução simultânea', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gc-lock-'));
+  const lockPath = path.join(dir, 'carga.lock');
+  const first = acquireGcExportLock(lockPath);
+  const info = fs.readFileSync(lockPath, 'utf8');
+  assert.match(info, new RegExp(String(process.pid)));
+  assert.match(info, /startedAt/);
+  assert.throws(() => acquireGcExportLock(lockPath), (err: NodeJS.ErrnoException) => {
+    assert.equal(err.code, 'EEXIST');
+    assert.match(String(err.message), /PID não existe/);
+    assert.match(String(err.message), /Não há expiração automática/);
+    return true;
+  });
+  first.release();
+  const second = acquireGcExportLock(lockPath);
+  second.release();
+});
+
+test('temporário não segue link simbólico', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gc-tmp-'));
+  const secret = path.join(dir, 'secret.txt');
+  fs.writeFileSync(secret, 'original');
+  const link = path.join(dir, 'link.tmp');
+  fs.symlinkSync(secret, link);
+  assert.throws(() => openExclusiveNoFollow(link));
+  assert.equal(fs.readFileSync(secret, 'utf8'), 'original');
 });

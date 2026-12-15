@@ -19,6 +19,7 @@ import type { MarketingStore } from '../marketing/marketing-store';
 import { MARKETING_PURPOSE_LABELS, isMarketingPurpose } from '../marketing/marketing-config';
 import type { SignalStore } from '../analytics/signal-store';
 import { classifyReply } from '../analytics/signal-classifier';
+import { isClosedDealCard } from '../deals/unified-pipelines';
 import { runGuardedDdl } from '../../db/schema-guard';
 
 export type AiKind = 'SUBJECT' | 'COPY' | 'NEXT_STEP' | 'ACCOUNT_SUMMARY';
@@ -314,7 +315,7 @@ export async function buildAiContext(repo: CrmRepository, deps: { store: Marketi
     const r = c.jobTitle ? scrubPii(c.jobTitle).slice(0, 60) : 'Sem cargo';
     roles.set(r, (roles.get(r) || 0) + 1);
   }
-  const deals = repo.listDeals().filter((d) => d.companyId === company.id || (d.contactId && contacts.some((c) => c.id === d.contactId)));
+  const deals = repo.listDeals().filter((d) => !isClosedDealCard(d) && (d.companyId === company.id || (d.contactId && contacts.some((c) => c.id === d.contactId))));
   const { pontos, ...rest } = eng;
   const payload = {
     setor: company.industry || null,

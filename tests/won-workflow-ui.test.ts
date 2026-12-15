@@ -247,7 +247,7 @@ describe('telas (fonte): ficha do negócio, Atualizar, RBAC e textos', () => {
   it('ficha do negócio tem as abas Fluxo de ganho e Chat, com o RBAC de edição', () => {
     assert.match(drawer, /label: 'Fluxo de ganho'/);
     assert.match(drawer, /label: 'Chat'/);
-    assert.match(drawer, /<DealWonWorkflowPanel dealId=\{deal\.id\} canEdit=\{canEdit\}/);
+    assert.match(drawer, /<DealWonWorkflowPanel\s+dealId=\{deal\.id\}\s+canEdit=\{canEdit\}/);
     assert.match(drawer, /<DealChatPanel dealId=\{deal\.id\} canEdit=\{canEdit\}/);
   });
 

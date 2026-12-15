@@ -6,6 +6,12 @@ import { CrmDatabaseState } from './types';
 import { createSeedErpState } from '../modules/erp/erp-seed';
 import { createSeedRbacState } from '../modules/erp/rbac-seed';
 import { buildEnterpriseSalesStages } from '../modules/deals/sales-pipeline-stages';
+import {
+  CLOSED_DEALS_PIPELINE_ID,
+  CLOSED_DEALS_PIPELINE_NAME,
+  buildClosedDealsStages,
+  buildRentalSalesStages,
+} from '../modules/deals/unified-pipelines';
 import { buildSiteContactWebForm } from '../modules/web-forms/site-contact-form';
 
 function daysAgoIso(days: number): string {
@@ -795,68 +801,8 @@ export function createInitialSeedState(): CrmDatabaseState {
       currency: 'BRL',
       createdAt: daysAgoIso(60),
       updatedAt: daysAgoIso(1),
-      stages: [
-        {
-          id: 'stage-loc-levantamento',
-          pipelineId: 'pipeline-locacao-equipamentos',
-          name: '1. Levantamento Técnico & Viabilidade',
-          order: 1,
-          defaultProbability: 20,
-          dealRottingDays: 10,
-          isClosed: false,
-          isWon: false,
-        },
-        {
-          id: 'stage-loc-simulacao',
-          pipelineId: 'pipeline-locacao-equipamentos',
-          name: '2. Proposta & Simulação MRR (ERP)',
-          order: 2,
-          defaultProbability: 45,
-          dealRottingDays: 10,
-          isClosed: false,
-          isWon: false,
-        },
-        {
-          id: 'stage-loc-minuta',
-          pipelineId: 'pipeline-locacao-equipamentos',
-          name: '3. Minuta de Locação & Comodato',
-          order: 3,
-          defaultProbability: 75,
-          dealRottingDays: 7,
-          isClosed: false,
-          isWon: false,
-        },
-        {
-          id: 'stage-loc-remessa',
-          pipelineId: 'pipeline-locacao-equipamentos',
-          name: '4. Remessa NF-e (CFOP 5.908) & Ativação',
-          order: 4,
-          defaultProbability: 90,
-          dealRottingDays: 7,
-          isClosed: false,
-          isWon: false,
-        },
-        {
-          id: 'stage-loc-ativa',
-          pipelineId: 'pipeline-locacao-equipamentos',
-          name: '5. Locação Ativa (Faturamento Mensal)',
-          order: 5,
-          defaultProbability: 100,
-          dealRottingDays: 999,
-          isClosed: true,
-          isWon: true,
-        },
-        {
-          id: 'stage-loc-encerrada',
-          pipelineId: 'pipeline-locacao-equipamentos',
-          name: '6. Devolução / Perdido',
-          order: 6,
-          defaultProbability: 0,
-          dealRottingDays: 999,
-          isClosed: true,
-          isWon: false,
-        },
-      ],
+      // Funis unificados (11/12/2026): mesmas 9 etapas de Vendas, IDs stage-loc-*.
+      stages: buildRentalSalesStages(),
     },
     {
       id: 'pipeline-expansao-renovacao',
@@ -987,6 +933,15 @@ export function createInitialSeedState(): CrmDatabaseState {
           isWon: false,
         },
       ],
+    },
+    {
+      id: CLOSED_DEALS_PIPELINE_ID,
+      name: CLOSED_DEALS_PIPELINE_NAME,
+      isDefault: false,
+      currency: 'BRL',
+      createdAt: daysAgoIso(1),
+      updatedAt: daysAgoIso(1),
+      stages: buildClosedDealsStages(),
     },
   ];
 
@@ -1195,7 +1150,7 @@ export function createInitialSeedState(): CrmDatabaseState {
       priority: 'ALTA',
       dealType: 'LOCACAO_RECORRENTE',
       pipelineId: 'pipeline-locacao-equipamentos',
-      stageId: 'stage-loc-ativa',
+      stageId: 'stage-loc-won',
       probability: 100,
       expectedCloseDate: daysAgoIso(5),
       contactId: 'cont-marina',
@@ -1230,7 +1185,7 @@ export function createInitialSeedState(): CrmDatabaseState {
       priority: 'ALTA',
       dealType: 'LOCACAO_RECORRENTE',
       pipelineId: 'pipeline-locacao-equipamentos',
-      stageId: 'stage-loc-minuta',
+      stageId: 'stage-loc-negotiation',
       probability: 75,
       expectedCloseDate: daysFromNowIso(7),
       contactId: 'cont-ricardo',
@@ -2606,7 +2561,7 @@ Sucesso do Cliente & Expansão • SETA TELECOM LTDA`,
       name: "Dados Faturamento & PIX Seta Telecom",
       category: "Financeiro",
       content:
-        "Dados Corporativos para Faturamento / Pagamento:\n• Razão Social: SETA TELECOM LTDA (SETA | IT)\n• CNPJ: 14.806.925/0001-32\n• Chave PIX (E-mail): financeiro@setatelecom.com.br\n• Banco Inter (077) / Itaú Unibanco (341) — Boleto Registrado com QR Code PIX integrado.",
+        "Dados Corporativos para Faturamento / Pagamento:\n• Razão Social: SETA TELECOM LTDA (SETA | IT)\n• CNPJ: 09.449.088/0001-06\n• Chave PIX (E-mail): financeiro@setatelecom.com.br\n• Banco Inter (077) / Itaú Unibanco (341) — Boleto Registrado com QR Code PIX integrado.",
       usageCount: 41,
       createdAt: daysAgoIso(40),
       updatedAt: daysAgoIso(3),

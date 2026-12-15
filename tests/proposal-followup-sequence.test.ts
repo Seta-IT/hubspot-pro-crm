@@ -114,7 +114,7 @@ describe('Sequência de follow-up da proposta enviada', () => {
 
   it('mapeia a etapa equivalente quando o funil não tem "Proposta Enviada"', () => {
     assert.equal(isFollowupTriggerStage('pipe-enterprise-b2b', 'stage-proposal'), true);
-    assert.equal(isFollowupTriggerStage('pipeline-locacao-equipamentos', 'stage-loc-simulacao'), true);
+    assert.equal(isFollowupTriggerStage('pipeline-locacao-equipamentos', 'stage-loc-proposal'), true);
     assert.equal(isFollowupTriggerStage('pipeline-expansao-renovacao', 'stage-exp-proposta'), true);
     assert.equal(isFollowupTriggerStage('pipeline-cotacoes-compras', 'stage-cot-rfq'), false);
     assert.equal(isFollowupTriggerStage('pipe-enterprise-b2b', 'stage-fup'), false);
@@ -122,7 +122,7 @@ describe('Sequência de follow-up da proposta enviada', () => {
     assert.equal(isFollowupActiveStage('pipe-enterprise-b2b', 'stage-fup'), true);
     assert.equal(isFollowupActiveStage('pipe-enterprise-b2b', 'stage-final-fup'), true);
     assert.equal(isFollowupActiveStage('pipe-enterprise-b2b', 'stage-negotiation'), false);
-    assert.equal(FOLLOWUP_TRIGGER_STAGES.filter((s) => s.match === 'equivalent').map((s) => s.stageId).sort().join(','), 'stage-exp-proposta,stage-loc-simulacao');
+    assert.equal(FOLLOWUP_TRIGGER_STAGES.filter((s) => s.match === 'equivalent').map((s) => s.stageId).sort().join(','), 'stage-exp-proposta');
     assert.equal(FOLLOWUP_TRIGGER_STAGES.find((s) => s.stageId === 'stage-proposal')?.stageName, 'Proposta Enviada');
   });
 

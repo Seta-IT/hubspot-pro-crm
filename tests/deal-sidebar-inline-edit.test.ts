@@ -299,6 +299,8 @@ describe('RBAC de edição de negócios (PATCH /api/deals/:id)', () => {
     const seller = repo.findRbacUserRecord('usr-seta-03', '')!;
     setKanbanEdit(seller, true);
     const deal = repo.listDeals()[0];
+    // CISO 14/12: vendedor só edita os próprios negócios (DEAL_NOT_OWNER); aqui o negócio é dele.
+    repo.updateDeal(deal.id, { ownerId: seller.id } as never);
     const router = new CrmApiRouter(repo);
     const res = await router.dispatch({
       method: 'PATCH',
@@ -343,6 +345,8 @@ describe('RBAC de edição de negócios (PATCH /api/deals/:id)', () => {
       canMergeCrmRecords: true,
       canDeleteCrmRecords: true,
     } as StiHubUserRecord['crmPermissions'];
+    // CISO 14/12: sem escopo TODOS/admin/diretoria, o Full Control do CRM edita os próprios negócios.
+    repo.updateDeal(deal.id, { ownerId: seller.id } as never);
     const fcRes = await router.dispatch({
       method: 'PUT',
       path: `/api/deals/${deal.id}`,

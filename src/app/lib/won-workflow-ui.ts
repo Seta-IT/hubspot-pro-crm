@@ -101,6 +101,31 @@ export const wonWorkflowApi = {
 };
 
 // ---------------------------------------------------------------------------
+// Abertura manual do fluxo (negócio ganho sem fluxo)
+// ---------------------------------------------------------------------------
+export interface OpenFlowAvailability {
+  /** Botão "Abrir fluxo agora" habilitado. */
+  enabled: boolean;
+  /** Orientação mostrada quando o botão não pode ser usado (nunca um erro depois do clique). */
+  guidance: string | null;
+}
+
+export const WON_WORKFLOW_NO_PROPOSAL_GUIDANCE =
+  'Este negócio não tem proposta do ERP vinculada. Crie a proposta pelo botão "Criar proposta" (ou vincule uma existente) e aprove-a: o fluxo de ganho abre sozinho.';
+export const WON_WORKFLOW_NOT_WON_GUIDANCE =
+  'O negócio ainda não está na etapa de ganho. O fluxo de ganho abre sozinho quando a proposta vinculada é aprovada (ou quando o negócio for movido para Ganho).';
+
+/**
+ * Espelha as regras de POST /api/deals/:id/won-workflow para a tela não oferecer um botão que não funciona:
+ * só abre com proposta do ERP vinculada E negócio em etapa de ganho.
+ */
+export function openFlowAvailability(input: { hasLinkedProposal: boolean; dealWon: boolean }): OpenFlowAvailability {
+  if (!input.hasLinkedProposal) return { enabled: false, guidance: WON_WORKFLOW_NO_PROPOSAL_GUIDANCE };
+  if (!input.dealWon) return { enabled: false, guidance: WON_WORKFLOW_NOT_WON_GUIDANCE };
+  return { enabled: true, guidance: null };
+}
+
+// ---------------------------------------------------------------------------
 // Etapas
 // ---------------------------------------------------------------------------
 export interface StepperStep {

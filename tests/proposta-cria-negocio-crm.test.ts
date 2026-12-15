@@ -352,7 +352,7 @@ describe('POST /api/erp/proposals/:id/create-crm-deal', () => {
 
 describe('t226u funil do negócio conforme o tipo da proposta', () => {
   const sale = { pipelineId: 'pipe-enterprise-b2b', stageId: 'stage-proposal', pipelineName: 'Pipeline 2: Venda de Equipamentos' };
-  const rental = { pipelineId: 'pipeline-locacao-equipamentos', stageId: 'stage-loc-simulacao', pipelineName: 'Pipeline 1: Locação & Serviços' };
+  const rental = { pipelineId: 'pipeline-locacao-equipamentos', stageId: 'stage-loc-proposal', pipelineName: 'Pipeline 1: Locação & Serviços' };
 
   it('resolve o funil e a etapa dos 4 tipos e, sem budgetType, usa o Pipeline 2', () => {
     const repo = createInMemoryRepository();
@@ -441,7 +441,7 @@ describe('t226u funil do negócio conforme o tipo da proposta', () => {
 
   it('nascer em etapa de proposta não inscreve o follow-up; o envio por e-mail inscreve quando a flag está ligada', async () => {
     assert.equal(isFollowupEnrollStage('pipe-enterprise-b2b', 'stage-proposal'), true);
-    assert.equal(isFollowupEnrollStage('pipeline-locacao-equipamentos', 'stage-loc-simulacao'), true);
+    assert.equal(isFollowupEnrollStage('pipeline-locacao-equipamentos', 'stage-loc-proposal'), true);
 
     const prevFlag = process.env.FOLLOWUP_SEQUENCE_ENABLED;
     const prevNodeEnv = process.env.NODE_ENV;
@@ -1023,7 +1023,12 @@ describe('t226u CISO B1-B4 escopo e validação no vínculo proposta-negócio', 
       query: session(repo),
       body: { proposalId: 'prop-409-a' },
     });
-    assert.equal(res.status, 409, JSON.stringify(res.body));
-    assert.equal((res.body as { code?: string }).code, 'PROPOSAL_DEAL_CONFLICT');
+    // CISO 14/12 (CSR-9): o vínculo proposalId é somente leitura pela API do negócio (só o fluxo da
+    // proposta vincula). O PATCH ignora o proposalId, então responde 200 sem gravar; a trava 409
+    // continua no repositório (acima) para os caminhos internos.
+    assert.equal(res.status, 200, JSON.stringify(res.body));
+    assert.ok(((res.body as { ignoredFields?: string[] }).ignoredFields || []).includes('proposalId'));
+    assert.equal(dealLinkedProposalId(repo.getDealById(second.id)!), null);
+    assert.equal(repo.getDealById(first.id)!.proposalId, 'prop-409-a');
   });
 });

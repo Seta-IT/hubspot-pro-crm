@@ -8,7 +8,7 @@ import type { ProposalListSnapshot } from './proposal-list-sync';
 export type DeleteOutcome =
   | { ok: true }
   | { ok: false; kind: 'in_use'; message: string }
-  | { ok: false; kind: 'error'; message: string };
+  | { ok: false; kind: 'error'; message: string; code?: string };
 
 type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;
 
@@ -25,14 +25,16 @@ export async function requestDelete(url: string, fallbackMessage: string, fetchI
   } catch {
     return { ok: false, kind: 'error', message: 'Sem conexão com o servidor. Nada foi excluído. Tente de novo.' };
   }
-  const json = (await res.json().catch(() => null)) as { error?: unknown } | null;
+  const json = (await res.json().catch(() => null)) as { error?: unknown; code?: unknown } | null;
+  // Código do erro do servidor (ex.: DEAL_NOT_OWNER), para a tela escolher a mensagem.
+  const code = typeof json?.code === 'string' ? json.code : undefined;
   const saleLock = parseProposalHasSaleResponse(json);
   if (saleLock) return { ok: false, kind: 'in_use', message: saleLock.message };
   const blocked = parseRecordInUseResponse(json);
   if (blocked) return { ok: false, kind: 'in_use', message: blocked.usageText };
   if (!res.ok) {
     const serverMsg = typeof json?.error === 'string' ? json.error.trim() : '';
-    return { ok: false, kind: 'error', message: serverMsg || fallbackMessage };
+    return { ok: false, kind: 'error', message: serverMsg || fallbackMessage, ...(code ? { code } : {}) };
   }
   return { ok: true };
 }

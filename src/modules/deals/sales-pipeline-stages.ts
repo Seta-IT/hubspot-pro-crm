@@ -16,6 +16,15 @@ export const STAGE_FINAL_FUP = 'stage-final-fup';
 export const STAGE_WON = 'stage-won';
 export const STAGE_LOST = 'stage-lost';
 
+/**
+ * Locação (pipeline-locacao-equipamentos) usa o MESMO fluxo de 9 etapas, com IDs próprios
+ * (stage-xxx -> stage-loc-xxx) para não colidir com Vendas. Ver unified-pipelines.ts.
+ */
+export const RENTAL_PIPELINE_ID = 'pipeline-locacao-equipamentos';
+export function rentalStageIdFor(salesStageId: string): string {
+  return salesStageId.replace(/^stage-/, 'stage-loc-');
+}
+
 export interface CanonicalSalesStage {
   id: string;
   name: string;
@@ -198,7 +207,7 @@ export function resolveEnterpriseSalesStageId(stageId: string | null | undefined
  */
 export const FOLLOWUP_ENROLL_STAGE_IDS: Readonly<Record<string, readonly string[]>> = {
   [ENTERPRISE_SALES_PIPELINE_ID]: [STAGE_PROPOSAL],
-  'pipeline-locacao-equipamentos': ['stage-loc-simulacao'],
+  [RENTAL_PIPELINE_ID]: [rentalStageIdFor(STAGE_PROPOSAL)],
   'pipeline-expansao-renovacao': ['stage-exp-proposta'],
 };
 
@@ -216,7 +225,7 @@ export const FOLLOWUP_ENROLL_STAGE_IDS: Readonly<Record<string, readonly string[
  */
 export const FOLLOWUP_CONTINUE_STAGE_IDS: Readonly<Record<string, readonly string[]>> = {
   [ENTERPRISE_SALES_PIPELINE_ID]: [STAGE_PROPOSAL, STAGE_FUP, STAGE_FINAL_FUP],
-  'pipeline-locacao-equipamentos': ['stage-loc-simulacao'],
+  [RENTAL_PIPELINE_ID]: [STAGE_PROPOSAL, STAGE_FUP, STAGE_FINAL_FUP].map(rentalStageIdFor),
   'pipeline-expansao-renovacao': ['stage-exp-proposta'],
 };
 
@@ -236,8 +245,10 @@ export const SEQUENCE_REPLY_ADVANCE_STAGE: Readonly<Record<string, string>> = {
   [STAGE_DEMO]: STAGE_NEGOTIATION,
   [STAGE_FUP]: STAGE_NEGOTIATION,
   [STAGE_FINAL_FUP]: STAGE_NEGOTIATION,
-  'stage-loc-simulacao': 'stage-loc-minuta',
-  'stage-loc-levantamento': 'stage-loc-minuta',
+  [rentalStageIdFor(STAGE_PROPOSAL)]: rentalStageIdFor(STAGE_NEGOTIATION),
+  [rentalStageIdFor(STAGE_DEMO)]: rentalStageIdFor(STAGE_NEGOTIATION),
+  [rentalStageIdFor(STAGE_FUP)]: rentalStageIdFor(STAGE_NEGOTIATION),
+  [rentalStageIdFor(STAGE_FINAL_FUP)]: rentalStageIdFor(STAGE_NEGOTIATION),
   'stage-exp-proposta': 'stage-exp-aprovacao',
 };
 

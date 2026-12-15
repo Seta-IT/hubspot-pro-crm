@@ -119,7 +119,9 @@ export type DealFieldKey =
   | 'owner'
   | 'wonReason'
   | 'lostReason'
-  | 'description';
+  | 'description'
+  | 'proposalNumber'
+  | 'proposalLink';
 
 export type DealNextBestActionLike = {
   actionType: string;
@@ -286,4 +288,26 @@ export function canDeleteDealsFromPermissions(
   const perm = dealKanbanPerm(user);
   if (!perm) return false;
   return perm.delete === true;
+}
+
+const PROPOSAL_NUMBER_FIELD_KEYS = ['proposalNumber', 'proposalCode', 'numero_da_proposta', 'numero_proposta'];
+const PROPOSAL_LINK_FIELD_KEYS = ['link_da_proposta', 'proposalLink', 'link_proposta'];
+
+/**
+ * Grava Número/Link da Proposta em customProperties: atualiza todas as grafias já presentes
+ * (a ficha lê a primeira preenchida) ou cria a grafia padrão quando nenhuma existe.
+ * A validação definitiva (link só http/https, tamanho do número) é feita pelo servidor.
+ */
+export function buildDealProposalFieldPatch(
+  kind: 'number' | 'link',
+  raw: string,
+  deal: DealFieldDeal
+): Record<string, unknown> {
+  const keys = kind === 'number' ? PROPOSAL_NUMBER_FIELD_KEYS : PROPOSAL_LINK_FIELD_KEYS;
+  const cp: Record<string, unknown> = { ...(deal.customProperties || {}) };
+  const value = raw.trim();
+  const present = keys.filter((k) => k in cp);
+  if (present.length === 0) cp[kind === 'number' ? 'numero_da_proposta' : 'link_da_proposta'] = value;
+  else for (const k of present) cp[k] = value;
+  return { customProperties: cp };
 }
