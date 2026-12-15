@@ -279,12 +279,16 @@ export interface PipelineStage {
   dealRottingDays: number;
   isClosed?: boolean;
   isWon?: boolean;
+  /** Id da etapa no HubSpot (dealstage), para sincronização */
+  hubspotStageId?: string;
 }
 
 export interface Pipeline {
   id: string;
   name: string;
   isDefault: boolean;
+  /** Id do pipeline no HubSpot (pipeline), para sincronização */
+  hubspotPipelineId?: string;
   currency: string;
   stages: PipelineStage[];
   createdAt: string;
@@ -311,6 +315,8 @@ export interface Deal {
   proposalId?: string | null;
   ownerId: string | null;
   ownerName?: string;
+  /** Contatos associados (como no HubSpot); contactId continua sendo o principal */
+  contactIds?: string[];
   status: DealStatus;
   stageEnteredAt: string;
   lastActivityAt: string | null;

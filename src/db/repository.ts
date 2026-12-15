@@ -187,6 +187,7 @@ import {
   sanitizeClientDealCustomProperties,
   type EnsureClosedDealCardResult,
 } from '../modules/deals/unified-pipelines';
+import { ensureHubspotMirrorPipelines, normalizeDealContactIds } from '../modules/deals/hubspot-mirror-pipelines';
 import { sanitizeJournalDeal } from '../modules/deals/deal-proposal-fields';
 import { deriveServerTotpSecret, isTotpPairingPinnedByServer, unsealIamRecord } from './iam-security';
 import { SALES_AGENT_SERVICE_ID } from '../app/lib/service-account';
@@ -1158,6 +1159,8 @@ export class CrmRepository {
 
     // Ensure all 3 Seta Telecom pipelines exist with their canonical names & stages while preserving custom pipelines
     const parsedPipelines = Array.isArray(parsed.pipelines) ? parsed.pipelines : [];
+    // Funis espelho do HubSpot (Vendas / Locações Serviços): garantidos de forma idempotente.
+    ensureHubspotMirrorPipelines(seedFallback);
     const seedPipeIds = new Set(seedFallback.pipelines.map((p) => p.id));
     const mergedPipelines = [...seedFallback.pipelines].sort((a, b) => a.name.localeCompare(b.name, 'pt-BR'));
     for (const p of parsedPipelines) {
@@ -1962,6 +1965,8 @@ export class CrmRepository {
     // Funis unificados (Vendas/Locação 9 etapas + Negócios Fechados): também no caminho Postgres
     // (crm_state_v1). Idempotente; se mudar algo, a próxima gravação da requisição persiste.
     applyUnifiedPipelinesMigration(cloned);
+    // Funis espelho do HubSpot: também no caminho Postgres (crm_state_v1). Idempotente.
+    ensureHubspotMirrorPipelines(cloned);
     this.state = cloned;
     this.save();
   }
@@ -2695,6 +2700,8 @@ export class CrmRepository {
       (totalValue >= 150000 ? "ALTA" : totalValue >= 60000 ? "MEDIA" : "BAIXA");
 
     const ownerName = input.ownerName || "Marcelo Lopes Mira";
+    const normalizedContactIds = normalizeDealContactIds(input.contactIds, input.contactId);
+
     const ownerId =
       input.ownerId ||
       (ownerName.toLowerCase().includes("evelyn")
@@ -2717,10 +2724,11 @@ export class CrmRepository {
       stageId,
       probability: input.probability ?? stage?.defaultProbability ?? 20,
       expectedCloseDate: input.expectedCloseDate ?? null,
-      contactId: input.contactId ?? null,
+      contactId: input.contactId ?? (normalizedContactIds?.[0] || null),
       companyId: input.companyId ?? null,
       ownerId,
       ownerName,
+      ...(normalizedContactIds ? { contactIds: normalizedContactIds } : {}),
       status: input.status || (stage?.isWon ? "WON" : stage?.isClosed ? "LOST" : "OPEN"),
       stageEnteredAt: input.stageEnteredAt || now,
       lastActivityAt: input.lastActivityAt || now,
@@ -2799,6 +2807,7 @@ export class CrmRepository {
         ? Number(patch.mrr) || 0
         : existing.mrr || Math.round(nextValue / nextContractMonths);
 
+
     const updated: Deal = {
       ...existing,
       ...patch,
@@ -2815,6 +2824,10 @@ export class CrmRepository {
       lastActivityAt: now,
       updatedAt: now,
     };
+    if (patch.contactIds !== undefined) {
+      updated.contactIds =
+        normalizeDealContactIds(patch.contactIds, patch.contactId !== undefined ? patch.contactId : existing.contactId) || [];
+    }
 
     const nextProposalId = linkedProposalIdFromDeal(updated);
     if (nextProposalId) {

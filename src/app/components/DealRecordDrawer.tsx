@@ -655,10 +655,13 @@ export default function DealRecordDrawer({
         dealContact: deal.contact,
         dealContactId: deal.contactId,
         dealCompanyId: deal.companyId,
-        extraIds: readAssocIds(deal.customProperties, 'contacts'),
+        extraIds: [
+          ...readAssocIds(deal.customProperties, 'contacts'),
+          ...(Array.isArray(deal.contactIds) ? deal.contactIds : []),
+        ],
         contacts,
       }),
-    [contacts, deal.contact, deal.contactId, deal.companyId, deal.customProperties]
+    [contacts, deal.contact, deal.contactId, deal.contactIds, deal.companyId, deal.customProperties]
   );
 
   const associatedCompanies = useMemo(
