@@ -68,6 +68,7 @@ import { copySignedProposalLink } from '../lib/proposal-link-client';
 import { CrmEmailComposerModal } from './email/CrmRecordEmailSection';
 import type { EnrichedDeal } from './DealsKanbanTab';
 import DealInlineProperty from './DealInlineProperty';
+import { canEditDealAsOwner, DEAL_NOT_OWNER_HINT, DEAL_NOT_OWNER_MESSAGE, type DealEditActor } from '../lib/deal-owner-edit';
 import {
   buildDealFieldPatch,
   distinctLastContactAt,
@@ -255,10 +256,13 @@ export interface DealRecordDrawerProps {
   generatingProposal: boolean;
   onClose: () => void;
   onChangeDeal: (next: EnrichedDeal) => void;
-  onStageChange: (dealId: string, stageId: string) => Promise<void>;
+  /** Devolve false quando a etapa não foi gravada (ex.: 403 DEAL_NOT_OWNER); a ficha mantém a etapa anterior. */
+  onStageChange: (dealId: string, stageId: string) => Promise<boolean | void>;
   onUpdateDeal?: (dealId: string, patch: Record<string, unknown>, options?: { silent?: boolean }) => Promise<void>;
   onDelete?: () => Promise<void>;
   canEditDeal?: boolean;
+  /** Ator da sessão real: trava por proprietário (só o dono, admin, escopo TODOS ou diretoria editam). */
+  dealEditActor?: DealEditActor | null;
   canDeleteDeal?: boolean;
   canSendEmail?: boolean;
   ownerOptions?: DealOwnerOption[];
@@ -317,6 +321,7 @@ export default function DealRecordDrawer({
   onUpdateDeal,
   onDelete,
   canEditDeal = false,
+  dealEditActor = null,
   canDeleteDeal = false,
   canSendEmail = false,
   ownerOptions = [],
@@ -407,7 +412,11 @@ export default function DealRecordDrawer({
     return () => document.removeEventListener('mousedown', onDoc);
   }, [actionsOpen]);
 
+  // Trava por proprietário (CISO 14/12): quem não é dono (nem admin/TODOS/diretoria) vê tudo, mas não edita.
+  const ownerLocked = !canEditDealAsOwner(deal, dealEditActor);
   const canEdit = Boolean(canEditDeal);
+  // Campos, etapa, pipeline, associações e exclusão do negócio: perfil E regra de dono.
+  const canEditRecord = canEdit && !ownerLocked;
   const stageOptions = (() => {
     const fromPipe = stagesForPipeline(pipelines, deal.pipelineId);
     return fromPipe.length ? fromPipe : stages;
@@ -415,7 +424,7 @@ export default function DealRecordDrawer({
   const stageName = stageOptions.find((s) => s.id === deal.stageId)?.name || deal.stageName || '--';
   const currentStage = stageOptions.find((s) => s.id === deal.stageId);
   const resolvedPipelineName = pipelineNameOf(pipelines, deal.pipelineId, pipelineName);
-  const canDelete = Boolean(canDeleteDeal && onDelete);
+  const canDelete = Boolean(canDeleteDeal && onDelete) && !ownerLocked;
   const monthly = deal.mrr ?? null;
   const total = deal.value ?? null;
 
@@ -507,7 +516,7 @@ export default function DealRecordDrawer({
   }
 
   const saveDealField = async (field: DealFieldKey, raw: string) => {
-    if (!canEdit || !onUpdateDeal) return;
+    if (!canEditRecord || !onUpdateDeal) return;
     const patch = buildDealFieldPatch(field, raw, deal, { ownerOptions });
     await onUpdateDeal(deal.id, patch, { silent: true });
     onChangeDeal({
@@ -524,7 +533,7 @@ export default function DealRecordDrawer({
   };
 
   const saveProposalField = async (kind: 'number' | 'link', raw: string) => {
-    if (!canEdit || !onUpdateDeal) return;
+    if (!canEditRecord || !onUpdateDeal) return;
     const patch = buildDealProposalFieldPatch(kind, raw, deal);
     await onUpdateDeal(deal.id, patch, { silent: true });
     onChangeDeal({
@@ -534,10 +543,14 @@ export default function DealRecordDrawer({
   };
 
   const saveStage = async (stageId: string) => {
-    if (!canEdit || stageId === deal.stageId) return;
+    if (!canEditRecord || stageId === deal.stageId) return;
     const st = stageOptions.find((s) => s.id === stageId);
     if (!st) return;
-    await onStageChange(deal.id, st.id);
+    const moved = await onStageChange(deal.id, st.id);
+    if (moved === false) {
+      // Recusado pelo servidor: não aplica a etapa nova; o seletor inline mostra o texto de dono e volta à etapa anterior.
+      throw new Error(DEAL_NOT_OWNER_MESSAGE);
+    }
     onChangeDeal({
       ...deal,
       stageId: st.id,
@@ -548,7 +561,7 @@ export default function DealRecordDrawer({
   };
 
   const savePipeline = async (pipelineId: string) => {
-    if (!canEdit || !onUpdateDeal) return;
+    if (!canEditRecord || !onUpdateDeal) return;
     const patch = buildPipelineChangePatch(pipelines, deal, pipelineId);
     if (!patch) return;
     const st = stagesForPipeline(pipelines, patch.pipelineId).find((s) => s.id === patch.stageId);
@@ -571,7 +584,7 @@ export default function DealRecordDrawer({
   /** Salvar do painel: grava as associacoes novas no negocio (PATCH /api/deals/:id existente). */
   const saveDealAssociations = async (kind: AssociationKind, ids: string[]) => {
     if (!ids.length) return;
-    if (!canEdit || !onUpdateDeal) throw new Error('Seu perfil não pode editar este negócio.');
+    if (!canEditRecord || !onUpdateDeal) throw new Error('Seu perfil não pode editar este negócio.');
     const patch = buildDealAssociationPatch(deal, kind, ids);
     await onUpdateDeal(deal.id, patch, { silent: true });
     const nextContactId = (patch.contactId as string | undefined) || deal.contactId;
@@ -1068,6 +1081,17 @@ export default function DealRecordDrawer({
               </div>
             </div>
 
+            {canEdit && ownerLocked && (
+              <div
+                role="note"
+                data-testid="deal-not-owner-notice"
+                title={DEAL_NOT_OWNER_HINT}
+                className="rounded-md border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-[11px] text-amber-800"
+              >
+                {DEAL_NOT_OWNER_HINT}
+              </div>
+            )}
+
             <div className="space-y-2 text-xs">
               <div className="flex items-center justify-between gap-2">
                 <span className="text-slate-500 font-semibold">Valor</span>
@@ -1081,7 +1105,7 @@ export default function DealRecordDrawer({
               </div>
               <div className="flex items-center justify-between gap-2">
                 <span className="text-slate-500 font-semibold shrink-0">Pipeline</span>
-                {canEdit && pipelines.length > 0 ? (
+                {canEditRecord && pipelines.length > 0 ? (
                   <select
                     data-testid="deal-pipeline-select"
                     value={deal.pipelineId}
@@ -1101,12 +1125,15 @@ export default function DealRecordDrawer({
               </div>
               <div className="flex items-center justify-between gap-2">
                 <span className="text-slate-500 font-semibold shrink-0">Etapa do negócio</span>
-                {canEdit ? (
+                {canEditRecord ? (
                   <select
                     data-testid="deal-stage-select"
                     value={deal.stageId}
                     title={dash(stageName)}
-                    onChange={(e) => void saveStage(e.target.value)}
+                    onChange={(e) => {
+                      // Falha já avisada (toast); o seletor é controlado por deal.stageId e volta à etapa anterior.
+                      saveStage(e.target.value).catch(() => undefined);
+                    }}
                     className="min-w-0 max-w-[60%] truncate px-2 py-1 rounded-md border border-slate-200 bg-white text-slate-800 text-[11px]"
                   >
                     {stageOptions.map((st) => (
@@ -1203,14 +1230,14 @@ export default function DealRecordDrawer({
                     label="Nome do negócio"
                     displayValue={dash(deal.title)}
                     editValue={deal.title || ''}
-                    readOnly={!canEdit}
+                    readOnly={!canEditRecord}
                     onSave={(raw) => saveDealField('title', raw)}
                   />
                   {aboutRowsAll.map((row) => {
                     // Número/Link da Proposta são editáveis (Marcéllo 14/12); o servidor valida
                     // (link só http/https) e o vínculo com a proposta continua protegido.
                     const isNumber = row.key === 'proposal_number';
-                    const editable = Boolean(canEdit && onUpdateDeal);
+                    const editable = Boolean(canEdit && onUpdateDeal && !ownerLocked);
                     return (
                       <DealInlineProperty
                         key={row.key}
@@ -1230,7 +1257,7 @@ export default function DealRecordDrawer({
                     displayValue={dash(description)}
                     editValue={description ? String(description) : ''}
                     kind="textarea"
-                    readOnly={!canEdit}
+                    readOnly={!canEditRecord}
                     onSave={(raw) => saveDealField('description', raw)}
                   />
                   <DealInlineProperty
@@ -1239,7 +1266,7 @@ export default function DealRecordDrawer({
                     displayValue={monthly != null ? formatBRL(monthly) : '--'}
                     editValue={monthly != null ? String(monthly) : ''}
                     kind="currency"
-                    readOnly={!canEdit}
+                    readOnly={!canEditRecord}
                     onSave={(raw) => saveDealField('mrr', raw)}
                   />
                   <DealInlineProperty
@@ -1248,7 +1275,7 @@ export default function DealRecordDrawer({
                     displayValue={total != null ? formatBRL(total) : '--'}
                     editValue={total != null ? String(total) : ''}
                     kind="currency"
-                    readOnly={!canEdit}
+                    readOnly={!canEditRecord}
                     onSave={(raw) => saveDealField('value', raw)}
                   />
                   <DealInlineProperty
@@ -1258,7 +1285,7 @@ export default function DealRecordDrawer({
                     editValue={deal.pipelineId}
                     kind="select"
                     options={pipelines.map((pipe) => ({ value: pipe.id, label: pipe.name }))}
-                    readOnly={!canEdit || pipelines.length === 0}
+                    readOnly={!canEditRecord || pipelines.length === 0}
                     onSave={(raw) => savePipeline(raw)}
                   />
                   <DealInlineProperty
@@ -1268,7 +1295,7 @@ export default function DealRecordDrawer({
                     editValue={deal.stageId}
                     kind="select"
                     options={stageOptions.map((st) => ({ value: st.id, label: st.name }))}
-                    readOnly={!canEdit}
+                    readOnly={!canEditRecord}
                     onSave={(raw) => saveStage(raw)}
                   />
                   <DealInlineProperty
@@ -1277,7 +1304,7 @@ export default function DealRecordDrawer({
                     displayValue={solutionValue}
                     editValue={solutionValue === '--' ? '' : solutionEditTags.join(', ')}
                     tags={solutionEditTags.length ? solutionEditTags : undefined}
-                    readOnly={!canEdit}
+                    readOnly={!canEditRecord}
                     onSave={(raw) => saveDealField('solution', raw)}
                   />
                   <DealInlineProperty
@@ -1285,7 +1312,7 @@ export default function DealRecordDrawer({
                     label="Canal de Aquisição"
                     displayValue={dash(firstProp(deal, ['acquisitionChannel', 'canal_de_aquisicao', 'canal_aquisicao']))}
                     editValue={dash(firstProp(deal, ['acquisitionChannel', 'canal_de_aquisicao', 'canal_aquisicao'])) === '--' ? '' : String(firstProp(deal, ['acquisitionChannel', 'canal_de_aquisicao', 'canal_aquisicao']) || '')}
-                    readOnly={!canEdit}
+                    readOnly={!canEditRecord}
                     onSave={(raw) => saveDealField('acquisition', raw)}
                   />
                   {shouldShowWonReason(currentStage) && (
@@ -1295,7 +1322,7 @@ export default function DealRecordDrawer({
                       displayValue={dash(deal.wonReason)}
                       editValue={deal.wonReason || ''}
                       kind="textarea"
-                      readOnly={!canEdit}
+                      readOnly={!canEditRecord}
                       onSave={(raw) => saveDealField('wonReason', raw)}
                     />
                   )}
@@ -1306,7 +1333,7 @@ export default function DealRecordDrawer({
                       displayValue={dash(deal.lostReason)}
                       editValue={deal.lostReason || ''}
                       kind="textarea"
-                      readOnly={!canEdit}
+                      readOnly={!canEditRecord}
                       onSave={(raw) => saveDealField('lostReason', raw)}
                     />
                   )}
@@ -1322,7 +1349,7 @@ export default function DealRecordDrawer({
                     label="Próxima etapa"
                     displayValue={dash(deal.nextBestAction?.title)}
                     editValue={deal.nextBestAction?.title || ''}
-                    readOnly={!canEdit}
+                    readOnly={!canEditRecord}
                     onSave={(raw) => saveDealField('nextStep', raw)}
                   />
                   <DealInlineProperty
@@ -1331,7 +1358,7 @@ export default function DealRecordDrawer({
                     displayValue={formatDateBR(deal.expectedCloseDate)}
                     editValue={toDateInputValue(deal.expectedCloseDate)}
                     kind="date"
-                    readOnly={!canEdit}
+                    readOnly={!canEditRecord}
                     onSave={(raw) => saveDealField('closedate', raw)}
                   />
                   <DealInlineProperty
@@ -1360,7 +1387,7 @@ export default function DealRecordDrawer({
                         ? [{ id: deal.ownerId || deal.ownerName, name: deal.ownerName }]
                         : []
                     ).map((o) => ({ value: o.id, label: o.name }))}
-                    readOnly={!canEdit}
+                    readOnly={!canEditRecord}
                     onSave={(raw) => saveDealField('owner', raw)}
                   />
                   <DealInlineProperty
@@ -1614,8 +1641,8 @@ export default function DealRecordDrawer({
                   count: associatedContacts.length,
                   visible: true,
                   emptyHint: 'Veja as pessoas associadas a este registro.',
-                  addSoon: !canEdit || !onUpdateDeal,
-                  onAdd: canEdit && onUpdateDeal ? () => openAssocPicker('contacts') : undefined,
+                  addSoon: !canEditRecord || !onUpdateDeal,
+                  onAdd: canEditRecord && onUpdateDeal ? () => openAssocPicker('contacts') : undefined,
                   onViewAll: associatedContacts.length > 0 ? () => setViewAllKind('contacts') : undefined,
                   viewAllLabel: 'Exibir todos os contatos associados',
                   body: associatedContacts.length === 0 ? null : (
@@ -1641,8 +1668,8 @@ export default function DealRecordDrawer({
                   count: associatedCompanies.length,
                   visible: true,
                   emptyHint: 'Veja as empresas associadas a este registro.',
-                  addSoon: !canEdit || !onUpdateDeal,
-                  onAdd: canEdit && onUpdateDeal ? () => openAssocPicker('companies') : undefined,
+                  addSoon: !canEditRecord || !onUpdateDeal,
+                  onAdd: canEditRecord && onUpdateDeal ? () => openAssocPicker('companies') : undefined,
                   onViewAll: associatedCompanies.length > 0 ? () => setViewAllKind('companies') : undefined,
                   viewAllLabel: 'Exibir todas as empresas associadas',
                   body: associatedCompanies.length === 0 ? null : (
@@ -1985,12 +2012,12 @@ export default function DealRecordDrawer({
           }
           canCreate={
             assocPicker === 'contacts'
-              ? canCreateContact && canEdit
+              ? canCreateContact && canEditRecord
               : assocPicker === 'companies'
-                ? canCreateCompany && canEdit
+                ? canCreateCompany && canEditRecord
                 : assocPicker === 'tickets'
-                  ? canViewChamados && canEdit
-                  : Boolean(onCreateRelatedDeal) && canEdit
+                  ? canViewChamados && canEditRecord
+                  : Boolean(onCreateRelatedDeal) && canEditRecord
           }
           createDefaults={
             assocPicker === 'tickets'

@@ -79,6 +79,7 @@ import GlobalHeaderSearch, { SearchResultEntry } from './components/GlobalHeader
 import { CrmEmailTemplate, StiHubRbacState, StiHubUserRecord } from '../db/types';
 import { Settings, Menu, User, LogOut } from 'lucide-react';
 import { formatBRL } from './components/ui-helpers';
+import { dealEditActorFromSession, dealSaveErrorMessage, DEAL_NOT_OWNER_MESSAGE, type DealEditActor } from './lib/deal-owner-edit';
 import { canDeleteDealsFromPermissions, canEditCrmItemFromPermissions, canEditDealsFromPermissions, canViewCrmItemFromPermissions } from './lib/deal-sidebar-edit';
 import { canSendCrmEmailFromPermissions } from './lib/email-composer';
 import ClientEmailComposerModal, { ClientEmailInitialPayload } from './components/ClientEmailComposerModal';
@@ -329,6 +330,7 @@ export default function HubSpotProCrmApp() {
             }
             if (sessionPayload) {
               setAuthSession({ resolved: true, data: sessionPayload });
+              setDealEditActor(dealEditActorFromSession(sessionPayload));
             } else {
               setAuthSession((prev) => (prev.resolved ? prev : { resolved: true, data: null }));
             }
@@ -401,6 +403,7 @@ export default function HubSpotProCrmApp() {
         const data = sj?.data ?? null;
         if (data?.authenticated === true && data.user) {
           setAuthSession({ resolved: true, data });
+          setDealEditActor((prev) => prev ?? dealEditActorFromSession(data));
           setActiveRbacUser((prev) => prev ?? data.user);
         } else if (sr.ok) {
           setAuthSession({ resolved: true, data: { authenticated: false } });
@@ -495,6 +498,12 @@ export default function HubSpotProCrmApp() {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ stageId: newStageId, _reconcileJournal: loadDurableJournal() }),
     });
+    if (!res.ok) {
+      const errJson = await res.json().catch(() => ({}));
+      showToast(dealSaveErrorMessage(res.status, errJson, 'Não foi possível mudar a etapa do negócio.'));
+      await fetchAllCrmData();
+      return false; // recusado (ex.: 403 DEAL_NOT_OWNER): a tela não aplica a etapa nova
+    }
     if (res.ok) {
       const json = await res.json();
       if (json.data) recordUpsertedDeal(json.data);
@@ -506,6 +515,7 @@ export default function HubSpotProCrmApp() {
       );
       await fetchAllCrmData();
     }
+    return true;
   };
 
   const handleCreateDeal = async (payload: {
@@ -552,8 +562,8 @@ export default function HubSpotProCrmApp() {
     });
     if (!res.ok) {
       const errJson = await res.json().catch(() => ({}));
-      const msg = (errJson as { error?: string }).error || res.statusText || 'Falha ao atualizar o negócio';
-      if (!options?.silent) showToast(`Erro ao atualizar negócio: ${msg}`);
+      const msg = dealSaveErrorMessage(res.status, errJson, res.statusText || 'Falha ao atualizar o negócio');
+      if (!options?.silent) showToast(msg === DEAL_NOT_OWNER_MESSAGE ? msg : `Erro ao atualizar negócio: ${msg}`);
       throw new Error(msg);
     }
     const json = await res.json();
@@ -566,7 +576,7 @@ export default function HubSpotProCrmApp() {
     const outcome = await requestDelete(`/api/deals/${dealId}`, 'Não foi possível excluir o negócio.');
     if (!outcome.ok) {
       // Falhou: o negócio continua na lista e o motivo aparece.
-      showToast(outcome.message);
+      showToast(outcome.kind === 'error' && outcome.code === 'DEAL_NOT_OWNER' ? DEAL_NOT_OWNER_MESSAGE : outcome.message);
       return;
     }
     recordDeletedDeal(dealId);
@@ -1278,6 +1288,8 @@ export default function HubSpotProCrmApp() {
   );
   const canViewChamadosDealDrawer = Boolean(userModuleAccess.chamados);
   const canEditDealDrawer = canEditDealsFromPermissions(activeRbacUser);
+  // Trava por proprietário (CISO 14/12): ator da sessão real para decidir quem edita cada negócio.
+  const [dealEditActor, setDealEditActor] = useState<DealEditActor | null>(null);
   const canCreateContactInPanel = canEditCrmItemFromPermissions(activeRbacUser, 'crm.contacts');
   const canCreateCompanyInPanel = canEditCrmItemFromPermissions(activeRbacUser, 'crm.companies');
   const canViewContactRecord = canViewCrmItemFromPermissions(activeRbacUser, 'crm.contacts');
@@ -2977,6 +2989,7 @@ export default function HubSpotProCrmApp() {
                     onUpdateDeal={handleUpdateDeal}
                     onDeleteDeal={handleDeleteDeal}
                     canEditDeal={canEditDealDrawer}
+                    dealEditActor={dealEditActor}
                     canDeleteDeal={canDeleteDealDrawer}
                     canSendEmail={canSendDealEmail}
                     ownerOptions={dealOwnerOptions}
