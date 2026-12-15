@@ -22,6 +22,7 @@ import {
   buildContactMergePlan,
   buildMergePlanCounts,
   choosePrimaryRecord,
+  contactGroupMaxSize,
   getCompanyMergeBlock,
   haveConflictingCnpjs,
   jaroWinklerSimilarity,
@@ -448,25 +449,54 @@ export class DuplicatesIndex {
   }
 
   private applyContactChanges(changed: Contact[], removed: string[]): void {
+    // Grupos tocados: se um deles passar do limite (ou voltar para baixo dele), todos os membros
+    // são reavaliados, para o resultado continuar igual ao da detecção completa.
+    const touched = new Map<string, boolean>();
+    const noteKeys = (keys: string[]) => {
+      for (const k of keys) {
+        if (!touched.has(k)) touched.set(k, (this.buckets.get(k)?.size || 0) <= contactGroupMaxSize(k));
+      }
+    };
+    for (const id of removed) {
+      const f = this.contacts.get(id);
+      if (f) noteKeys(f.keys);
+    }
+    const newFeats = changed.map((c) => [c, contactFeat(c)] as const);
+    for (const [c, f] of newFeats) {
+      const old = this.contacts.get(c.id);
+      if (old) noteKeys(old.keys);
+      noteKeys(f.keys);
+    }
     for (const id of removed) {
       const f = this.contacts.get(id);
       if (f) this.bucketRemove(f, id);
       this.contactPairs.dropId(id);
       this.contacts.delete(id);
     }
-    for (const c of changed) {
+    for (const [c, f] of newFeats) {
       const old = this.contacts.get(c.id);
       if (old) this.bucketRemove(old, c.id);
       this.contactPairs.dropId(c.id);
-      const f = contactFeat(c);
       this.contacts.set(c.id, f);
       for (const k of f.keys) this.bucketAdd(k, c.id);
     }
-    for (const c of changed) {
-      const fa = this.contacts.get(c.id)!;
+    const dirty = new Set<string>(changed.map((c) => c.id));
+    for (const [k, wasAllowed] of touched) {
+      const members = this.buckets.get(k);
+      const allowed = (members?.size || 0) <= contactGroupMaxSize(k);
+      if (allowed !== wasAllowed && members) for (const id of members) dirty.add(id);
+    }
+    for (const id of dirty) if (!changed.some((c) => c.id === id)) this.contactPairs.dropId(id);
+    for (const id of dirty) {
+      const fa = this.contacts.get(id);
+      if (!fa) continue;
       const others = new Set<string>();
-      for (const k of fa.keys) for (const id of this.buckets.get(k) || []) if (id !== c.id) others.add(id);
-      for (const id of others) this.contactPairs.set(c.id, id, evaluateContactPair(fa, this.contacts.get(id)!));
+      for (const k of fa.keys) {
+        const members = this.buckets.get(k);
+        if (!members || members.size > contactGroupMaxSize(k)) continue;
+        for (const other of members) if (other !== id) others.add(other);
+      }
+      for (const other of others) this.contactPairs.set(id, other, evaluateContactPair(fa, this.contacts.get(other)!));
     }
   }
 
@@ -542,16 +572,18 @@ export class DuplicatesIndex {
       yield;
     }
     const contPairs = new PairStore();
-    const done = new Set<string>();
     let steps = 0;
-    for (const members of buckets.values()) {
-      if (members.size < 2) continue;
+    for (const [bucketKey, members] of buckets) {
+      if (members.size < 2 || members.size > contactGroupMaxSize(bucketKey)) continue;
       const arr = Array.from(members);
       for (let x = 0; x < arr.length; x++) {
+        const kx = contFeats.get(arr[x])!.keys;
         for (let y = x + 1; y < arr.length; y++) {
-          const k = PairStore.key(arr[x], arr[y]);
-          if (done.has(k)) continue;
-          done.add(k);
+          // Cada par uma vez só, no grupo de menor chave em comum (sem Set de todos os pares).
+          const ky = contFeats.get(arr[y])!.keys;
+          let first = bucketKey;
+          for (const k of kx) if (k < first && ky.includes(k) && (buckets.get(k)?.size || 0) <= contactGroupMaxSize(k)) first = k;
+          if (first !== bucketKey) continue;
           const m = evaluateContactPair(contFeats.get(arr[x])!, contFeats.get(arr[y])!);
           if (m) contPairs.set(arr[x], arr[y], m);
           if ((++steps & 4095) === 0) yield;

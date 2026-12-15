@@ -437,8 +437,8 @@ export function HubSpotCardEmailComposer({
           </span>
           <div className="flex flex-wrap gap-1.5">
             {quickSelectableContacts.map((c) => {
-              const inTo = toEmails.toLowerCase().includes(c.email.toLowerCase());
-              const inCc = ccEmails.toLowerCase().includes(c.email.toLowerCase());
+              const inTo = toEmails.toLowerCase().includes((c.email || "").toLowerCase());
+              const inCc = ccEmails.toLowerCase().includes((c.email || "").toLowerCase());
               const isLinked =
                 c.id === primaryContact?.id || linkedContacts.some((lc) => lc.id === c.id);
               return (

@@ -48,3 +48,26 @@ describe('Contato com e-mail nulo', () => {
     assert.equal(repo.canSendMarketingEmailToContact(repo.getState().contacts[0].id).allowed, false);
   });
 });
+
+describe('Varredura: contatos com email null não derrubam as telas do CRM (item 3, 15/12)', () => {
+  it('rotas principais respondem sem 500', async () => {
+    const { repo, call } = setup();
+    for (const c of repo.getState().contacts.slice(0, 4)) (c as { email: unknown }).email = null;
+    const routes = [
+      '/api/bootstrap',
+      '/api/contacts?limit=50',
+      '/api/companies?limit=50',
+      '/api/deals',
+      '/api/data-health/summary',
+      '/api/data-health/duplicates',
+      '/api/marketing/segments',
+      '/api/marketing/campaigns',
+      '/api/ai-insights',
+      '/api/tasks',
+    ];
+    for (const r of routes) {
+      const res = await call('GET', r);
+      assert.notEqual(res.status, 500, r + ': ' + JSON.stringify(res.body).slice(0, 200));
+    }
+  });
+});

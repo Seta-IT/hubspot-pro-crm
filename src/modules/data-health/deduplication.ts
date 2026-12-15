@@ -431,6 +431,18 @@ export function buildMergePlanCounts(
   };
 }
 
+/**
+ * Item 3 da auditoria (15/12): tamanho máximo de um grupo de contatos para gerar pares.
+ * Um e-mail ou telefone repetido em mais de 100 contatos é endereço genérico ou central
+ * telefônica (não é duplicidade); empresa, domínio ou prefixo com mais de 1.000 contatos geraria
+ * mais de meio milhão de comparações. O par continua avaliado por qualquer outro grupo em comum.
+ */
+export const CONTACT_EXACT_GROUP_MAX = 100;
+export const CONTACT_GROUP_MAX = 1000;
+export function contactGroupMaxSize(key: string): number {
+  return key.startsWith('e:') || key.startsWith('p:') ? CONTACT_EXACT_GROUP_MAX : CONTACT_GROUP_MAX;
+}
+
 class PairBuckets {
   private buckets = new Map<string, number[]>();
   add(key: string | null | undefined, idx: number): void {
@@ -453,6 +465,35 @@ class PairBuckets {
       }
     }
     return out;
+  }
+  /**
+   * Pares (i<j) que dividem ao menos um grupo, cada um uma vez só (no grupo de menor chave em
+   * comum), sem guardar todos os pares em memória. Ordem não definida.
+   */
+  *uniquePairs(maxSize: (key: string) => number = () => Infinity): Generator<[number, number]> {
+    const keysOf = new Map<number, string[]>();
+    for (const [key, b] of this.buckets) {
+      if (b.length > maxSize(key)) continue;
+      for (const idx of b) {
+        const ks = keysOf.get(idx);
+        if (ks) ks.push(key);
+        else keysOf.set(idx, [key]);
+      }
+    }
+    for (const [key, b] of this.buckets) {
+      if (b.length < 2 || b.length > maxSize(key)) continue;
+      for (let x = 0; x < b.length; x++) {
+        const kx = keysOf.get(b[x])!;
+        for (let y = x + 1; y < b.length; y++) {
+          if (b[x] === b[y]) continue;
+          const ky = keysOf.get(b[y])!;
+          let first = key;
+          for (const k of kx) if (k < first && ky.includes(k)) first = k;
+          if (first !== key) continue;
+          yield b[x] < b[y] ? [b[x], b[y]] : [b[y], b[x]];
+        }
+      }
+    }
   }
   groups(): number[][] {
     return [...this.buckets.values()];
@@ -495,7 +536,12 @@ export function detectDuplicateContacts(
     if (localPrefix[i]) buckets.add(`l:${localPrefix[i]}`, i);
   }
 
-  for (const [i, j] of sortedPairKeys(buckets.pairs(n), n)) {
+  // Auditoria 15/12 (item 3): os pares não vão mais todos para um Set (com ~5,8 mil contatos no
+  // mesmo grupo, como a central telefônica de uma empresa, o Set estourava "Set maximum size
+  // exceeded" e derrubava o bootstrap). Cada par é visto uma vez só, no menor grupo em comum, e
+  // os resultados são ordenados pela mesma chave de par de antes: saída idêntica.
+  const resultKeys: number[] = [];
+  for (const [i, j] of buckets.uniquePairs(contactGroupMaxSize)) {
     const c1 = contacts[i];
     const c2 = contacts[j];
 
@@ -564,6 +610,7 @@ export function detectDuplicateContacts(
         counts
       );
 
+      resultKeys.push(i * n + j);
       results.push({
         entityType: 'CONTACT',
         primary,
@@ -575,7 +622,8 @@ export function detectDuplicateContacts(
     }
   }
 
-  return results.sort((a, b) => b.confidenceScore - a.confidenceScore);
+  const order = results.map((_, x) => x).sort((a, b) => resultKeys[a] - resultKeys[b]);
+  return order.map((x) => results[x]).sort((a, b) => b.confidenceScore - a.confidenceScore);
 }
 
 export function normalizeCnpjDigits(cnpj: string | null | undefined): string {
