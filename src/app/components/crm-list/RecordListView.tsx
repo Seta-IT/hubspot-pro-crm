@@ -7,7 +7,7 @@
 // horizontal e paginação 25/50/100. Os dados vêm de fora (servidor ou cliente).
 // ============================================================================
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { ChevronDown, ChevronRight, Columns3, Kanban, MoreVertical, Plus, Search, Settings, SlidersHorizontal, Table2 } from 'lucide-react';
+import { ChevronDown, Columns3, Kanban, MoreVertical, Plus, Search, Settings, SlidersHorizontal, Table2 } from 'lucide-react';
 import { activeFilterCount, type CrmListDisplay } from '../../lib/crm-list';
 import type { CrmListViewsApi } from './useCrmListViews';
 import type { CrmBulkAction, CrmColumnDef, CrmFilterDef, CrmSortOption } from './types';
@@ -37,7 +37,8 @@ export interface RecordListViewProps<Row> {
   canBoard?: boolean;
   onDisplayChange?: (d: CrmListDisplay) => void;
   columns: CrmColumnDef<Row>[];
-  nameColumn: { label: string; render: (row: Row) => React.ReactNode; width?: number };
+  /** Coluna do nome: fixa à esquerda, sem ícone/avatar; text = texto inteiro do tooltip. */
+  nameColumn: { label: string; render: (row: Row) => React.ReactNode; text: (row: Row) => string; width?: number };
   rows: Row[];
   rowId: (row: Row) => string;
   onOpenRow?: (row: Row) => void;
@@ -52,6 +53,23 @@ export interface RecordListViewProps<Row> {
   exporting?: boolean;
   onExport: (visible: CrmColumnDef<Row>[]) => void;
   footer?: React.ReactNode;
+}
+
+/** Larguras fixas (px): checkbox, nome (mais larga) e padrão das demais colunas. */
+const CHECK_W = 40;
+const NAME_W = 280;
+const COL_W = 180;
+const TH = 'sticky top-0 bg-[#f5f8fa] px-3 py-0 h-[38px] align-middle whitespace-nowrap font-semibold border-b border-[#dfe3eb]';
+const TD = 'px-3 py-0 h-[38px] align-middle whitespace-nowrap overflow-hidden border-b border-[#eaf0f6]';
+const colW = (c: { width?: number }) => c.width || COL_W;
+/** Tooltip com o texto inteiro da célula (mesmo texto do CSV); vazio não gera tooltip. */
+function cellTitle<Row>(c: CrmColumnDef<Row>, r: Row): string | undefined {
+  try {
+    const t = String(c.csv(r) ?? '').trim();
+    return t || undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 const BTN = 'inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-[4px] border border-[#cbd6e2] bg-white text-xs font-semibold text-[#33475b] hover:bg-[#f5f8fa] cursor-pointer';
@@ -128,6 +146,7 @@ export default function RecordListView<Row>(props: RecordListViewProps<Row>) {
     props.onDisplayChange?.(d);
   };
   const colSpan = visibleColumns.length + 3;
+  const nameW = props.nameColumn.width || NAME_W;
 
   return (
     <div className="space-y-3 pb-16" data-testid={testId + '-list'}>
@@ -253,30 +272,40 @@ export default function RecordListView<Row>(props: RecordListViewProps<Row>) {
         </div>
       ) : null}
 
-      {/* Tabela */}
-      <div className="rounded-[4px] border border-[#cbd6e2] bg-white overflow-x-auto">
-        <table className="w-full min-w-max text-left border-collapse" data-testid={testId + '-table'}>
-          <thead className="bg-[#f5f8fa] text-[11px] font-semibold uppercase tracking-wide text-[#33475b]">
-            <tr>
-              <th className="sticky left-0 z-10 bg-[#f5f8fa] w-9 px-3 py-2.5 border-b border-[#cbd6e2]">
+      {/* Tabela — padrão das listas do CRM: linhas compactas (38px), uma linha por célula com
+          reticências + tooltip, larguras fixas, nome e checkbox fixos à esquerda, cabeçalho fixo e
+          rolagem horizontal. Sem ícones/avatares ao lado do nome. */}
+      <div className="rounded-[3px] border border-[#dfe3eb] bg-white overflow-auto max-h-[calc(100vh-240px)] min-h-[200px]" data-testid={testId + '-table-scroll'}>
+        <table className="min-w-max text-left border-separate border-spacing-0 table-fixed" data-testid={testId + '-table'}>
+          <colgroup>
+            <col style={{ width: CHECK_W }} />
+            <col style={{ width: nameW }} />
+            {visibleColumns.map((c) => (
+              <col key={c.id} style={{ width: colW(c) }} />
+            ))}
+            <col style={{ width: 44 }} />
+          </colgroup>
+          <thead className="text-[13px] font-semibold text-[#33475b]">
+            <tr className="h-[38px]">
+              <th className={TH + ' left-0 z-30'} style={{ width: CHECK_W, minWidth: CHECK_W, maxWidth: CHECK_W }}>
                 <input type="checkbox" checked={allOnPage} onChange={toggleAll} aria-label="Selecionar todos desta página" data-testid={testId + '-select-all'} />
               </th>
-              <th className="sticky left-9 z-10 bg-[#f5f8fa] px-3 py-2.5 border-b border-r border-[#cbd6e2]" style={{ minWidth: props.nameColumn.width || 240 }}>
-                {props.nameColumn.label}
+              <th className={TH + ' z-30 border-r'} style={{ left: CHECK_W, width: nameW, minWidth: nameW, maxWidth: nameW }} title={props.nameColumn.label}>
+                <span className="block truncate">{props.nameColumn.label}</span>
               </th>
               {visibleColumns.map((c) => (
-                <th key={c.id} className="px-3 py-2.5 border-b border-[#cbd6e2] whitespace-nowrap" style={{ minWidth: c.width || 160 }}>
-                  {c.label}
+                <th key={c.id} className={TH + ' z-20'} style={{ width: colW(c), minWidth: colW(c), maxWidth: colW(c) }} title={c.label}>
+                  <span className="block truncate">{c.label}</span>
                 </th>
               ))}
-              <th className="px-2 py-2.5 border-b border-[#cbd6e2] w-10">
+              <th className={TH + ' z-20 px-2'} style={{ width: 44 }}>
                 <button type="button" onClick={() => setPanel('columns')} aria-label="Adicionar colunas" title="Adicionar colunas" className="p-0.5 rounded text-[#0091ae] hover:bg-[#eaf0f6] cursor-pointer">
                   <Plus className="w-4 h-4" />
                 </button>
               </th>
             </tr>
           </thead>
-          <tbody className="text-xs text-[#33475b]">
+          <tbody className="text-[13px] text-[#33475b]">
             {props.loading && !rows.length ? (
               <tr>
                 <td colSpan={colSpan} className="px-4 py-8 text-center text-[#516f90]" data-testid={testId + '-loading'}>
@@ -299,9 +328,10 @@ export default function RecordListView<Row>(props: RecordListViewProps<Row>) {
               rows.map((r) => {
                 const id = rowId(r);
                 const isSel = Boolean(selected[id]);
+                const bg = isSel ? 'bg-[#e5f5f8]' : 'bg-white group-hover:bg-[#f5f8fa]';
                 return (
-                  <tr key={id} className={'border-b border-[#eaf0f6] ' + (isSel ? 'bg-[#e5f5f8]' : 'hover:bg-[#f5f8fa]')} data-testid={testId + '-row'}>
-                    <td className={'sticky left-0 z-[1] px-3 py-2 ' + (isSel ? 'bg-[#e5f5f8]' : 'bg-white')}>
+                  <tr key={id} className="group h-[38px]" data-testid={testId + '-row'}>
+                    <td className={TD + ' sticky left-0 z-[2] ' + bg} style={{ width: CHECK_W, minWidth: CHECK_W, maxWidth: CHECK_W }}>
                       <input
                         type="checkbox"
                         checked={isSel}
@@ -316,22 +346,15 @@ export default function RecordListView<Row>(props: RecordListViewProps<Row>) {
                         aria-label="Selecionar registro"
                       />
                     </td>
-                    <td className={'sticky left-9 z-[1] px-3 py-2 border-r border-[#eaf0f6] ' + (isSel ? 'bg-[#e5f5f8]' : 'bg-white')}>
-                      <div className="flex items-center gap-1.5 min-w-0">
-                        {props.onOpenRow ? (
-                          <button type="button" onClick={() => props.onOpenRow?.(r)} aria-label="Visualizar" title="Visualizar" className="p-0.5 rounded text-[#7c98b6] hover:text-[#33475b] cursor-pointer">
-                            <ChevronRight className="w-3.5 h-3.5" />
-                          </button>
-                        ) : null}
-                        {props.nameColumn.render(r)}
-                      </div>
+                    <td className={TD + ' sticky z-[2] border-r ' + bg} style={{ left: CHECK_W, width: nameW, minWidth: nameW, maxWidth: nameW }} title={props.nameColumn.text(r)} data-testid={testId + '-name-cell'}>
+                      <div className="truncate">{props.nameColumn.render(r)}</div>
                     </td>
                     {visibleColumns.map((c) => (
-                      <td key={c.id} className="px-3 py-2 align-middle whitespace-nowrap max-w-[320px] truncate">
-                        {c.render(r)}
+                      <td key={c.id} className={TD + ' ' + bg} style={{ width: colW(c), minWidth: colW(c), maxWidth: colW(c) }} title={cellTitle(c, r)}>
+                        <div className="truncate">{c.render(r)}</div>
                       </td>
                     ))}
-                    <td />
+                    <td className={TD + ' ' + bg} />
                   </tr>
                 );
               })

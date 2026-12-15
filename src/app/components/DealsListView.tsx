@@ -9,7 +9,6 @@
 // o servidor revalida cada PATCH/DELETE.
 // ============================================================================
 import React, { useMemo, useState } from 'react';
-import { Handshake } from 'lucide-react';
 import {
   bulkDeleteGate,
   bulkResultMessage,
@@ -184,7 +183,7 @@ export default function DealsListView(props: DealsListViewProps) {
         if (!d.contact) return DASH;
         const name = (String(d.contact.firstName || '') + ' ' + String(d.contact.lastName || '')).trim() || 'Contato';
         return props.canViewContacts && props.onOpenContact ? (
-          <button type="button" onClick={() => props.onOpenContact?.(d.contact!.id)} className="text-[#0091ae] font-semibold hover:underline cursor-pointer">
+          <button type="button" onClick={() => props.onOpenContact?.(d.contact!.id)} className="inline-block max-w-full truncate align-middle text-left text-[#0091ae] font-medium hover:underline cursor-pointer">
             {name}
           </button>
         ) : (
@@ -204,7 +203,7 @@ export default function DealsListView(props: DealsListViewProps) {
         !d.company ? (
           DASH
         ) : props.canViewCompanies && props.onOpenCompany ? (
-          <button type="button" onClick={() => props.onOpenCompany?.(d.company!.id)} className="text-[#0091ae] font-semibold hover:underline cursor-pointer">
+          <button type="button" onClick={() => props.onOpenCompany?.(d.company!.id)} className="inline-block max-w-full truncate align-middle text-left text-[#0091ae] font-medium hover:underline cursor-pointer">
             {d.company.name}
           </button>
         ) : (
@@ -352,16 +351,11 @@ export default function DealsListView(props: DealsListViewProps) {
         columns={columns}
         nameColumn={{
           label: 'Nome do negócio',
-          width: 240,
+          text: (d) => d.title || 'Negócio sem nome',
           render: (d) => (
-            <span className="inline-flex items-center gap-2 min-w-0">
-              <span className="w-6 h-6 rounded bg-[#fff1ee] text-[#ff7a59] flex items-center justify-center shrink-0" aria-hidden>
-                <Handshake className="w-3.5 h-3.5" />
-              </span>
-              <button type="button" onClick={() => onOpenDeal(d)} className="text-[#0091ae] font-semibold hover:underline truncate max-w-[200px] cursor-pointer text-left" data-testid="deals-row-name">
-                {d.title || 'Negócio sem nome'}
-              </button>
-            </span>
+            <button type="button" onClick={() => onOpenDeal(d)} className="inline-block max-w-full truncate align-middle text-left text-[#0091ae] font-medium hover:underline cursor-pointer" data-testid="deals-row-name">
+              {d.title || 'Negócio sem nome'}
+            </button>
           ),
         }}
         rows={rows}

@@ -84,12 +84,6 @@ function readAssocCompanyIds(c: Contact): string[] {
   return Array.isArray(raw) ? raw.map(String).filter(Boolean) : [];
 }
 
-function contactInitials(c: { firstName?: string | null; lastName?: string | null }): string {
-  const a = String(c.firstName || '').trim().charAt(0);
-  const b = String(c.lastName || '').trim().charAt(0);
-  return (a + b).toUpperCase() || '?';
-}
-
 const DASH = <span className="text-[#7c98b6]">--</span>;
 const txt = (v: unknown) => (String(v ?? '').trim() ? <span>{String(v)}</span> : DASH);
 
@@ -190,7 +184,7 @@ export default function ContactsListView(props: ContactsListViewProps) {
   const companyLink = (co: Company | null | undefined) =>
     co ? (
       canViewCompanies && onOpenCompany ? (
-        <button type="button" onClick={() => onOpenCompany(co.id)} className="text-[#0091ae] font-semibold hover:underline cursor-pointer" data-testid="contacts-row-company">
+        <button type="button" onClick={() => onOpenCompany(co.id)} className="inline-block max-w-full truncate align-middle text-left text-[#0091ae] font-medium hover:underline cursor-pointer" data-testid="contacts-row-company">
           {co.name}
         </button>
       ) : (
@@ -339,16 +333,11 @@ export default function ContactsListView(props: ContactsListViewProps) {
         columns={columns}
         nameColumn={{
           label: 'Nome',
-          width: 220,
+          text: (c) => fullName(c),
           render: (c) => (
-            <span className="inline-flex items-center gap-2 min-w-0">
-              <span className="w-6 h-6 rounded-full bg-[#eaf0f6] text-[#516f90] text-[9px] font-semibold flex items-center justify-center shrink-0" aria-hidden>
-                {contactInitials(c)}
-              </span>
-              <button type="button" onClick={() => onOpenContact(c.id)} className="text-[#0091ae] font-semibold hover:underline truncate max-w-[180px] cursor-pointer text-left" data-testid="contacts-row-name">
-                {fullName(c)}
-              </button>
-            </span>
+            <button type="button" onClick={() => onOpenContact(c.id)} className="inline-block max-w-full truncate align-middle text-left text-[#0091ae] font-medium hover:underline cursor-pointer" data-testid="contacts-row-name">
+              {fullName(c)}
+            </button>
           ),
         }}
         rows={rows}
