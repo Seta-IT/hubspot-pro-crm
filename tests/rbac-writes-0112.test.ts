@@ -227,7 +227,8 @@ describe('(3) listas filtradas no servidor: contatos e e-mails', () => {
     assert.deepEqual([...ids].sort(), [s.cA.id, s.cA2.id].sort());
     assert.equal((r.body as { total: number }).total, 2);
     assert.ok(!JSON.stringify(r.body).includes('Secreto') && !JSON.stringify(r.body).includes('b1@b.com.br'));
-    assert.equal((r.body as { data: Array<{ company: { id: string } | null }> }).data[0].company?.id, s.coA.id);
+    // CCE-2: a empresa não vem mais embutida na lista de contatos; o vínculo é o companyId.
+    assert.equal((r.body as { data: Array<{ companyId: string | null }> }).data[0].companyId, s.coA.id);
     assert.match(String((r.headers || {})['Cache-Control'] || ''), /no-store/);
 
     const page = await s.call('GET', '/api/contacts', s.tokA, {}, { limit: '1', offset: '1', sort: 'name' });

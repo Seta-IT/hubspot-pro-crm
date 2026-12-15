@@ -6471,6 +6471,35 @@ export class CrmApiRouter {
   }
 
   /** Bootstrap/estado/overview: erp.proposals filtrado pelo escopo da sessao. */
+  /**
+   * CCE-2: cache curto dos pares duplicados por conjunto de registros visíveis. A tela Data Health
+   * busca os pares em várias páginas; sem cache cada página recalcularia tudo (~1,8 s por página).
+   * A chave usa as referências dos arrays do estado (o repositório troca o array a cada gravação)
+   * e os ids visíveis (carteira), então qualquer alteração ou outro usuário recalcula.
+   */
+  private duplicatesCache: { key: string; refs: unknown[]; contactDuplicates: ReturnType<typeof detectDuplicateContacts>; companyDuplicates: ReturnType<typeof detectDuplicateCompanies> } | null = null;
+
+  private cachedDuplicates(
+    contacts: Contact[],
+    companies: Company[],
+    deals: ReturnType<CrmRepository['listDeals']>,
+    timeline: ReturnType<CrmRepository['listTimelineEvents']>
+  ) {
+    const state = this.repo.getState() as unknown as Record<string, unknown>;
+    // Edições trocam o objeto no mesmo array (in place), então a chave inclui updatedAt de cada registro.
+    const refs = [state.contacts, state.companies, state.deals, state.timelineEvents];
+    const stamp = (x: { id: string; updatedAt?: string | null }) => `${x.id}@${x.updatedAt || ''}`;
+    const key = `${contacts.map(stamp).join(',')}|${companies.map(stamp).join(',')}|${deals.map(stamp).join(',')}|${timeline.length}|${timeline[0]?.id || ''}`;
+    const hit = this.duplicatesCache;
+    if (hit && hit.key === key && hit.refs.every((r, i) => r === refs[i])) {
+      return { contactDuplicates: hit.contactDuplicates, companyDuplicates: hit.companyDuplicates };
+    }
+    const contactDuplicates = detectDuplicateContacts(contacts, deals, timeline);
+    const companyDuplicates = detectDuplicateCompanies(companies, contacts, deals, timeline);
+    this.duplicatesCache = { key, refs, contactDuplicates, companyDuplicates };
+    return { contactDuplicates, companyDuplicates };
+  }
+
   private scopeBootstrapProposals<T>(payload: T, query: Record<string, string | undefined>, ctx: { trustedInternal: boolean; serviceAccount?: boolean }): T {
     const erp = (payload as { erp?: { proposals?: ErpCommercialProposal[] } })?.erp;
     if (!erp || !Array.isArray(erp.proposals)) return payload;
@@ -9605,8 +9634,7 @@ export class CrmApiRouter {
         const deals = this.repo.listDeals().filter((d) => dupGuard.canSeeOwned(d.ownerId));
         const timeline = this.repo.listTimelineEvents().filter((ev) => dupGuard.canSee(ev));
 
-        const contactDuplicates = detectDuplicateContacts(contacts, deals, timeline);
-        const companyDuplicates = detectDuplicateCompanies(companies, contacts, deals, timeline);
+        const { contactDuplicates, companyDuplicates } = this.cachedDuplicates(contacts, companies, deals, timeline);
         // CCE-2: ?limit=&offset= opcionais paginam os pares (9,6 mil pares = 38 MB sem paginação).
         // Sem limit, resposta igual à anterior.
         const cPage = paginate(contactDuplicates, query.limit, query.offset);
