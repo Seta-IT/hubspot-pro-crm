@@ -1,4 +1,5 @@
 import { proposalHasSale } from '../modules/erp/proposal-sale-lock';
+import { diffRecordFields } from '../modules/crm-audit/record-audit';
 import { mergeGcServiceOrders, type GcServiceOrderConflict } from './erp-service-orders-table';
 import {
   buildDefaultCrmItemPermissions,
@@ -972,6 +973,29 @@ export function linkedProposalIdFromDeal(
 }
 
 
+/** CISO 15/12: contexto de auditoria da exclusão de contato feita pelo repositório. */
+export interface ContactDeletionAudit {
+  actorName?: string;
+  actorEmail?: string | null;
+  /** Rota HTTP (ex.: 'DELETE /api/contacts/:id'). */
+  route?: string | null;
+  origin?: 'API' | 'SCRIPT';
+  /** Mescla: não grava DELETE (a mescla grava MERGE e MERGED_INTO). */
+  skipAudit?: boolean;
+}
+
+/** CISO 15/12: ator e rota das exclusões de contato vindas do journal do navegador. */
+export interface JournalDeletionAudit {
+  actorName?: string;
+  actorEmail?: string | null;
+  route?: string | null;
+}
+
+function contactAuditLabel(c: { firstName?: string; lastName?: string; email?: string | null } | null | undefined): string {
+  if (!c) return '';
+  return ((c.firstName || '') + ' ' + (c.lastName || '')).trim() || c.email || '';
+}
+
 // Lote 1-b (anti-ressurreicao): tombstones de ids apagados, gravados DENTRO do estado
 // (crm_state_v1.recordTombstones) -- sem DDL. So bloqueiam a RECRIACAO pelo journal do navegador
 // (e o backfill de seed) de um id que nao existe mais no servidor; codigo do servidor nao e afetado.
@@ -1618,7 +1642,7 @@ export class CrmRepository {
 
   reconcileClientState(
     journal?: ClientDurableJournal | null,
-    options?: { canIssueFiscalDocuments?: boolean }
+    options?: { canIssueFiscalDocuments?: boolean; audit?: JournalDeletionAudit }
   ): {
     reconciled: boolean;
     appliedCount: number;
@@ -1641,8 +1665,10 @@ export class CrmRepository {
 
     // 1. Apply deletions first
     const deletedContacts = new Set(journal.deletedContactIds || []);
+    const journalDeletedContacts: Contact[] = [];
     if (deletedContacts.size > 0) {
       const before = this.state.contacts.length;
+      journalDeletedContacts.push(...this.state.contacts.filter((c) => deletedContacts.has(c.id)));
       this.state.contacts = this.state.contacts.filter((c) => !deletedContacts.has(c.id));
       appliedCount += before - this.state.contacts.length;
     }
@@ -1939,6 +1965,22 @@ export class CrmRepository {
 
     if (appliedCount > 0) {
       for (const [key, before] of tombBeforeReconcile) this.recordDeletedSince(key, before);
+      // CISO 15/12: exclusão de contato vinda do journal do navegador também gera audit DELETE
+      // (origem JOURNAL), com o ator e a rota informados pelo router.
+      for (const c of journalDeletedContacts) {
+        this.pushCrmRecordAudit({
+          actorName: options?.audit?.actorName || 'Sistema STI-hub',
+          actorEmail: options?.audit?.actorEmail ?? null,
+          action: 'DELETE',
+          entityType: 'CONTACT',
+          entityId: c.id,
+          entityLabel: contactAuditLabel(c),
+          changes: diffRecordFields(c as unknown as Record<string, unknown>, {}),
+          details: 'Contato excluído pelo journal do navegador.',
+          source: 'JOURNAL',
+          route: options?.audit?.route ?? null,
+        });
+      }
       this.save();
     }
     const result: { reconciled: boolean; appliedCount: number; fiscalDropped?: number; tombstoneBlocked?: number } = {
@@ -2286,12 +2328,28 @@ export class CrmRepository {
     return updated;
   }
 
-  deleteContact(id: string): boolean {
+  deleteContact(id: string, audit?: ContactDeletionAudit): boolean {
     const tombBefore = this.tombstoneIdsOf('contacts');
+    const existing = this.state.contacts.find((c) => c.id === id);
     const before = this.state.contacts.length;
     this.state.contacts = this.state.contacts.filter((c) => c.id !== id);
     if (this.state.contacts.length < before) {
       this.recordDeletedSince('contacts', tombBefore);
+      // CISO 15/12: a exclusão fica auditada no repositório (ator, rota e origem), junto com a
+      // própria exclusão. A mescla passa skipAudit e grava MERGE + MERGED_INTO.
+      if (!audit?.skipAudit && existing) {
+        this.pushCrmRecordAudit({
+          actorName: audit?.actorName || 'Sistema STI-hub',
+          actorEmail: audit?.actorEmail ?? null,
+          action: 'DELETE',
+          entityType: 'CONTACT',
+          entityId: id,
+          entityLabel: contactAuditLabel(existing),
+          changes: diffRecordFields(existing as unknown as Record<string, unknown>, {}),
+          source: audit?.origin || 'API',
+          route: audit?.route ?? null,
+        });
+      }
       this.save();
       return true;
     }
@@ -9221,6 +9279,23 @@ export class CrmRepository {
       logs.length = 300;
     }
     rbac.auditLogs = logs;
+    return entry;
+  }
+
+  /** Acrescenta a entrada de auditoria sem gravar (o chamador salva junto com a alteração). */
+  private pushCrmRecordAudit(
+    input: Omit<CrmRecordAuditEntry, 'id' | 'timestamp'> & { timestamp?: string }
+  ): CrmRecordAuditEntry {
+    const logs = (this.state.crmRecordAuditLogs ||= []);
+    const entry: CrmRecordAuditEntry = {
+      ...input,
+      id: 'CRMAUD-' + Date.now().toString(36).toUpperCase() + '-' + Math.random().toString(36).slice(2, 7).toUpperCase(),
+      timestamp: input.timestamp || new Date().toISOString(),
+      actorName: input.actorName || 'Sistema STI-hub',
+      source: input.source || 'API',
+    };
+    logs.unshift(entry);
+    if (logs.length > CRM_RECORD_AUDIT_MAX) logs.length = CRM_RECORD_AUDIT_MAX;
     return entry;
   }
 

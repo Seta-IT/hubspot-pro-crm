@@ -475,6 +475,21 @@ export function stateForKvPersist(state: CrmDatabaseState): CrmDatabaseState {
 /** Tamanho do lote de upsert multi-linha (≤ 11 colunas => bem abaixo de 65535 params). */
 export const MIRROR_UPSERT_BATCH = 250;
 
+/** Tabelas espelho cujas deleções também consideram os tombstones gravados no estado. */
+export const MIRROR_TOMBSTONE_COLLECTIONS: Record<string, string> = {
+  crm_contacts: 'contacts',
+  crm_companies: 'companies',
+  crm_deals: 'deals',
+};
+
+/** Ids com tombstone (exclusão explícita) da coleção, como estão no estado gravado. */
+export function tombstoneIdsFor(state: CrmDatabaseState, key: string): Set<string> {
+  const bucket = state && state.recordTombstones ? state.recordTombstones[key] : undefined;
+  const out = new Set<string>();
+  if (bucket && typeof bucket === 'object') for (const id of Object.keys(bucket)) if (id) out.add(id);
+  return out;
+}
+
 /** Snapshot (ids conhecidos) por tabela, do último load/save deste processo. */
 const mirrorSnapshots = new Map<string, Set<string>>();
 
@@ -525,10 +540,27 @@ async function syncMirrorTable(client: PgQueryable, spec: MirrorTableSpec, state
   }
 
   // Deleções: só o que o app removeu explicitamente (estava no snapshot, saiu do estado).
+  // CISO 15/12 (órfã do Victor): o snapshot é deste processo e pode não conter o id (save
+  // concorrente, outra instância do Cloud Run, processo sem snapshot). Para contatos, empresas e
+  // negócios a decisão vem do BANCO: linhas do espelho que não estão no estado gravado E têm
+  // tombstone (exclusão explícita comprovada). Idempotente: a próxima gravação tenta de novo.
   const prev = mirrorSnapshots.get(spec.table);
+  const tombKey = MIRROR_TOMBSTONE_COLLECTIONS[spec.table];
   let deleted = 0;
   let skippedDeletes: string | undefined;
-  if (!prev) {
+  if (tombKey) {
+    const tomb = tombstoneIdsFor(state, tombKey);
+    const removed = [...dbHash.keys()].filter(
+      (id) => !current.has(id) && (tomb.has(id) || (prev ? prev.has(id) : false))
+    );
+    if (removed.length > 0 && current.size === 0 && removed.length > 10) {
+      skippedDeletes = 'lista atual vazia e ' + removed.length + ' linhas a apagar: deleção em massa bloqueada';
+      console.warn('[postgres] ' + spec.table + ': ' + skippedDeletes);
+    } else if (removed.length > 0) {
+      await client.query('DELETE FROM ' + spec.table + ' WHERE id = ANY($1::text[])', [removed]);
+      deleted = removed.length;
+    }
+  } else if (!prev) {
     skippedDeletes = 'sem snapshot carregado neste processo';
   } else {
     const removed = [...prev].filter((id) => !current.has(id) && dbHash.has(id));

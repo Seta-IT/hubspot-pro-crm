@@ -161,6 +161,7 @@ import {
   haveConflictingCnpjs,
 } from '../modules/data-health/deduplication';
 import { DataHealthService } from '../modules/data-health/health-service';
+import { checkMirrorOrphans } from '../modules/data-health/mirror-orphans';
 import { EnrichmentService } from '../modules/enrichment/enrichment-service';
 import { WorkflowEngine } from '../modules/workflows/workflow-engine';
 import {
@@ -3833,8 +3834,12 @@ export class CrmApiRouter {
     this.sanitizePipelineJournalUpserts(sanitizedJournal, query, ctx, resource);
     this.sanitizeEntityJournalUpserts(sanitizedJournal, query, ctx, resource);
     const deletionsDropped = this.sanitizeJournalDeletions(sanitizedJournal, query, ctx, resource, priv.allowed);
+    const journalActor = this.sessionAuditActor(query);
     const rec: { reconciled: boolean; appliedCount: number; fiscalDropped?: number; tombstoneBlocked?: number; deletionsDropped?: number } =
-      this.repo.reconcileClientState(sanitizedJournal, { canIssueFiscalDocuments: priv.allowed });
+      this.repo.reconcileClientState(sanitizedJournal, {
+        canIssueFiscalDocuments: priv.allowed,
+        audit: { actorName: journalActor.name, actorEmail: journalActor.email, route: resource },
+      });
     if (deletionsDropped > 0) rec.deletionsDropped = deletionsDropped;
     if (rec.fiscalDropped && rec.fiscalDropped > 0) {
       try {
@@ -8880,17 +8885,17 @@ export class CrmApiRouter {
           if ('status' in usage) return usage;
           const blocked = this.rejectIfRecordInUse('contact', { id: existing.id, email: existing.email }, usage);
           if (blocked) return blocked;
-          const deleted = this.repo.deleteContact(id);
+          // CISO 15/12: o audit DELETE é gravado pelo repositório (deleteContact), com ator e rota.
+          const delActor = this.sessionAuditActor(query);
+          const deleted = this.repo.deleteContact(id, {
+            actorName: delActor.name,
+            actorEmail: delActor.email,
+            route: 'DELETE /api/contacts/:id',
+            origin: 'API',
+          });
           if (!deleted) {
             return { status: 404, body: { error: 'Contato não encontrado.' } };
           }
-          this.auditCrmRecord(query, {
-            action: 'DELETE',
-            entityType: 'CONTACT',
-            entityId: id,
-            entityLabel: contactLabel(existing),
-            changes: diffRecordFields(existing as unknown as Record<string, unknown>, {}),
-          });
           return { status: 200, body: { success: true, deletedId: id } };
         }
       }
@@ -10005,6 +10010,35 @@ export class CrmApiRouter {
           actor: this.sessionAuditActor(query),
         });
         return { status: 200, body: { data: result } };
+      }
+
+      // CISO 15/12: checagem só leitura de órfãs do espelho (crm_contacts/crm_companies/crm_deals x estado).
+      // Base inteira: sessão 2FA + CRM; só admin ou escopo TODOS (como o painel de pendentes). Sem limpeza.
+      if (cleanPath === '/api/data-health/mirror-orphans' && method === 'GET') {
+        const moGuard = this.crmActivityRowGuard(query, ctx, {});
+        if (!moGuard.ok) return { status: moGuard.status, body: moGuard.body, headers: this.noStoreHeaders() };
+        if (moGuard.restricted) {
+          return {
+            status: 403,
+            headers: this.noStoreHeaders(),
+            body: { error: 'Seu perfil não pode conferir o espelho da base inteira.', code: 'CRM_MIRROR_ORPHANS_FORBIDDEN' },
+          };
+        }
+        const moPool = getPostgresPool();
+        if (!moPool) {
+          return {
+            status: 200,
+            headers: this.noStoreHeaders(),
+            body: { data: { available: false, reason: 'Sem PostgreSQL: não há tabelas espelho neste ambiente.' } },
+          };
+        }
+        try {
+          const report = await checkMirrorOrphans(moPool as unknown as Parameters<typeof checkMirrorOrphans>[0]);
+          return { status: 200, headers: this.noStoreHeaders(), body: { data: { available: true, ...report } } };
+        } catch (err) {
+          console.error('[data-health] checagem de órfãs do espelho falhou:', (err as Error)?.message || err);
+          return { status: 503, headers: this.noStoreHeaders(), body: { error: 'Não foi possível conferir o espelho agora.', code: 'MIRROR_CHECK_UNAVAILABLE' } };
+        }
       }
 
       // Auditoria de registros do CRM: GET /api/data-health/audit?entityType=&entityId=&action=&limit=

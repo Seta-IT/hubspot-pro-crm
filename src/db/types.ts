@@ -2762,6 +2762,7 @@ export type CrmRecordAuditAction =
   | 'UPDATE'
   | 'DELETE'
   | 'MERGE'
+  | 'MERGED_INTO'
   | 'REASSIGN_OWNER'
   | 'CLEANUP';
 
@@ -2785,5 +2786,7 @@ export interface CrmRecordAuditEntry {
   details?: string;
   /** Ex.: ids e CNPJ de cada lado num MERGE. */
   metadata?: Record<string, unknown>;
-  source?: 'API' | 'AUTO_CLEAN' | 'SCRIPT';
+  source?: 'API' | 'AUTO_CLEAN' | 'SCRIPT' | 'JOURNAL';
+  /** Rota HTTP que originou a ação (ex.: DELETE /api/contacts/:id, POST /api/state/reconcile). */
+  route?: string | null;
 }
