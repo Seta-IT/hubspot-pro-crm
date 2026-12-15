@@ -45,6 +45,8 @@ const ADMIN: U = { uid: 'usr-api-admin', email: 'admin.api@seta.test', name: 'Ad
 const ANA: U = { uid: 'usr-ana', email: 'ana@seta.test', name: 'Ana Vendas', roleId: 'GERENTE_COMERCIAL', scope: 'PROPRIOS', erp: true };
 const BRUNO: U = { uid: 'usr-bruno', email: 'bruno@seta.test', name: 'Bruno Vendas', roleId: 'VENDEDOR_SALES', scope: 'PROPRIOS', erp: true };
 const CARLA: U = { uid: 'usr-carla', email: 'carla@seta.test', name: 'Carla Outra', roleId: 'VENDEDOR_SALES', scope: 'PROPRIOS', erp: true };
+// CISO 14/12 (ressalva a): segundo SUPER_ADMIN, que confirma/concede escopo perigoso (ninguem para si mesmo).
+const SEC: U = { uid: 'usr-sec-admin', email: 'sec.admin@seta.test', name: 'Seguranca Admin', roleId: 'SUPER_ADMIN', scope: 'TODOS', admin: true, erp: true };
 const FIN: U = { uid: 'usr-fin', email: 'fin@seta.test', name: 'Fernanda Financeiro', roleId: 'FINANCEIRO_FATURAMENTO', scope: 'TODOS', erp: true };
 
 function session(u: U) {
@@ -98,7 +100,7 @@ function userRec(env: Env, id: string) {
 function makeEnv(): Env {
   const repo = createInMemoryRepository();
   const router = new CrmApiRouter(repo);
-  const users = [ADMIN, ANA, BRUNO, CARLA, FIN];
+  const users = [ADMIN, ANA, BRUNO, CARLA, FIN, SEC];
   for (const u of users) {
     repo.upsertRbacUser({ id: u.uid, email: u.email, name: u.name, roleId: u.roleId as never, scope: u.scope as never, active: true });
   }
@@ -116,7 +118,7 @@ function makeEnv(): Env {
       ticketsServiceDeskAccess: 'FULL',
       marketingAutomationAccess: 'VIEW',
     };
-    const perms = u.uid === ADMIN.uid || u.uid === FIN.uid ? FULL_ERP : SELLER_ERP;
+    const perms = u.uid === ADMIN.uid || u.uid === FIN.uid || u.uid === SEC.uid ? FULL_ERP : SELLER_ERP;
     r.erpPermissions = { ...(r.erpPermissions as NonNullable<typeof r.erpPermissions>), erpRole: 'X', maxDiscountPercent: 0, canIssueFiscalDocuments: false, canApproveProposals: false, canDeleteErpRecords: false, ...(perms as object) } as never;
   }
   const coAna = repo.createCompany({ name: 'Empresa Ana Ltda', ownerName: 'Ana Vendas' });
@@ -202,7 +204,7 @@ const body = (r: IntegrationHttpResponse) => r.body as any;
 const rpc = (token: string, msg: unknown) => req('POST', '/api/mcp', { headers: { ...bearer(token), accept: 'application/json, text/event-stream' }, body: msg });
 
 async function createKey(env: Env, input: Record<string, unknown>) {
-  const res = await handleIamIntegrationKeys(req('POST', '/api/iam/integration-keys', { session: session(ADMIN), body: input }), env.deps);
+  const res = await handleIamIntegrationKeys(req('POST', '/api/iam/integration-keys', { session: session(SEC), body: input }), env.deps);
   return { res, secret: body(res)?.secret as string };
 }
 async function keyFor(env: Env, owner: string, portfolioScope: string, scopes: string[], moduleAccess = { crm: true, chamados: false, erp: true }) {
@@ -518,10 +520,10 @@ describe('Lote 3: consentimento OAuth, IAM e MCP', () => {
     const clientId = body(reg).client_id as string;
     // CISO 26/11 (2): sem o IAM verificar o cliente e confirmar o escopo perigoso, nada perigoso e oferecido.
     if (iamScopes) {
-      const conf = await handleIamIntegrationKeys(req('POST', '/api/iam/integration-keys/dangerous-confirmations', { session: session(ADMIN), body: { subjectType: 'client', subjectId: clientId, scopes: iamScopes, clientVerified: true, confirmDangerousScopes: true } }), env.deps);
+      const conf = await handleIamIntegrationKeys(req('POST', '/api/iam/integration-keys/dangerous-confirmations', { session: session(SEC), body: { subjectType: 'client', subjectId: clientId, scopes: iamScopes, clientVerified: true, confirmDangerousScopes: true } }), env.deps);
       assert.equal(conf.status, 200, JSON.stringify(conf.body));
       // CISO 14/12 (e): intersecao — o usuario tambem precisa da confirmacao do IAM para o mesmo escopo.
-      const confU = await handleIamIntegrationKeys(req('POST', '/api/iam/integration-keys/dangerous-confirmations', { session: session(ADMIN), body: { subjectType: 'user', subjectId: ADMIN.uid, scopes: iamScopes, confirmDangerousScopes: true } }), env.deps);
+      const confU = await handleIamIntegrationKeys(req('POST', '/api/iam/integration-keys/dangerous-confirmations', { session: session(SEC), body: { subjectType: 'user', subjectId: ADMIN.uid, scopes: iamScopes, confirmDangerousScopes: true } }), env.deps);
       assert.equal(confU.status, 200, JSON.stringify(confU.body));
     }
     const { verifier, challenge } = pkcePair();
@@ -880,7 +882,7 @@ async function registerClient(env: Env) {
   return { clientId: body(reg).client_id as string, redirect };
 }
 async function iamConfirm(env: Env, payload: Record<string, unknown>) {
-  return handleIamIntegrationKeys(req('POST', '/api/iam/integration-keys/dangerous-confirmations', { session: session(ADMIN), body: { confirmDangerousScopes: true, ...payload } }), env.deps);
+  return handleIamIntegrationKeys(req('POST', '/api/iam/integration-keys/dangerous-confirmations', { session: session(SEC), body: { confirmDangerousScopes: true, ...payload } }), env.deps);
 }
 async function oauthFlow(env: Env, clientId: string, redirect: string, scope: string, checks: Record<string, string>) {
   const { verifier, challenge } = pkce();
@@ -943,7 +945,7 @@ describe('Lote 3 / CISO 26/11: correcoes de regressao', () => {
     const b = await oauthFlow(env, c1.clientId, c1.redirect, 'crm:contacts:read crm:delete', { grant_crm_delete: '1' });
     assert.deepEqual(b.scopes, ['crm:contacts:read']);
     // IAM sem confirmDangerousScopes => 400
-    const noConfirm = await handleIamIntegrationKeys(req('POST', '/api/iam/integration-keys/dangerous-confirmations', { session: session(ADMIN), body: { subjectType: 'client', subjectId: c1.clientId, scopes: [], clientVerified: true } }), env.deps);
+    const noConfirm = await handleIamIntegrationKeys(req('POST', '/api/iam/integration-keys/dangerous-confirmations', { session: session(SEC), body: { subjectType: 'client', subjectId: c1.clientId, scopes: [], clientVerified: true } }), env.deps);
     assert.equal(noConfirm.status, 400);
     // CISO 14/12 (e): cliente verificado SEM o escopo + confirmacao do usuario => continua negado (intersecao, nunca uniao)
     assert.equal((await iamConfirm(env, { subjectType: 'client', subjectId: c1.clientId, scopes: [], clientVerified: true })).status, 200);
@@ -1200,10 +1202,11 @@ describe('CISO 14/12 (e): escopo perigoso por intersecao, nunca uniao', () => {
     assert.deepEqual(f.scopes, ['crm:contacts:read', 'crm:delete', 'crm:tasks:read'].sort());
     const store = env.deps.store!;
     const { effectiveDangerousScopes } = await import('../src/modules/integration/dangerous-grants');
-    const eff = await effectiveDangerousScopes(store, { clientId, userId: ADMIN.uid, requested: ['crm:delete', 'crm:merge', 'erp:records:delete', 'comms:send'] });
+    const isActiveSuperAdmin = (id: string) => id === SEC.uid || id === ADMIN.uid;
+    const eff = await effectiveDangerousScopes(store, { clientId, userId: ADMIN.uid, requested: ['crm:delete', 'crm:merge', 'erp:records:delete', 'comms:send'], isActiveSuperAdmin });
     assert.deepEqual([...eff], ['crm:delete'], 'comms:send: confirmado nos dois, mas fora do registro do cliente');
     // pedido menor que o confirmado: so o pedido
-    assert.deepEqual([...(await effectiveDangerousScopes(store, { clientId, userId: ADMIN.uid, requested: [] }))], []);
+    assert.deepEqual([...(await effectiveDangerousScopes(store, { clientId, userId: ADMIN.uid, requested: [], isActiveSuperAdmin }))], []);
     // execucao: crm:delete funciona; revogar a confirmacao do CLIENTE derruba (usuario sozinho nao basta)
     const path = `/api/v1/crm/tasks/${env.ids.tAna}/delete`;
     assert.equal((await prepare(env, f.token!, path)).status, 200);
@@ -1306,5 +1309,90 @@ describe('CISO 14/12 (f): e-mail do conector so texto puro, sem injecao de cabec
       assert.equal(r.status, 400, `${JSON.stringify(extra)} => ${r.status} ${JSON.stringify(r.body).slice(0, 200)}`);
       assert.equal((r.body as any).code, 'MAILBOX_INTEGRATION_TEXT_ONLY');
     }
+  });
+});
+
+describe('CISO 14/12 (ressalva a): so SUPER_ADMIN confirma/concede escopo perigoso, nunca para si mesmo', () => {
+  it('confirmacao no IAM: ADMIN de IAM que nao e SUPER_ADMIN e recusado; auto-confirmacao recusada; outro SUPER_ADMIN passa', async () => {
+    const env = makeEnv();
+    // DIRETORIA gerencia IAM (canManageUsersRbac), mas nao e SUPER_ADMIN.
+    const DIR: U = { uid: 'usr-dir', email: 'dir@seta.test', name: 'Diretoria', roleId: 'DIRETORIA', scope: 'TODOS', admin: true, erp: true };
+    env.repo.upsertRbacUser({ id: DIR.uid, email: DIR.email, name: DIR.name, roleId: DIR.roleId as never, scope: DIR.scope as never, active: true });
+    const confirmAs = (u: U, payload: Record<string, unknown>) =>
+      handleIamIntegrationKeys(req('POST', '/api/iam/integration-keys/dangerous-confirmations', { session: session(u), body: { confirmDangerousScopes: true, ...payload } }), env.deps);
+    const redirect = 'https://client.example/callback';
+    const reg = await handleOAuth(req('POST', '/api/oauth/register', { body: { client_name: 'Agente ressalva a', redirect_uris: [redirect], scope: 'crm:tasks:read crm:delete' } }), env.deps);
+    const clientId = body(reg).client_id as string;
+
+    const notSuper = await confirmAs(DIR, { subjectType: 'user', subjectId: ANA.uid, scopes: ['crm:delete'] });
+    assert.equal(notSuper.status, 403, JSON.stringify(notSuper.body));
+    assert.equal(body(notSuper).code, 'DANGEROUS_GRANT_SUPER_ADMIN_ONLY');
+    const notSuperClient = await confirmAs(DIR, { subjectType: 'client', subjectId: clientId, scopes: ['crm:delete'], clientVerified: true });
+    assert.equal(notSuperClient.status, 403);
+
+    const self = await confirmAs(ADMIN, { subjectType: 'user', subjectId: ADMIN.uid, scopes: ['crm:delete'] });
+    assert.equal(self.status, 403, JSON.stringify(self.body));
+    assert.equal(body(self).code, 'DANGEROUS_GRANT_SELF_FORBIDDEN');
+    assert.equal(await env.deps.store!.getDangerousScopeConfirmation('user', ADMIN.uid), null, 'nada gravado');
+
+    // SUPER_ADMIN rebaixado no cadastro vivo (claim antiga ainda diz SUPER_ADMIN) => recusa.
+    const secLive = env.repo.getRbacState().users.find((x) => x.id === SEC.uid)!;
+    secLive.roleId = 'GERENTE_COMERCIAL' as never;
+    const stale = await confirmAs(SEC, { subjectType: 'user', subjectId: ADMIN.uid, scopes: ['crm:delete'] });
+    assert.equal(stale.status, 403);
+    secLive.roleId = 'SUPER_ADMIN' as never;
+
+    const ok = await confirmAs(SEC, { subjectType: 'user', subjectId: ADMIN.uid, scopes: ['crm:delete'] });
+    assert.equal(ok.status, 200, JSON.stringify(ok.body));
+    assert.equal(body(ok).data.confirmedByUserId, SEC.uid);
+  });
+
+  it('chave com escopo perigoso: so SUPER_ADMIN cria, e nunca com ele mesmo como dono', async () => {
+    const env = makeEnv();
+    grant(env, ADMIN.uid, ALL_GUARDS);
+    grant(env, SEC.uid, ALL_GUARDS);
+    const input = (owner: string) => ({ name: 'k perigosa', scopes: ['crm:tasks:read', 'crm:delete'], portfolioScope: 'TODOS', moduleAccess: { crm: true, chamados: false, erp: true }, ownerUserId: owner, confirmDangerousScopes: true });
+    const self = await handleIamIntegrationKeys(req('POST', '/api/iam/integration-keys', { session: session(SEC), body: input(SEC.uid) }), env.deps);
+    assert.equal(self.status, 403, JSON.stringify(self.body));
+    assert.equal(body(self).code, 'DANGEROUS_GRANT_SELF_FORBIDDEN');
+    const implicitSelf = await handleIamIntegrationKeys(req('POST', '/api/iam/integration-keys', { session: session(SEC), body: { ...input(SEC.uid), ownerUserId: undefined } }), env.deps);
+    assert.equal(implicitSelf.status, 403);
+    const ok = await handleIamIntegrationKeys(req('POST', '/api/iam/integration-keys', { session: session(SEC), body: input(ADMIN.uid) }), env.deps);
+    assert.equal(ok.status, 201, JSON.stringify(ok.body));
+    // sem escopo perigoso, segue como antes (admin cria a propria chave de leitura)
+    const read = await handleIamIntegrationKeys(req('POST', '/api/iam/integration-keys', { session: session(SEC), body: { ...input(SEC.uid), scopes: ['crm:tasks:read'], confirmDangerousScopes: undefined } }), env.deps);
+    assert.equal(read.status, 201, JSON.stringify(read.body));
+  });
+
+  it('uso (OAuth): confirmacao feita pelo proprio usuario ou por quem deixou de ser SUPER_ADMIN nao vale', async () => {
+    const env = makeEnv();
+    const store = env.deps.store!;
+    const redirect = 'https://client.example/callback';
+    const reg = await handleOAuth(req('POST', '/api/oauth/register', { body: { client_name: 'Agente uso', redirect_uris: [redirect], scope: 'crm:tasks:read crm:delete' } }), env.deps);
+    const clientId = body(reg).client_id as string;
+    const { effectiveDangerousScopes, superAdminResolver } = await import('../src/modules/integration/dangerous-grants');
+    const now = new Date().toISOString();
+    const put = (type: 'client' | 'user', id: string, by: string) =>
+      store.upsertDangerousScopeConfirmation({ subjectType: type, subjectId: id, scopes: ['crm:delete'], clientVerified: type === 'client', confirmedByUserId: by, confirmedAt: now, revokedAt: null });
+    const users = env.repo.getRbacState().users.map((u) => ({ id: u.id, roleId: u.roleId, active: u.active }));
+    const isActiveSuperAdmin = superAdminResolver(users);
+    const eff = () => effectiveDangerousScopes(store, { clientId, userId: ADMIN.uid, requested: ['crm:delete'], isActiveSuperAdmin }).then((x) => [...x]);
+    await put('client', clientId, SEC.uid);
+    await put('user', ADMIN.uid, SEC.uid);
+    assert.deepEqual(await eff(), ['crm:delete']);
+    // sem resolvedor => nega (fail-closed)
+    assert.deepEqual([...(await effectiveDangerousScopes(store, { clientId, userId: ADMIN.uid, requested: ['crm:delete'] }))], []);
+    // cliente confirmado pelo proprio usuario (gravado direto, por legado/bypass) => nega
+    await put('client', clientId, ADMIN.uid);
+    assert.deepEqual(await eff(), []);
+    await put('client', clientId, SEC.uid);
+    await put('user', ADMIN.uid, ADMIN.uid);
+    assert.deepEqual(await eff(), []);
+    await put('user', ADMIN.uid, SEC.uid);
+    // confirmador rebaixado/inativo => nega na hora
+    const rebaixado = superAdminResolver(users.map((u) => (u.id === SEC.uid ? { ...u, roleId: 'DIRETORIA' } : u)));
+    assert.deepEqual([...(await effectiveDangerousScopes(store, { clientId, userId: ADMIN.uid, requested: ['crm:delete'], isActiveSuperAdmin: rebaixado }))], []);
+    const inativo = superAdminResolver(users.map((u) => (u.id === SEC.uid ? { ...u, active: false } : u)));
+    assert.deepEqual([...(await effectiveDangerousScopes(store, { clientId, userId: ADMIN.uid, requested: ['crm:delete'], isActiveSuperAdmin: inativo }))], []);
   });
 });

@@ -111,6 +111,23 @@ export async function handleIamIntegrationKeys(req: IntegrationHttpRequest, deps
       now: deps.now(),
     });
 
+  // CISO 14/12 (ressalva a): so SUPER_ADMIN (claim da sessao E cadastro vivo, ativo) confirma ou concede
+  // escopo perigoso, e nunca para si mesmo. Falha fechada com erro claro.
+  const dangerousGrantorProblem = async (beneficiaryUserId: string | null, action: string): Promise<IntegrationHttpResponse | null> => {
+    const snap = await deps.createDataPort().snapshot('crm');
+    const live = snap.users.find((u) => u.id === admin.uid);
+    const claimRole = String((admin as { roleId?: unknown }).roleId || '');
+    if (claimRole !== 'SUPER_ADMIN' || !live || !live.active || live.roleId !== 'SUPER_ADMIN') {
+      await log(403, action, null, 'DANGEROUS_GRANT_SUPER_ADMIN_ONLY');
+      return problem(403, 'DANGEROUS_GRANT_SUPER_ADMIN_ONLY', 'Somente SUPER_ADMIN confirma ou concede escopos perigosos.');
+    }
+    if (beneficiaryUserId && beneficiaryUserId === admin.uid) {
+      await log(403, action, null, 'DANGEROUS_GRANT_SELF_FORBIDDEN', { targetUserId: beneficiaryUserId });
+      return problem(403, 'DANGEROUS_GRANT_SELF_FORBIDDEN', 'Ninguem confirma ou concede escopo perigoso para si mesmo: peca a outro SUPER_ADMIN.');
+    }
+    return null;
+  };
+
   // CISO 26/11 (Lote 3, 2): confirmacao de escopos perigosos via OAuth (cliente verificado / usuario).
   const dc = /^\/api\/iam\/integration-keys\/dangerous-confirmations(?:\/(client|user)\/([A-Za-z0-9._@:-]{1,120})\/revoke)?$/.exec(path);
   if (dc) {
@@ -137,6 +154,11 @@ export async function handleIamIntegrationKeys(req: IntegrationHttpRequest, deps
       return problem(400, 'VALIDATION_FAILED', 'Dados invalidos (exige confirmDangerousScopes=true).', { fields: [...new Set(parsed.error.issues.map((i) => i.path.join('.') || '(corpo)'))] });
     }
     const input = parsed.data;
+    {
+      // Cliente: o "dono" e quem vai usa-lo; a confirmacao do cliente por X nunca vale para X (dangerous-grants).
+      const denied = await dangerousGrantorProblem(input.subjectType === 'user' ? input.subjectId : null, 'iam.dangerous_confirmations.set');
+      if (denied) return denied;
+    }
     const scopes = [...new Set(input.scopes)];
     const notDangerous = scopes.filter((sc) => !LOTE3_DANGEROUS_SCOPES.has(sc));
     if (notDangerous.length) {
@@ -229,6 +251,11 @@ export async function handleIamIntegrationKeys(req: IntegrationHttpRequest, deps
         return problem(422, 'SCOPE_MODULE_MISMATCH', 'Escopo exige modulo nao habilitado em moduleAccess.', { invalid: mismatch });
       }
       const ownerUserId = input.ownerUserId || admin.uid;
+      if (dangerous.length) {
+        // CISO 14/12 (ressalva a): chave com escopo perigoso so por SUPER_ADMIN e para OUTRO usuario dono.
+        const denied = await dangerousGrantorProblem(ownerUserId, 'iam.integration_keys.create');
+        if (denied) return denied;
+      }
       const snap = await deps.createDataPort().snapshot('crm');
       const owner = snap.users.find((u) => u.id === ownerUserId);
       if (!owner || !owner.active) {

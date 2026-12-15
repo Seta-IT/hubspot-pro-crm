@@ -2,7 +2,8 @@
 // CISO 26/11 (Lote 3, item 2) + CISO 14/12 (e): escopo PERIGOSO via OAuth por INTERSECAO.
 // Concessao efetiva = pedido  ∩  escopos registrados do cliente OAuth (oauth_clients.scope, ativo)
 //                            ∩  confirmados no IAM para o CLIENTE (verificado: client_verified=true)
-//                            ∩  confirmados no IAM para o USUARIO.
+//                            ∩  confirmados no IAM para o USUARIO
+//   e (ressalva a, 14/12) as duas confirmacoes feitas por SUPER_ADMIN ativo que NAO seja o proprio usuario.
 // Nunca uniao: confirmacao do usuario nao amplia o cliente e vice-versa; DCR nao verificado,
 // cliente revogado/inexistente, confirmacao ausente/revogada, tabela ausente (migracao manual nao
 // aplicada) ou erro => nada liberado (falha fechada).
@@ -16,6 +17,11 @@ export interface DangerousGrantInput {
   userId: string;
   /** Escopos pedidos (consentimento) ou concedidos no token (execucao). */
   requested: Iterable<string>;
+  /**
+   * CISO 14/12 (ressalva a): quem confirmou ainda e SUPER_ADMIN ativo? Sem o resolvedor => nega
+   * (falha fechada). Confirmacoes feitas pelo proprio usuario (do cliente ou do usuario) nunca valem.
+   */
+  isActiveSuperAdmin?: (userId: string) => boolean;
 }
 
 const parseScopeList = (raw: unknown): Set<string> =>
@@ -38,6 +44,9 @@ export async function effectiveDangerousScopes(store: IntegrationStore | null | 
     if (!c || c.revokedAt || !c.clientVerified) return out; // DCR nao verificado => sempre nega
     const u = await store.getDangerousScopeConfirmation('user', input.userId);
     if (!u || u.revokedAt) return out;
+    // Ninguem confirma para si mesmo; confirmador precisa continuar SUPER_ADMIN ativo.
+    const okConfirmer = (by: string) => Boolean(by) && by !== input.userId && input.isActiveSuperAdmin?.(by) === true;
+    if (!okConfirmer(c.confirmedByUserId) || !okConfirmer(u.confirmedByUserId)) return out;
     const clientConfirmed = new Set(c.scopes);
     const userConfirmed = new Set(u.scopes);
     for (const s of new Set(input.requested)) {
@@ -50,6 +59,16 @@ export async function effectiveDangerousScopes(store: IntegrationStore | null | 
 }
 
 /** Compatibilidade: todos os perigosos que a intersecao cliente ∩ IAM (cliente e usuario) libera. */
-export async function iamConfirmedDangerousScopes(store: IntegrationStore | null | undefined, clientId: string | null | undefined, userId: string): Promise<Set<string>> {
-  return effectiveDangerousScopes(store, { clientId, userId, requested: LOTE3_DANGEROUS_SCOPES });
+export async function iamConfirmedDangerousScopes(
+  store: IntegrationStore | null | undefined,
+  clientId: string | null | undefined,
+  userId: string,
+  isActiveSuperAdmin?: (userId: string) => boolean
+): Promise<Set<string>> {
+  return effectiveDangerousScopes(store, { clientId, userId, requested: LOTE3_DANGEROUS_SCOPES, isActiveSuperAdmin });
+}
+
+/** Resolvedor padrao a partir da lista de usuarios (snapshot do app). */
+export function superAdminResolver(users: ReadonlyArray<{ id: string; roleId?: string | null; active?: boolean }>): (userId: string) => boolean {
+  return (id) => users.some((u) => u.id === id && u.active !== false && u.roleId === 'SUPER_ADMIN');
 }
