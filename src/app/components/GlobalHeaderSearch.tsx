@@ -79,6 +79,12 @@ interface GlobalHeaderSearchProps {
    * busca consulta a MESMA rota da tela de Orcamentos (GET /api/erp/proposals?q=).
    */
   proposalsServerSearch?: boolean;
+  /**
+   * Perf 15/12: a lista completa de contatos nao e mais baixada na abertura. Enquanto ela nao
+   * estiver em memoria, a busca de contatos consulta GET /api/contacts?search= (pagina pequena,
+   * carteira aplicada no servidor).
+   */
+  contactsServerSearch?: boolean;
   onSelectResult: (result: SearchResultEntry) => void;
   onNavigateToCategory?: (category: SearchCategoryKey, query: string) => void;
 }
@@ -307,6 +313,7 @@ export default function GlobalHeaderSearch({
   salesOrders = [],
   tickets,
   proposalsServerSearch = false,
+  contactsServerSearch = false,
   onSelectResult,
   onNavigateToCategory,
 }: GlobalHeaderSearchProps) {
@@ -319,6 +326,7 @@ export default function GlobalHeaderSearch({
   const [recentIds, setRecentIds] = useState<string[]>([]);
 
   const [remoteProposals, setRemoteProposals] = useState<ErpCommercialProposal[]>([]);
+  const [remoteContacts, setRemoteContacts] = useState<Contact[]>([]);
   const containerRef = useRef<HTMLDivElement | null>(null);
 
   // Orcamentos em tabela: mesma fonte da tela (GET /api/erp/proposals?q=), com debounce.
@@ -345,6 +353,30 @@ export default function GlobalHeaderSearch({
       clearTimeout(t);
     };
   }, [query, proposalsServerSearch]);
+
+  useEffect(() => {
+    const q = query.trim();
+    if (!contactsServerSearch || q.length < 2) {
+      setRemoteContacts([]);
+      return;
+    }
+    let alive = true;
+    const t = setTimeout(() => {
+      const qs = new URLSearchParams({ search: q, limit: '30', offset: '0' });
+      fetch(`/api/contacts?${qs.toString()}`, { credentials: 'same-origin', cache: 'no-store' })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((j) => {
+          if (alive) setRemoteContacts(j && Array.isArray(j.data) ? (j.data as Contact[]) : []);
+        })
+        .catch(() => {
+          if (alive) setRemoteContacts([]);
+        });
+    }, 250);
+    return () => {
+      alive = false;
+      clearTimeout(t);
+    };
+  }, [query, contactsServerSearch]);
   const inputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
@@ -458,7 +490,8 @@ export default function GlobalHeaderSearch({
     }
 
     // 2. Contacts (CRM)
-    for (const c of contacts) {
+    const contactSource = contactsServerSearch && contacts.length === 0 ? remoteContacts : contacts;
+    for (const c of contactSource) {
       const compName = c.companyId ? compMap.get(c.companyId)?.name : '';
       entries.push({
         id: `CONTACTS:${c.id}`,
@@ -597,6 +630,8 @@ export default function GlobalHeaderSearch({
     deals,
     proposals,
     remoteProposals,
+    remoteContacts,
+    contactsServerSearch,
     catalog,
     rentalContracts,
     invoices,

@@ -299,9 +299,10 @@ export default function HubSpotProCrmApp() {
           if (d.pipelines) setPipelines(d.pipelines);
           const mergedCompanies = mergeCompaniesWithJournal(d.companies || []);
           // CCE-2: o bootstrap não traz mais contatos; carrega em páginas de GET /api/contacts.
-          // Revisão Nova: sem await, para não segurar o restante da carga inicial.
+          // Perf 15/12: não baixa mais os ~8,1 mil contatos em segundo plano. A lista de Contatos já
+          // é paginada no servidor; a lista completa só é carregada quando uma tela que a usa abre
+          // (ver efeito abaixo).
           if (typeof d.contactsTotal === 'number') setContactsTotal(d.contactsTotal);
-          void loadContactsInBackground();
           const mergedDeals = mergeDealsWithJournal(d.deals || []);
           const mergedTickets = mergeTicketsWithJournal(d.tickets || []);
 
@@ -366,6 +367,21 @@ export default function HubSpotProCrmApp() {
   // Revisão CISO N1: contador de sequência; só a chamada mais recente aplica o resultado.
   const contactsLoadSeq = useRef(0);
   const contactsLoadedOnceRef = useRef(false);
+  const [contactsRevision, setContactsRevision] = useState(0);
+  // Perf 15/12: telas que ainda usam a lista completa de contatos em memoria (seletores, busca
+  // global, saúde dos dados). A lista de Contatos em si e paginada no servidor.
+  const contactsFullListNeeded =
+    activeModule === 'DEALS_KANBAN' ||
+    activeModule === 'SERVICE_DESK' ||
+    activeModule === 'ERP_GESTAOCLICK' ||
+    activeModule === 'AUTOMATIONS' ||
+    activeModule === 'DATA_HEALTH' ||
+    (activeModule === 'CONTACTS_COMPANIES' && (contactsInitialSubView === 'TASKS' || Boolean(contactRecordId) || Boolean(companyRecordId)));
+  useEffect(() => {
+    if (!contactsFullListNeeded || contactsLoadedOnceRef.current) return;
+    void loadContactsInBackground();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [contactsFullListNeeded, activeModule]);
   const loadContactsInBackground = useCallback(async (): Promise<boolean> => {
     const my = ++contactsLoadSeq.current;
     let pages: Awaited<ReturnType<typeof fetchAllContactPages>>;
@@ -409,6 +425,10 @@ export default function HubSpotProCrmApp() {
       return true;
     }
     if (key === 'contacts') {
+      // Perf 15/12: a lista paginada no servidor recarrega pelo refreshKey; a lista completa em
+      // memoria so e recarregada se alguma tela ja a pediu.
+      setContactsRevision((n) => n + 1);
+      if (!contactsLoadedOnceRef.current) return true;
       return loadContactsInBackground();
     }
     const result = await fetchListingData(CRM_LISTING_URL[key]);
@@ -1972,6 +1992,7 @@ export default function HubSpotProCrmApp() {
             serviceOrders={erpData?.serviceOrders || []}
             salesOrders={erpData?.salesOrders || []}
             proposalsServerSearch={erpData?.proposalsStorage === 'table'}
+            contactsServerSearch={!contactsLoadedOnce}
             tickets={tickets}
             onSelectResult={(entry: SearchResultEntry) => {
               // Respeita o módulo atual: empresa no CRM abre a ficha da empresa no CRM;
@@ -3102,6 +3123,7 @@ export default function HubSpotProCrmApp() {
                     canSendContactEmail={canSendContactEmail}
                     canSendCompanyEmail={canSendCompanyEmail}
                     onRefreshList={async (sub) => refreshCrmListing(sub === 'COMPANIES' ? 'companies' : 'contacts')}
+                    contactsRefreshKey={`${contacts.length}:${contactsRevision}`}
                     canEditContacts={canCreateContactInPanel}
                     canDeleteContacts={canDeleteContactsInList}
                     canEditCompanies={canCreateCompanyInPanel}

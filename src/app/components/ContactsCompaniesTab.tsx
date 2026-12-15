@@ -133,6 +133,8 @@ interface ContactsCompaniesTabProps {
   canSendContactEmail?: boolean;
   canSendCompanyEmail?: boolean;
   onRefreshList?: (sub: 'CONTACTS' | 'COMPANIES') => Promise<boolean | void> | void;
+  /** Perf 15/12: muda quando a listagem de contatos deve ser relida do servidor (sem baixar todos). */
+  contactsRefreshKey?: string | number;
   initialCompanyDetailId?: string | null;
   onClearInitialCompanyDetail?: () => void;
   onOpenDeal?: (id: string) => void;
@@ -184,6 +186,7 @@ export default function ContactsCompaniesTab({
   canSendContactEmail = false,
   canSendCompanyEmail = false,
   onRefreshList,
+  contactsRefreshKey,
   initialCompanyDetailId,
   onClearInitialCompanyDetail,
   onOpenDeal,
@@ -982,7 +985,7 @@ export default function ContactsCompaniesTab({
           canExport={canExportCrm}
           ownerOptions={ownerOptions}
           userKey={listUserKey}
-          refreshKey={contacts.length}
+          refreshKey={contactsRefreshKey ?? contacts.length}
           onBulkChanged={() => {
             void onRefreshList?.('CONTACTS');
           }}
