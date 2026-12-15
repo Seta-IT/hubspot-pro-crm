@@ -15,8 +15,9 @@ export type HpSignalType = 'CNPJ' | 'DOMINIO_SITE' | 'DOMINIO_EMAIL' | 'NOME';
 export const HP_KINDS: HpKind[] = ['SEM_CNPJ', 'CNPJ_REPETIDO', 'CONFLITO', 'CNPJ_INVALIDO'];
 export const HP_STATUSES: HpStatus[] = ['PENDENTE', 'PULADO', 'REJEITADO', 'MESCLADO', 'CRIADO'];
 export const HP_BANDS: HpBand[] = ['ALTA', 'MEDIA', 'BAIXA'];
-export const HP_PAGE_SIZES = [25, 50, 100];
-export const HP_MAX_LIMIT = 200;
+/** Blocos de 500 (Marcéllo 15/12/2026): 500 é o padrão e o teto do servidor. */
+export const HP_PAGE_SIZES = [25, 50, 100, 500];
+export const HP_MAX_LIMIT = 500;
 export const HP_MAX_Q = 120;
 
 export const HP_KIND_LABEL: Record<HpKind, string> = {
@@ -232,7 +233,7 @@ export interface HpListFilter {
 }
 
 export const HP_DEFAULT_FILTER: HpListFilter = {
-  kind: 'ALL', status: 'PENDENTE', band: 'ALL', hasSuggestion: 'ALL', q: '', sort: 'score', page: 1, pageSize: 50,
+  kind: 'ALL', status: 'PENDENTE', band: 'ALL', hasSuggestion: 'ALL', q: '', sort: 'score', page: 1, pageSize: 500,
 };
 
 export function clampPageSize(n: unknown): number {

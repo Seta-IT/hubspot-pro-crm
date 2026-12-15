@@ -641,7 +641,166 @@ export interface ProtectedBranchPair {
   reason: string;
 }
 
+/**
+ * Pares matriz/filial (CNPJs distintos) informativos. Mesmo resultado e mesma ordem da versão
+ * original (detectProtectedBranchCompaniesNaive), mas sem renormalizar cada nome 2,8 milhões de
+ * vezes: normaliza uma vez por empresa, testa CNPJ/domínio/raiz antes do nome, usa Jaro-Winkler
+ * sobre o texto já normalizado e só calcula Levenshtein quando a diferença de tamanho ainda permite
+ * similaridade >= 0,85 (com uma linha só de memória e corte antecipado).
+ * Data Health 15/12/2026: com 1.674 empresas a versão original levava ~36 s e travava a tela.
+ */
 export function detectProtectedBranchCompanies(companies: Company[]): ProtectedBranchPair[] {
+  const n = companies.length;
+  const digits: string[] = new Array(n);
+  const doms: Array<string | null> = new Array(n);
+  const names: string[] = new Array(n);
+  const roots: string[] = new Array(n);
+  for (let i = 0; i < n; i++) {
+    const c = companies[i];
+    digits[i] = normalizeCnpjDigits(c.cnpj);
+    const d = normalizeCorporateDomain(c.domain);
+    doms[i] = d.isValid && d.domain ? d.domain : null;
+    // jaroWinklerSimilarity/levenshteinSimilarity normalizam de novo a entrada: aplicar aqui dá o mesmo texto.
+    names[i] = normalizeTextForComparison(normalizeCompanyNameForComparison(c.name));
+    const r = digits[i].slice(0, 8);
+    roots[i] = r.length === 8 ? r : '';
+  }
+  const prev: number[] = [];
+  const cur: number[] = [];
+  const levWithin = (a: string, b: string, maxDist: number): boolean => {
+    const m = a.length;
+    const k = b.length;
+    for (let j = 0; j <= k; j++) prev[j] = j;
+    for (let i = 1; i <= m; i++) {
+      cur[0] = i;
+      let rowMin = i;
+      const ca = a.charCodeAt(i - 1);
+      for (let j = 1; j <= k; j++) {
+        const cost = ca === b.charCodeAt(j - 1) ? 0 : 1;
+        const v = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + cost);
+        cur[j] = v;
+        if (v < rowMin) rowMin = v;
+      }
+      if (rowMin > maxDist) return false;
+      for (let j = 0; j <= k; j++) prev[j] = cur[j];
+    }
+    return 1 - prev[k] / Math.max(m, k) >= 0.85;
+  };
+  // Histograma de caracteres (a-z, 0-9, espaço): limite superior barato para Jaro e Levenshtein.
+  const SLOTS = 37;
+  const hist = new Int16Array(n * SLOTS);
+  for (let i = 0; i < n; i++) {
+    const t = names[i];
+    for (let x = 0; x < t.length; x++) {
+      const ch = t.charCodeAt(x);
+      const slot = ch >= 97 && ch <= 122 ? ch - 97 : ch >= 48 && ch <= 57 ? 26 + ch - 48 : 36;
+      hist[i * SLOTS + slot]++;
+    }
+  }
+  let m1 = new Uint8Array(64);
+  let m2 = new Uint8Array(64);
+  const jaroFast = (a: string, b: string): number => {
+    // Mesmo cálculo de jaroSimilarity, com buffers reaproveitados.
+    if (a === b) return 1;
+    const len1 = a.length;
+    const len2 = b.length;
+    if (len1 === 0 || len2 === 0) return 0;
+    if (m1.length < len1) m1 = new Uint8Array(len1 * 2);
+    if (m2.length < len2) m2 = new Uint8Array(len2 * 2);
+    m1.fill(0, 0, len1);
+    m2.fill(0, 0, len2);
+    const matchDistance = Math.max(0, Math.floor(Math.max(len1, len2) / 2) - 1);
+    let matches = 0;
+    for (let i = 0; i < len1; i++) {
+      const start = Math.max(0, i - matchDistance);
+      const end = Math.min(i + matchDistance + 1, len2);
+      const ca = a.charCodeAt(i);
+      for (let j = start; j < end; j++) {
+        if (m2[j]) continue;
+        if (ca !== b.charCodeAt(j)) continue;
+        m1[i] = 1;
+        m2[j] = 1;
+        matches++;
+        break;
+      }
+    }
+    if (matches === 0) return 0;
+    let t = 0;
+    let k = 0;
+    for (let i = 0; i < len1; i++) {
+      if (!m1[i]) continue;
+      while (!m2[k]) k++;
+      if (a.charCodeAt(i) !== b.charCodeAt(k)) t++;
+      k++;
+    }
+    const transpositions = t / 2;
+    return (matches / len1 + matches / len2 + (matches - transpositions) / matches) / 3;
+  };
+  const similar = (i: number, j: number): boolean => {
+    const a = names[i];
+    const b = names[j];
+    // levenshteinSimilarity: dois vazios = 1; um vazio = 0 (e Jaro-Winkler = 0).
+    if (!a && !b) return true;
+    if (!a || !b) return false;
+    if (a === b) return true;
+    const la = a.length;
+    const lb = b.length;
+    const maxLen = Math.max(la, lb);
+    let inter = 0;
+    const oi = i * SLOTS;
+    const oj = j * SLOTS;
+    for (let x = 0; x < SLOTS; x++) inter += Math.min(hist[oi + x], hist[oj + x]);
+    // Jaro: matches <= inter e transposições >= 0; Winkler soma no máximo 0,4 * (1 - jaro).
+    // Margem de 1e-9 para nunca descartar por arredondamento um par que a versão original aceitaria.
+    const jaroUb = inter === 0 ? 0 : (inter / la + inter / lb + 1) / 3;
+    const jwUb = jaroUb + 0.4 * (1 - jaroUb);
+    // Levenshtein: distância >= maxLen - inter.
+    const levUb = 1 - (maxLen - inter) / maxLen;
+    if (jwUb < 0.85 - 1e-9 && levUb < 0.85 - 1e-9) return false;
+    if (jwUb >= 0.85 - 1e-9) {
+      const jaro = jaroFast(a, b);
+      let prefix = 0;
+      const maxPrefix = Math.min(4, la, lb);
+      for (let x = 0; x < maxPrefix; x++) {
+        if (a[x] === b[x]) prefix++;
+        else break;
+      }
+      if (jaro + prefix * 0.1 * (1 - jaro) >= 0.85) return true;
+    }
+    if (levUb < 0.85 - 1e-9) return false;
+    if (1 - Math.abs(la - lb) / maxLen < 0.85 - 1e-9) return false;
+    return levWithin(a, b, Math.floor(0.15 * maxLen + 1e-9) + 1);
+  };
+  const pairs: ProtectedBranchPair[] = [];
+  for (let i = 0; i < n; i++) {
+    const d1 = digits[i];
+    if (!d1) continue;
+    for (let j = i + 1; j < n; j++) {
+      const d2 = digits[j];
+      if (!d2 || d1 === d2) continue;
+      const sameDom = Boolean(doms[i] && doms[i] === doms[j]);
+      const sameRoot = roots[i] !== '' && roots[i] === roots[j];
+      if (sameDom || sameRoot || similar(i, j)) {
+        const c1 = companies[i];
+        const c2 = companies[j];
+        pairs.push({
+          companyA: c1,
+          companyB: c2,
+          sharedDomainOrGroup: sameDom
+            ? `Mesmo grupo econômico (@${doms[i]})`
+            : sameRoot
+              ? `Mesmo grupo econômico (matriz/filial — raiz CNPJ ${roots[i]})`
+              : 'Mesmo grupo econômico',
+          reason: `Bloqueio Fiscal: CNPJs distintos (${c1.cnpj} vs ${c2.cnpj}) não podem ser unificados.`,
+        });
+      }
+    }
+  }
+  return pairs;
+}
+
+/** Implementação original O(n²) com renormalização por par. Mantida só como referência dos testes. */
+export function detectProtectedBranchCompaniesNaive(companies: Company[]): ProtectedBranchPair[] {
   const pairs: ProtectedBranchPair[] = [];
   for (let i = 0; i < companies.length; i++) {
     for (let j = i + 1; j < companies.length; j++) {

@@ -57,7 +57,7 @@ Query (todos opcionais):
 | `band` | `ALTA` | `MEDIA` | `BAIXA` (banda da melhor sugestão) | — |
 | `q` | busca sem acento e sem caixa em nome, domínio, CNPJ (dígitos, mínimo 4), cidade, id do HubSpot e e-mail/nome dos contatos. Todas as palavras precisam aparecer. Máximo de 120 caracteres. | — |
 | `sort` | `score` (nota desc, nome) | `name` | `recent` | `score` |
-| `limit` | 1–200 | 50 |
+| `limit` | 1–500 (blocos de 500) | 50 (a tela pede 500) |
 | `offset` | ≥ 0 | 0 |
 
 Resposta 200:
