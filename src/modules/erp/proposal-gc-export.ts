@@ -108,6 +108,8 @@ export interface GcExportLookups {
   itemLinks?: GcItemLinkRef[];
   /** Data da gravação (AAAA-MM-DD). Sem vencimento na proposta, a 1ª parcela vence 30 dias depois. */
   dataGravacao?: string | null;
+  /** Forma de pagamento definida explicitamente para esta proposta (override auditável da carga). */
+  formaPagamento?: { id: string; nome: string } | null;
 }
 
 export interface ProposalGcExportStore {
@@ -240,6 +242,8 @@ export interface GcExportPreviewRow {
   id: string;
   code: string;
   avisos?: string[];
+  /** Forma de pagamento definida por --forma-pagamento, registrada para auditoria. */
+  formaPagamentoOverride?: { id: string; nome: string };
   acao: 'CREATE' | 'UPDATE' | 'SKIP';
   clienteId: string | null;
   metodo: GcClienteMetodo | null;
@@ -279,6 +283,8 @@ export interface GcExportCliArgs {
   persistDb: boolean;
   only: Set<string>;
   exclude: Set<string>;
+  /** Forma de pagamento definida explicitamente por código da proposta (--forma-pagamento 4728=boleto,...). */
+  formaPagamento: Map<string, { id: string; nome: string }>;
   error: string | null;
 }
 
@@ -296,13 +302,36 @@ export function parseGcExportCliArgs(argv: string[]): GcExportCliArgs {
   };
   const only = read('--only');
   const exclude = read('--exclude');
+  const formaPagamento = new Map<string, { id: string; nome: string }>();
+  let formaError: string | null = null;
+  const formaAt = argv.indexOf('--forma-pagamento');
+  if (formaAt >= 0) {
+    const raw = argv[formaAt + 1];
+    if (!raw || raw.startsWith('--')) formaError = '--forma-pagamento exige uma lista código=forma';
+    else {
+      for (const part of raw.split(/[,;\s]+/).map((x) => x.trim()).filter(Boolean)) {
+        const m = part.match(/^(\d+)=(boleto|pix)$/i);
+        if (!m) {
+          formaError = `--forma-pagamento inválido: ${part} (use código=boleto ou código=pix)`;
+          break;
+        }
+        if (formaPagamento.has(m[1])) {
+          formaError = `--forma-pagamento repetido para o código ${m[1]}`;
+          break;
+        }
+        formaPagamento.set(m[1], m[2].toLowerCase() === 'boleto' ? GC_EXPORT_FORMA_BOLETO : GC_EXPORT_FORMA_PIX);
+      }
+      if (!formaError && !formaPagamento.size) formaError = '--forma-pagamento exige uma lista código=forma';
+    }
+  }
   return {
     file,
     apply: argv.includes('--apply'),
     persistDb: argv.includes('--persist-db'),
     only: only.values,
     exclude: exclude.values,
-    error: only.error || exclude.error,
+    formaPagamento,
+    error: only.error || exclude.error || formaError,
   };
 }
 
@@ -729,7 +758,7 @@ export async function resolveGcItemsForProposal(
 export async function buildGcExportPreview(
   proposals: ErpCommercialProposal[],
   directory: GcExportDirectory,
-  opts: { only?: Set<string>; exclude?: Set<string>; catalog?: GcCatalogRef[]; companies?: Array<{ id?: string | null; name?: string | null; cnpj?: string | null }> } = {}
+  opts: { formaPagamento?: Map<string, { id: string; nome: string }>; only?: Set<string>; exclude?: Set<string>; catalog?: GcCatalogRef[]; companies?: Array<{ id?: string | null; name?: string | null; cnpj?: string | null }> } = {}
 ): Promise<GcExportPreviewRow[]> {
   const only = opts.only || new Set<string>();
   const exclude = opts.exclude || new Set<string>();
@@ -815,6 +844,7 @@ export async function buildGcExportPreview(
     if (orcamentoId) seenGc.add(orcamentoId);
     const avisosPagamento = avisosPagamentoDoPayload(
       buildGcOrcamentoPayload(proposal, {
+        formaPagamento: opts.formaPagamento?.get(code) || null,
         dataGravacao: gcHojeSaoPaulo(),
         clienteId: resolved.clienteId,
         omitCodigo: numero.conflito === true,
@@ -836,9 +866,11 @@ export async function buildGcExportPreview(
       });
       continue;
     }
+    const override = opts.formaPagamento?.get(code);
     rows.push({
       ...base,
       ...(avisosPagamento.length ? { avisos: avisosPagamento } : {}),
+      ...(override ? { formaPagamentoOverride: override } : {}),
       acao: orcamentoId ? 'UPDATE' : 'CREATE',
       clienteId: resolved.clienteId,
       metodo: resolved.metodo,
@@ -983,6 +1015,8 @@ export interface GcPagamentoPlano {
   intervaloDias: number | null;
   formaPagamentoId: string | null;
   avisos: string[];
+  /** Sem vencimento e sem data de recebimento do equipamento: vai sem parcelas (regra b). */
+  pendenteRecebimento?: boolean;
 }
 
 /**
@@ -1024,6 +1058,9 @@ export function validarValoresGc(proposal: ErpCommercialProposal): string[] {
   const frete = gcNumero(proposal.shippingCost);
   if (frete === null) motivos.push(`frete_invalido: ${JSON.stringify(proposal.shippingCost)}`);
   else if (frete < 0) motivos.push(`frete_negativo: ${frete}`);
+  const setupFee = gcNumero(proposal.setupFee);
+  if (setupFee === null) motivos.push(`setup_invalido: ${JSON.stringify(proposal.setupFee)}`);
+  else if (setupFee < 0) motivos.push(`setup_negativo: ${setupFee}`);
   const descValor = gcNumero(proposal.discountAmount);
   if (descValor === null) motivos.push(`desconto_valor_invalido: ${JSON.stringify(proposal.discountAmount)}`);
   else if (descValor < 0) motivos.push(`desconto_valor_negativo: ${descValor}`);
@@ -1071,6 +1108,12 @@ export function validarValoresGc(proposal: ErpCommercialProposal): string[] {
     const esperado = bruto >= 0 ? somaLinhas - descontoGlobal + frete : total;
     if (Math.abs(total - esperado) > 0.01 + 1e-9) motivos.push('total_diferente_da_soma');
   }
+  if (
+    gcEhContratoMensal(proposal) &&
+    ((descValor !== null && descValor > 0) || (descPct !== null && descPct > 0))
+  ) {
+    motivos.push('desconto_global_em_locacao: parcelas da locação não consideram o desconto global');
+  }
   return motivos;
 }
 
@@ -1092,6 +1135,35 @@ export function gcHojeSaoPaulo(now: Date = new Date()): string {
  * Locação/contrato mensal: budgetType LOCACAO, ou serviço/contrato com mensalidade e prazo > 1 mês
  * marcado como parcelado. Nesses casos cada parcela é a mensalidade (monthlyRecurringTotal).
  */
+/**
+ * Itens cobrados uma única vez (isRecurring === false) numa locação/contrato mensal, como o serviço de
+ * instalação da 4710. Entram somados na 1ª parcela, junto com o frete e o setup (Marcéllo, 15/12/2026 12:42: "a primeira parcela leva o frete e o setup").
+ */
+export function gcAvulsosContratoMensal(proposal: ErpCommercialProposal): number {
+  const soma = (proposal.items || [])
+    .filter((item) => item.isRecurring === false)
+    .reduce((acc, item) => {
+      const qty = Math.max(1, Number(item.quantity || 1));
+      const total = Number(item.subtotal ?? item.totalMonthly ?? qty * Number(item.unitPrice || 0));
+      return acc + (Number.isFinite(total) ? total : 0);
+    }, 0);
+  return Math.round(soma * 100) / 100;
+}
+
+/**
+ * Data confiável de recebimento do equipamento, se existir na proposta.
+ * Hoje a proposta não tem esse campo: deliveryForecast/deliveryLeadTime/deliveryDays são prazos estimados
+ * ("10 dias", "A combinar"), não datas de recebimento. Só aceita um campo explícito dataRecebimentoEquipamento
+ * com data real (AAAA-MM-DD ou DD/MM/AAAA).
+ */
+export const GC_EXPORT_TEXTO_PENDENTE_RECEBIMENTO = '1ª parcela 30 dias após o recebimento do equipamento';
+
+export function gcDataRecebimentoEquipamento(proposal: ErpCommercialProposal): string | null {
+  const raw = (proposal as unknown as Record<string, unknown>).dataRecebimentoEquipamento;
+  if (typeof raw !== 'string') return null;
+  return gcIsoDate(raw.trim());
+}
+
 export function gcEhContratoMensal(proposal: ErpCommercialProposal): boolean {
   const meses = Number(proposal.contractMonths || 0);
   if (!(meses > 1)) return false;
@@ -1102,12 +1174,13 @@ export function gcEhContratoMensal(proposal: ErpCommercialProposal): boolean {
 export function buildGcPagamentos(
   proposal: ErpCommercialProposal,
   totalOrcamento: number,
-  opts: { dataGravacao?: string | null } = {}
+  opts: { dataGravacao?: string | null; formaPagamento?: { id: string; nome: string } | null } = {}
 ): GcPagamentoPlano {
   const condicao = mapPaymentConditionToGc(proposal);
   const installments = Array.isArray(proposal.installments) ? proposal.installments : [];
   const formaInst = installments.map((i) => gcFormaPagamentoFromText(i.paymentMethod)).find(Boolean) || null;
-  const forma = formaInst || gcFormaPagamentoFromText(proposal.paymentCondition);
+  // Override explícito da carga (--forma-pagamento) prevalece sobre a forma inferida do texto.
+  const forma = opts.formaPagamento || formaInst || gcFormaPagamentoFromText(proposal.paymentCondition);
   const primeira =
     gcIsoDate(installments[0]?.dueDate) || gcIsoDate(proposal.billingFirstDueDate) || gcDueDateFromConditionText(proposal);
   const linha = (data: string, valor: number, obs?: string) => ({
@@ -1136,18 +1209,59 @@ export function buildGcPagamentos(
   if (dataInvalida) {
     return aVistaSemParcelas('vencimento_invalido: data de vencimento inexistente; enviado à vista sem parcelas');
   }
-  // Regra do Marcéllo (15/12/2026): sem vencimento na proposta, a 1ª parcela vence 30 dias depois da gravação.
+  // Parcela gravada sem data (null/vazia) nunca vai com data_vencimento null.
+  if (installments.some((inst) => !gcIsoDate(inst.dueDate))) {
+    return aVistaSemParcelas('vencimento_invalido: parcela gravada sem data de vencimento; enviado à vista sem parcelas');
+  }
+  // Proposta sem vencimento (Marcéllo, 15/12/2026 12:42: os 30 dias contam "do recebimento do equipamento").
+  // Regra (b), alinhada com o CISO e ainda pendente de aprovação do Marcéllo:
+  //  - com data de recebimento confiável: 1ª parcela = recebimento + 30 dias, as seguintes mensais;
+  //  - sem essa data: sem pagamentos[], condição em texto nas observações públicas e aviso
+  //    vencimento_pendente_recebimento. Não inventa data (nem gravação, nem carga + 30).
   let primeiraData = primeira;
+  let pendenteRecebimento = false;
   if (!primeiraData) {
-    const base = gcIsoDate(opts.dataGravacao) || gcHojeSaoPaulo();
-    primeiraData = gcAddDays(base, 30);
-    avisos.push(`sem_vencimento_na_proposta: 1ª parcela em ${primeiraData} (gravação ${base} + 30 dias)`);
+    const recebimento = gcDataRecebimentoEquipamento(proposal);
+    if (recebimento) {
+      primeiraData = gcAddDays(recebimento, 30);
+      avisos.push(`vencimento_pelo_recebimento: 1ª parcela em ${primeiraData} (recebimento ${recebimento} + 30 dias)`);
+    } else {
+      pendenteRecebimento = true;
+      primeiraData = '';
+      avisos.push(
+        'vencimento_pendente_recebimento: sem vencimento na proposta e sem data de recebimento do equipamento; enviado sem parcelas'
+      );
+    }
     if (!forma) avisos.push('forma_pagamento_nao_inferida: parcelas sem forma de pagamento');
   }
   const primeiraFinal = primeiraData;
+  if (pendenteRecebimento) {
+    return {
+      condicao,
+      pagamentos: [],
+      numeroParcelas: 0,
+      primeiraParcela: null,
+      intervaloDias: null,
+      formaPagamentoId: forma?.id || null,
+      avisos,
+      pendenteRecebimento: true,
+    };
+  }
   let pagamentos: Array<{ pagamento: Record<string, unknown> }>;
   let contratoMensal = false;
-  if (installments.length > 1) {
+  let parcelasGravadas = false;
+  const umaGravadaSoPrimeiraMensalidade =
+    installments.length === 1 &&
+    gcEhContratoMensal(proposal) &&
+    typeof installments[0].amount === 'number' &&
+    Math.abs(installments[0].amount - Number(proposal.monthlyRecurringTotal)) <= 0.01 + 1e-9 &&
+    Math.abs(installments[0].amount - Number(proposal.monthlyRecurringTotal) * Math.floor(Number(proposal.contractMonths || 0)) -
+      Number(proposal.shippingCost || 0) - Number(proposal.setupFee || 0) - gcAvulsosContratoMensal(proposal)) > 0.01 + 1e-9;
+  if (umaGravadaSoPrimeiraMensalidade) {
+    avisos.push('parcela_gravada_unica_usada_como_primeiro_vencimento: cronograma gerado pela mensalidade');
+  }
+  if (installments.length > 1 || (installments.length === 1 && gcEhContratoMensal(proposal) && !umaGravadaSoPrimeiraMensalidade)) {
+    parcelasGravadas = true;
     if (installments.length > GC_EXPORT_MAX_PARCELAS) {
       return aVistaSemParcelas(`parcelas_acima_do_teto: ${installments.length} parcelas (máximo ${GC_EXPORT_MAX_PARCELAS}); enviado à vista sem parcelas`);
     }
@@ -1165,8 +1279,20 @@ export function buildGcPagamentos(
     if (!Number.isFinite(mensalidade) || mensalidade <= 0) {
       return aVistaSemParcelas(`mensalidade_invalida: monthlyRecurringTotal=${String(proposal.monthlyRecurringTotal)}; enviado à vista sem parcelas`);
     }
-    const extra = Math.round((Number(proposal.shippingCost || 0) + Number(proposal.setupFee || 0)) * 100) / 100;
+    const extra =
+      Math.round((Number(proposal.shippingCost || 0) + Number(proposal.setupFee || 0) + gcAvulsosContratoMensal(proposal)) * 100) / 100;
     contratoMensal = true;
+    const recorrentes = Math.round(
+      (proposal.items || [])
+        .filter((item) => item.isRecurring !== false)
+        .reduce((acc, item) => {
+          const qty = Math.max(1, Number(item.quantity || 1));
+          return acc + Number(item.subtotal ?? item.totalMonthly ?? qty * Number(item.unitPrice || 0));
+        }, 0) * 100
+    ) / 100;
+    if (Math.abs(recorrentes - mensalidade) > 0.01 + 1e-9) {
+      avisos.push(`mensalidade_diferente_dos_itens_recorrentes: mensalidade=${mensalidade.toFixed(2)} itens=${recorrentes.toFixed(2)}`);
+    }
     pagamentos = Array.from({ length: n }, (_, i) =>
       linha(gcAddMonths(primeiraFinal, i), Math.round((mensalidade + (i === 0 ? extra : 0)) * 100) / 100)
     );
@@ -1196,12 +1322,29 @@ export function buildGcPagamentos(
   if (valorInvalido) {
     return aVistaSemParcelas('parcela_com_valor_invalido: enviado à vista sem parcelas');
   }
-  // Locação/contrato: a soma das parcelas é o valor do contrato (mensalidades + frete + setup), não o total
+  // Locação/contrato: a soma das parcelas é o valor do contrato (mensalidades + frete + setup + avulsos), não o total
   // do orçamento no GC (mensalidade + frete). Confere contra o contrato.
+  const totalContrato = Math.round(
+    (Number(proposal.monthlyRecurringTotal) * Math.floor(Number(proposal.contractMonths || 0)) +
+      Number(proposal.shippingCost || 0) +
+      Number(proposal.setupFee || 0) +
+      gcAvulsosContratoMensal(proposal)) *
+      100
+  ) / 100;
   const totalEsperado = contratoMensal
-    ? Math.round((Number(proposal.monthlyRecurringTotal) * pagamentos.length + Number(proposal.shippingCost || 0) + Number(proposal.setupFee || 0)) * 100) / 100
-    : totalOrcamento;
-  if (Math.abs(soma - totalEsperado) > 0.01 + 1e-9) {
+    ? Math.round(
+        (Number(proposal.monthlyRecurringTotal) * pagamentos.length +
+          Number(proposal.shippingCost || 0) +
+          Number(proposal.setupFee || 0) +
+          gcAvulsosContratoMensal(proposal)) *
+          100
+      ) / 100
+    : parcelasGravadas && gcEhContratoMensal(proposal)
+      ? totalContrato
+      : totalOrcamento;
+  const bateGravadas =
+    parcelasGravadas && gcEhContratoMensal(proposal) && Math.abs(soma - totalContrato) <= 0.01 + 1e-9;
+  if (!bateGravadas && Math.abs(soma - totalEsperado) > 0.01 + 1e-9) {
     return aVistaSemParcelas(`soma_parcelas_diferente_do_total: soma=${soma.toFixed(2)} total=${totalEsperado.toFixed(2)}; enviado à vista sem parcelas`);
   }
   return {
@@ -1314,6 +1457,8 @@ export function buildGcOrcamentoPayload(
 ): Record<string, unknown> {
   const produtos: Array<{ produto: Record<string, unknown> }> = [];
   const servicos: Array<{ servico: Record<string, unknown> }> = [];
+  const contratoTotal = gcEhContratoMensal(proposal);
+  const linhasRecorrentes: Array<Record<string, unknown>> = [];
   for (const item of proposal.items || []) {
     const qty = Math.max(1, Number(item.quantity || 1));
     const unit = Number(item.unitPrice || 0);
@@ -1334,6 +1479,32 @@ export function buildGcOrcamentoPayload(
     };
     if (isServiceItem(item)) servicos.push({ servico: row });
     else produtos.push({ produto: row });
+    if (contratoTotal && item.isRecurring !== false) linhasRecorrentes.push(row);
+  }
+  if (contratoTotal) {
+    // Locação: o total do orçamento no GC passa a ser o valor do contrato (Marcéllo, 15/12/2026 12:42).
+    // Os itens recorrentes passam a valer mensalidade × meses. A quantidade continua sendo a dos equipamentos,
+    // para não distorcer o estoque (os produtos de locação no GC têm movimenta_estoque = 1).
+    const meses = Math.floor(Number(proposal.contractMonths));
+    for (const row of linhasRecorrentes) {
+      row.valor_venda = Math.round(Number(row.valor_venda) * meses * 100) / 100;
+      row.valor_total = Math.round(Number(row.valor_total) * meses * 100) / 100;
+      row.detalhes = [row.detalhes, `Locação: valor mensal × ${meses} meses`].filter(Boolean).join(' | ');
+    }
+    const setup = Number(proposal.setupFee || 0);
+    if (Number.isFinite(setup) && setup > 0) {
+      servicos.push({
+        servico: {
+          nome_servico: 'Setup / instalação (cobrança única)',
+          quantidade: 1,
+          valor_venda: setup,
+          valor_total: setup,
+          desconto_valor: 0,
+          desconto_porcentagem: 0,
+          sigla_unidade: 'SV',
+        },
+      });
+    }
   }
 
   const introducao = stripStiHubRefs(proposal.introductionText);
@@ -1347,13 +1518,18 @@ export function buildGcOrcamentoPayload(
 
   const planoPagamento = buildGcPagamentos(proposal, gcOrcamentoTotalFromPayload(produtos, servicos, proposal), {
     dataGravacao: lookups.dataGravacao,
+    formaPagamento: lookups.formaPagamento,
   });
   const situacaoId = mapProposalStatusToGcSituacaoId(proposal.status);
   const condicaoTexto = String(proposal.paymentCondition || '').trim();
-  const observacoesComCondicao =
+  const observacoesComCondicaoBase =
     condicaoTexto && !['a_vista', 'parcelado'].includes(condicaoTexto) && !observacoes.includes(condicaoTexto)
       ? [observacoes, `Condição de pagamento: ${stripStiHubRefs(condicaoTexto)}`].filter(Boolean).join('\n\n')
       : observacoes;
+
+  const observacoesComCondicao = planoPagamento.pendenteRecebimento
+    ? [observacoesComCondicaoBase, GC_EXPORT_TEXTO_PENDENTE_RECEBIMENTO].filter(Boolean).join('\n\n')
+    : observacoesComCondicaoBase;
 
   const payload: Record<string, unknown> = {
     ...(sendCodigo ? { codigo: code } : {}),
@@ -1872,6 +2048,7 @@ export async function applyGcExportPreview(
     now?: Date;
     directory?: GcExportDirectory;
     proofs?: GcCargaProof[];
+    formaPagamento?: Map<string, { id: string; nome: string }>;
     pending?: Array<{ proposalId: string; ref: string }>;
     resultadoAnterior?: unknown;
     proofKey?: string | null;
@@ -1891,6 +2068,7 @@ export async function applyGcExportPreview(
     lookupsFor: (proposal) => {
       const row = byRow.get(proposal.id);
       return {
+        formaPagamento: row ? opts.formaPagamento?.get(row.code) || null : null,
         clienteId: row?.clienteId || null,
         omitCodigo: row?.conflitoNumero === true,
         itemLinks: (row?.itens || []).map((item) => ({ itemId: item.itemId, gcId: item.gcId })),
@@ -2051,7 +2229,11 @@ export async function runProposalGcExportCli(
   try {
   const sourceDirectory = deps.directory || (gcExportNetworkBlocked() || !getEffectiveGestaoClickCredentials() ? offlineGcExportDirectory() : liveGcExportDirectory());
   const directory = createGcExportLookupCache(sourceDirectory);
-  const rows = await buildGcExportPreview(list, directory, { only: args.only, exclude: args.exclude });
+  const rows = await buildGcExportPreview(list, directory, {
+    only: args.only,
+    exclude: args.exclude,
+    formaPagamento: args.formaPagamento,
+  });
   const dryFile = `${args.file}.gc-export-dry-run.json`;
   if (!args.apply) {
     writeGcExportResultFile(dryFile, { dryRun: true, propostas: rows });
@@ -2083,6 +2265,7 @@ export async function runProposalGcExportCli(
   const proposals = list.map((proposal) => ({ ...proposal }));
   const results = await applyGcExportPreview(rows, proposals, {
     directory: sourceDirectory,
+    formaPagamento: args.formaPagamento,
     proofs,
     resultadoAnterior,
     proofKey,
