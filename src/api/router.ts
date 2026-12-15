@@ -9,6 +9,7 @@ import {
   topIssuesBySeverity,
 } from '../modules/bootstrap/lean-payload';
 import { dealMatchesAssociationSearch, parseAssociationSort, sortForAssociation } from './association-search';
+import { contactMatchesExtraFilters } from '../app/lib/crm-list';
 import {
   CRM_MODULE_ITEMS_CATALOG,
   CRM_ROLES_CATALOG,
@@ -8528,7 +8529,10 @@ export class CrmApiRouter {
               minScore: query.minScore ? Number(query.minScore) : undefined,
             })
             .filter((c) => listGuard.canSeeOwned(c.ownerId))
-            .filter((c) => this.contactMatchesListFilters(c, query));
+            .filter((c) => this.contactMatchesListFilters(c, query))
+            // Lista de Contatos (visualizações salvas): proprietário, datas, status do lead e "Meus contatos".
+            .filter((c) => contactMatchesExtraFilters(c, query))
+            .filter((c) => query.mine !== '1' || !listGuard.actor || isOwnedBy(c.ownerId, listGuard.actor));
           // CCE-2: sem a empresa embutida em cada contato (só companyId); o nome vem do mapa de empresas.
           // Painel de associacao: ?sort= e ?limit=&offset= opcionais (sem eles, lista inteira).
           const sortedContacts = sortForAssociation(

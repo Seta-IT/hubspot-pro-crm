@@ -35,6 +35,7 @@ import AssocRecordCard from './AssocRecordCard';
 import { enrichmentFeedbackMessage } from '../lib/contact-record';
 import HubSpotTasksQueueView from './HubSpotTasksQueueView';
 import CompaniesListView from './company-record/CompaniesListView';
+import ContactsListView from './ContactsListView';
 import { displayContactEmail, contactEmailForRead } from '../../modules/data-health/invented-contact-email';
 import {
   BUYING_ROLE_OPTIONS,
@@ -145,6 +146,17 @@ interface ContactsCompaniesTabProps {
   canViewCompanies?: boolean;
   canViewDeals?: boolean;
   onShowToast?: (msg: string) => void;
+  /** RBAC (crm.contacts / crm.companies): ações em massa das listas. */
+  canEditContacts?: boolean;
+  canDeleteContacts?: boolean;
+  canEditCompanies?: boolean;
+  canDeleteCompanies?: boolean;
+  /** Alçada "Exportar dados" do CRM. */
+  canExportCrm?: boolean;
+  /** Usuários ativos (Atribuir proprietário em massa). */
+  ownerOptions?: Array<{ id: string; name: string }>;
+  /** Id/e-mail da sessão: visualizações salvas por usuário. */
+  listUserKey?: string | null;
 }
 
 export default function ContactsCompaniesTab({
@@ -182,7 +194,17 @@ export default function ContactsCompaniesTab({
   canViewCompanies = false,
   canViewDeals = false,
   onShowToast,
+  canEditContacts = false,
+  canDeleteContacts = false,
+  canEditCompanies = false,
+  canDeleteCompanies = false,
+  canExportCrm = false,
+  ownerOptions = [],
+  listUserKey = null,
 }: ContactsCompaniesTabProps) {
+  // Lista de Contatos no padrão das listas do CRM (visualizações, colunas, ações em massa).
+  // Sem a página completa do contato (onOpenContactRecord), segue a lista antiga.
+  const useContactsListView = Boolean(onOpenContactRecord);
   const [subView, setSubView] = useState<'CONTACTS' | 'COMPANIES' | 'TASKS'>(initialSubView || 'CONTACTS');
   const [refreshingList, setRefreshingList] = useState(false);
   const [cannotDeleteText, setCannotDeleteText] = useState<string | null>(null);
@@ -301,6 +323,10 @@ export default function ContactsCompaniesTab({
     setContactsPage(1);
   }
   const loadContactsPage = useCallback(async () => {
+    if (useContactsListView) {
+      setContactsListLoading(false);
+      return;
+    }
     const my = ++contactsListSeq.current;
     const q = new URLSearchParams();
     q.set('limit', String(CONTACTS_LIST_PAGE_SIZE));
@@ -340,7 +366,7 @@ export default function ContactsCompaniesTab({
     }
     // Revisão Nova: depende da quantidade de contatos, não do array inteiro.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [contactsPage, contactsFilterKey, companies, contacts.length]);
+  }, [contactsPage, contactsFilterKey, companies, contacts.length, useContactsListView]);
   useEffect(() => {
     const t = setTimeout(() => void loadContactsPage(), 250);
     return () => clearTimeout(t);
@@ -826,7 +852,7 @@ export default function ContactsCompaniesTab({
                 Tarefas &amp; Follow-up STI HUB CRM
               </button>
             </div>
-            {!(subView === 'COMPANIES' && onOpenCompanyRecord) && (
+            {!(subView === 'COMPANIES' && onOpenCompanyRecord) && !(subView === 'CONTACTS' && useContactsListView) && (
             <span className="text-xs text-[#516f90]">
               Exibindo{" "}
               <strong className="text-[#33475b]">
@@ -893,7 +919,7 @@ export default function ContactsCompaniesTab({
         </div>
 
         {/* HubSpot Index Saved Views Tabs (Active Lists) */}
-        {subView === "CONTACTS" && (
+        {subView === "CONTACTS" && !useContactsListView && (
           <div className="px-5 bg-white border-b border-[#cbd6e2] flex flex-wrap items-center gap-1">
             {[
               { id: "ALL", label: subView === "CONTACTS" ? `Todos os Contatos (${allContactsTotal})` : `Todas as Empresas (${companies.length})` },
@@ -943,7 +969,28 @@ export default function ContactsCompaniesTab({
 
       </div>
 
-      {subView === 'CONTACTS' && (
+      {subView === 'CONTACTS' && useContactsListView && (
+        <ContactsListView
+          companies={companies}
+          onOpenContact={openContactView}
+          onOpenCompany={openCompanyView}
+          canViewCompanies={canViewCompanies}
+          canCreateContact
+          onCreateContact={() => setShowNewContactModal(true)}
+          canEditContacts={canEditContacts}
+          canDeleteContacts={canDeleteContacts}
+          canExport={canExportCrm}
+          ownerOptions={ownerOptions}
+          userKey={listUserKey}
+          refreshKey={contacts.length}
+          onBulkChanged={() => {
+            void onRefreshList?.('CONTACTS');
+          }}
+          onShowToast={onShowToast}
+        />
+      )}
+
+      {subView === 'CONTACTS' && !useContactsListView && (
         <>
           {/* Revisão Nova: mensagens de carregando, erro e lista vazia. */}
           {contactsListLoading && !serverContacts && (
@@ -1262,6 +1309,13 @@ export default function ContactsCompaniesTab({
           }}
           refreshKey={companiesRefreshKey ?? companies}
           onShowToast={onShowToast}
+          canEditCompanies={canEditCompanies}
+          canDeleteCompanies={canDeleteCompanies}
+          ownerOptions={ownerOptions}
+          userKey={listUserKey}
+          onBulkChanged={() => {
+            void onRefreshList?.('COMPANIES');
+          }}
         />
       )}
 

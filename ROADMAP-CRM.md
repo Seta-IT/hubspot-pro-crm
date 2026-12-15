@@ -642,6 +642,28 @@ Diretrizes do Marcéllo: *"nao tem o botão salvar, veja como funciona no hubspo
 - [ ] Criar o canal/plugin do Slack e ligar as variáveis (12.3).
 - [ ] Migrar os cartões abertos do ClickUp para o fluxo (somente leitura no ClickUp).
 
+## 13. Listas de Empresas, Contatos e Negócios no padrão das telas de referência (pedido do Marcéllo, 15/12/2026)
+
+Branch local nova/hs-style-lists (sem push, sem PR, sem deploy). Componentes reutilizáveis em src/app/components/crm-list/
+(RecordListView, ViewTabs, QuickFilters, FiltersPanel, BulkActionBar, ColumnPicker, ViewSettingsPanel, Pagination, BulkModals)
+e lógica em src/app/lib/crm-list.ts.
+
+### 13.1. Feito
+- Empresas: GET /api/companies/list (já existia, paginação no servidor); visualizações "Todas/Minhas" + novas, filtros rápidos, Setor/Estado/ICP em "Todos os filtros", colunas configuráveis, ações em massa.
+- Contatos: GET /api/contacts paginado (PR #113) com filtros novos no servidor: owner, created, activity, leadStatus e mine=1 (dono = usuário da sessão).
+- Negócios: tabela nova no modo Lista do DealsKanbanTab; "Quadro" volta ao Kanban atual (sem mudança no Kanban).
+- Visualizações, colunas, ordem e "por página" salvas por usuário em localStorage (sem migração de banco).
+- Ações em massa: Atribuir e Editar pelas rotas PATCH existentes; Excluir com modal + digitação de EXCLUIR, só com delete do item no RBAC (+ alçada canDeleteCrmRecords); negócios respeitam a trava DEAL_NOT_OWNER; Exportar CSV (empresas pela rota existente com auditoria; contatos/negócios no cliente, só com a alçada "Exportar dados").
+
+### 13.2. Pendências
+- [ ] Adicionar ao segmento estático: não há recurso de segmentos/listas estáticas; botão desativado ("Em breve").
+- [ ] Inscrever no fluxo de trabalho: desativado ("Em breve"). Não ligar a sequências enquanto o Marcéllo mantiver as 3 pausadas (SEQUENCES_LIVE_SEND e FOLLOWUP_SEQUENCE_ENABLED seguem desligados).
+- [ ] Criar tarefas, Revisar associações e Adicionar ao discador em massa: desativados ("Em breve").
+- [ ] Copiar link para visualizar e Gerenciar compartilhamento: desativados (visualizações só no navegador; compartilhar exige salvar no servidor).
+- [ ] Exportação de contatos/negócios sem trilha de auditoria no servidor (a de empresas tem); avaliar rota CSV auditada.
+- [ ] Busca global e seletores ainda carregam todos os contatos em segundo plano (ponto 2 do PR #113).
+- [ ] Revisão do CISO e ok do Marcéllo antes de push/PR/deploy.
+
 ## Próxima Etapa Planejada (Backlog de Integração ERP -> CRM)
 
 - [x] **Regras definidas pelo Marcéllo em 02/12/2026 — ver seção 12.** Opção de criar/espelhar Negócio (Deal) no CRM ao criar uma Proposta Comercial no ERP:

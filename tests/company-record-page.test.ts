@@ -507,7 +507,7 @@ describe('Lista de empresas — renderização', () => {
 
   it('visões, filtros rápidos, colunas, rodapé com total, paginação e por página', () => {
     const html = renderToStaticMarkup(React.createElement(CompaniesListView, { onOpenCompany: () => undefined, canViewContacts: true, onOpenContact: () => undefined, canCreateCompany: true, onCreateCompany: () => undefined, initialResponse: response }));
-    for (const label of ['Todas as empresas', 'Minhas empresas', 'Proprietário da empresa', 'Data de criação', 'Data da última atividade', 'Status do lead', '+ Filtros avançados', 'Classificar por', 'Editar colunas', 'Exportar', 'Adicionar empresas', 'Nome da empresa', 'Empresa → Contatos', 'Nome de domínio', 'E-mail principal', 'Setor', 'Notas', 'Número de telefone', 'Endereço', 'ICP', 'URL do site', 'Empresa principal', 'Felipe Ribeiro', '4 registros', '4.987 empresas', 'Voltar', 'Próximo', '25 por página', 'Faça qualquer pergunta']) {
+    for (const label of ['Todas as empresas', 'Minhas empresas', 'Proprietário da empresa', 'Data de criação', 'Data da última atividade', 'Status do lead', 'Todos os filtros', 'Classificar por', 'Editar colunas', 'Ações', 'Adicionar empresas', 'Nome da empresa', 'Empresa → Contatos', 'Nome de domínio', 'E-mail principal', 'Setor', 'Notas', 'Número de telefone', 'Endereço', 'ICP', 'URL do site', 'Empresa principal', 'Felipe Ribeiro', '4 registros', '4.987 empresas', 'Voltar', 'Próximo', '25 por página', 'Faça qualquer pergunta']) {
       assert.ok(html.includes(label), label);
     }
     assert.ok(html.includes('data-testid="companies-row-name"'));
