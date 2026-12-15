@@ -112,6 +112,7 @@ import {
   countProposals,
   diffHydratedProposals,
   getProposalsByDealOrCompany,
+  getProposalsByCompanyIds,
   getProposalsByRefs,
   proposalRouteLookupRefs,
   hashProposal,
@@ -545,7 +546,18 @@ import {
   toPublicEnrollment,
 } from '../modules/deals/proposal-followup-service';
 import { isProposalFollowupEnabled } from '../modules/deals/proposal-followup-config';
-import { dealLinkedProposalId, linkProposalToCrmDeal, wantsCreateCrmDeal } from '../modules/deals/create-deal-from-proposal';
+import { createCompanyForProposalConfirmed, dealLinkedProposalId, linkProposalToCrmDeal, resolveOrCreateContactForProposal, wantsCreateCrmDeal } from '../modules/deals/create-deal-from-proposal';
+import {
+  CompanyMergeBlockedError,
+  checkCompanyMerge,
+  parseCompanyResolution,
+  suggestCompaniesForDeal,
+  suggestCounterparts,
+  undoCompanyMerge,
+  type CompanyResolution,
+} from '../modules/crm-base/company-unification';
+import { getCompanyBase, matchesCompanyBaseFilter, parseCompanyBaseFilter } from '../modules/crm-base/company-base';
+import type { MergeExecutionResult } from '../modules/data-health/health-service';
 import { resolveProposalEmailLinks } from '../modules/deals/proposal-deal-link';
 import { checkDealPlacement, sanitizeDealWriteBody } from '../modules/deals/deal-proposal-fields';
 import { proposalOutcomeForStatus, syncDealStageForProposalStatus } from '../modules/deals/proposal-deal-stage-sync';
@@ -2565,6 +2577,40 @@ export class CrmApiRouter {
     }
   }
 
+  /** Ids das empresas de um merge (Data Health, /api/companies/merge, criação de negócio no CRM/ERP). */
+  private companyIdsForMergeRoute(method: string, cleanPath: string, body: Record<string, unknown>, rows: StoredProposal[]): string[] {
+    if (method !== 'POST') return [];
+    const ids: unknown[] = [];
+    if (
+      cleanPath === '/api/companies/merge' ||
+      (cleanPath === '/api/data-health/merge' && String(body.entityType || '').toUpperCase() === 'COMPANY')
+    ) {
+      ids.push(body.primaryId, body.duplicateId || body.secondaryId);
+    }
+    const res = body.companyResolution as Record<string, unknown> | undefined;
+    const isMergeChoice = (r: Record<string, unknown> | undefined) => Boolean(r && typeof r === 'object' && String(r.action || '').toUpperCase() === 'MERGE');
+    if (cleanPath === '/api/deals' && isMergeChoice(res)) ids.push(res!.companyId, res!.withCompanyId || body.companyId);
+    if (/^\/api\/erp\/proposals\/[^/]+\/resolve-company$/.test(cleanPath) && isMergeChoice(body)) {
+      ids.push(body.companyId, body.withCompanyId);
+      for (const r of rows) if (r?.proposal?.companyId) ids.push(r.proposal.companyId);
+    }
+    const out = new Set<string>();
+    for (const raw of ids) {
+      if (typeof raw !== 'string' || !raw.trim()) continue;
+      const c = this.repo.getCompanyById(raw.trim());
+      out.add(raw.trim());
+      if (c) out.add(c.id);
+    }
+    return Array.from(out).slice(0, 10);
+  }
+
+  /** Propostas que um merge moveu (foto), para o desfazer devolver o company_id. */
+  private proposalRefsForMergeUndo(method: string, cleanPath: string, body: Record<string, unknown>): string[] {
+    if (method !== 'POST' || cleanPath !== '/api/companies/merge/undo') return [];
+    const snap = typeof body.mergeId === 'string' ? this.repo.getCompanyMergeSnapshot(body.mergeId.trim()) : undefined;
+    return snap ? [...(snap.moved?.proposals || [])].slice(0, 500) : [];
+  }
+
   /** Carrega da tabela so as propostas que a rota usa (id/codigo, short link, negocio, numeracao). */
   private async hydrateProposalsForRoute(method: string, cleanPath: string, body: Record<string, unknown>): Promise<void> {
     const ctx = this.proposalTableCtx;
@@ -2594,6 +2640,11 @@ export class CrmApiRouter {
       }
     }
     if (refs.length) rows = rows.concat(await getProposalsByRefs(db, refs));
+    // Base principal (15/12): merge e desfazer de empresas reapontam erp_proposals.company_id.
+    const mergeCompanyIds = this.companyIdsForMergeRoute(method, cleanPath, body, rows);
+    if (mergeCompanyIds.length) rows = rows.concat(await getProposalsByCompanyIds(db, mergeCompanyIds));
+    const undoRefs = this.proposalRefsForMergeUndo(method, cleanPath, body);
+    for (let i = 0; i < undoRefs.length; i += 50) rows = rows.concat(await getProposalsByRefs(db, undoRefs.slice(i, i + 50)));
     const dealM = cleanPath.match(/^\/api\/deals\/([^/]+)$/);
     if (dealM && method === 'GET') {
       const deal = this.repo.getDealById(dealM[1]);
@@ -5160,7 +5211,13 @@ export class CrmApiRouter {
     query: Record<string, string | undefined>,
     proposal: ErpCommercialProposal,
     ctx: { trustedInternal: boolean; serviceAccount?: boolean }
-  ): { proposal: ErpCommercialProposal; crmDeal: unknown; crmDealCreated: boolean; warning?: string } {
+  ): {
+    proposal: ErpCommercialProposal;
+    crmDeal: unknown;
+    crmDealCreated: boolean;
+    warning?: string;
+    crmCompanyResolution?: { pending: true; suggestions: unknown[] };
+  } {
     const result = linkProposalToCrmDeal(this.repo, proposal, {
       actorName: this.sessionActorName(query),
       visibility: {
@@ -5175,6 +5232,10 @@ export class CrmApiRouter {
       crmDeal: result.deal,
       crmDealCreated: result.created,
       ...(warning ? { warning } : {}),
+      // Base principal (15/12): sem empresa por id/CNPJ => quem cria o negócio escolhe (sugestões).
+      ...(result.companyResolutionPending
+        ? { crmCompanyResolution: { pending: true as const, suggestions: result.companySuggestions } }
+        : {}),
     };
   }
 
@@ -5203,6 +5264,363 @@ export class CrmApiRouter {
         crmDeal: linked.crmDeal,
         crmDealCreated: linked.crmDealCreated,
         ...(linked.warning ? { warning: linked.warning } : {}),
+        ...(linked.crmCompanyResolution ? { crmCompanyResolution: linked.crmCompanyResolution } : {}),
+      },
+    };
+  }
+
+  // ==========================================================================
+  // BASE PRINCIPAL x SECUNDÁRIA (15/12/2026): sugestão, merge confirmado e desfazer
+  // Decisões: (2) fica a ligada ao ERP; (3) nome/criação só sugestão; (4) quem cria o negócio
+  // confirma o merge; (5) desfazer. Travas: CNPJs distintos (422), Seta, dois clientes do ERP.
+  // ==========================================================================
+  private static companySummary(c: Company): Record<string, unknown> {
+    return { id: c.id, name: c.name, cnpj: c.cnpj || null, base: getCompanyBase(c), city: c.city || null, state: c.state || null };
+  }
+
+  private static mergeBlockResponse(block: { status: number; code: string; error: string; requiresConfirmation?: boolean }) {
+    return {
+      ok: false as const,
+      status: block.status,
+      body: { error: block.error, code: block.code, ...(block.requiresConfirmation ? { requiresConfirmation: true } : {}) },
+    };
+  }
+
+  /** Aplica a escolha de quem cria o negócio (ERP ou Kanban do CRM). */
+  private applyCompanyResolution(
+    query: Record<string, string | undefined>,
+    ctx: { trustedInternal: boolean; serviceAccount?: boolean },
+    resolution: CompanyResolution,
+    opts: { currentCompanyId: string | null; origin: 'ERP' | 'CRM'; proposal?: ErpCommercialProposal }
+  ):
+    | { ok: true; companyId: string | null; merge?: MergeExecutionResult; created?: Company }
+    | { ok: false; status: number; body: Record<string, unknown> } {
+    const guard = this.crmActivityRowGuard(query, ctx, {});
+    if (!guard.ok) return { ok: false, status: guard.status, body: guard.body };
+    const companyPerm = this.sessionCrmItemPermission(query, ctx, 'crm.companies');
+    const forbidden = { ok: false as const, status: 403, body: { error: 'Seu perfil não pode alterar empresas do CRM.', code: 'CRM_COMPANY_EDIT_FORBIDDEN' } };
+    const notFound = { ok: false as const, status: 404, body: { error: 'Empresa não encontrada.', code: 'COMPANY_NOT_FOUND' } };
+    const pick = (id: string | null): Company | undefined => {
+      if (!id) return undefined;
+      const c = this.repo.getCompanyById(id);
+      return c && guard.canSee({ companyId: c.id }) ? c : undefined;
+    };
+    if (resolution.action === 'NONE') return { ok: true, companyId: opts.currentCompanyId };
+    if (resolution.action === 'CREATE') {
+      if (opts.origin !== 'ERP' || !opts.proposal) return { ok: true, companyId: opts.currentCompanyId };
+      if (!companyPerm.edit) return forbidden;
+      const created = createCompanyForProposalConfirmed(this.repo, opts.proposal);
+      this.auditCrmRecord(query, {
+        action: 'CREATE',
+        entityType: 'COMPANY',
+        entityId: created.id,
+        entityLabel: created.name,
+        details: 'Empresa criada (base secundária) pela escolha "Nenhuma (criar uma nova)" ao criar o negócio no ERP.',
+        metadata: { origin: 'ERP', proposalId: opts.proposal.id, base: getCompanyBase(created) },
+        changes: diffRecordFields({}, created as unknown as Record<string, unknown>),
+      });
+      return { ok: true, companyId: created.id, created };
+    }
+    if (!companyPerm.view) return forbidden;
+    const target = pick(resolution.companyId);
+    if (!target) return notFound;
+    if (resolution.action === 'USE') {
+      const propDigits = String(opts.proposal?.companyCnpj || '').replace(/\D+/g, '');
+      if (opts.proposal && propDigits !== '18236120000158' && haveConflictingCnpjs(opts.proposal.companyCnpj, target.cnpj)) {
+        return {
+          ok: false,
+          status: 422,
+          body: { error: 'Bloqueio Fiscal: o CNPJ da proposta é diferente do CNPJ da empresa escolhida.', code: 'CONFLICTING_CNPJ_MERGE_BLOCKED' },
+        };
+      }
+      return { ok: true, companyId: target.id };
+    }
+    // MERGE ("Unificar"): confirmado por quem cria o negócio (decisão 4); exige editar empresas.
+    if (!companyPerm.edit) return forbidden;
+    const otherId = resolution.withCompanyId || opts.currentCompanyId;
+    if (!otherId) {
+      return { ok: false, status: 400, body: { error: 'Informe com qual empresa unificar (withCompanyId).', code: 'MERGE_TARGET_REQUIRED' } };
+    }
+    const other = pick(otherId);
+    if (!other) return notFound;
+    const check = checkCompanyMerge(target, other, { confirmMissingCnpj: resolution.confirmMissingCnpj });
+    if (!check.ok) return CrmApiRouter.mergeBlockResponse(check.block);
+    try {
+      const merge = this.healthService.mergeRecords(this.repo, {
+        entityType: 'COMPANY',
+        primaryId: check.keep.id,
+        duplicateId: check.merge.id,
+        confirmMissingCnpj: resolution.confirmMissingCnpj,
+        actor: this.sessionAuditActor(query),
+        source: 'API',
+        origin: opts.origin,
+      });
+      return { ok: true, companyId: merge.primaryId, merge };
+    } catch (err) {
+      if (err instanceof CompanyMergeBlockedError) return CrmApiRouter.mergeBlockResponse(err.block);
+      const msg = err instanceof Error ? err.message : 'Erro ao unificar empresas.';
+      return { ok: false, status: msg.includes('Bloqueio Fiscal') ? 422 : 409, body: { error: msg } };
+    }
+  }
+
+  /** GET /api/companies/suggestions?companyId= | ?name=&cnpj=&base= — só empresas da carteira. */
+  private companySuggestionsRoute(query: Record<string, string | undefined>, ctx: { trustedInternal: boolean; serviceAccount?: boolean }): ApiResponse {
+    const headers = this.noStoreHeaders();
+    const guard = this.crmActivityRowGuard(query, ctx, {});
+    if (!guard.ok) return { status: guard.status, body: guard.body, headers };
+    if (!this.sessionCrmItemPermission(query, ctx, 'crm.companies').view) {
+      return { status: 403, headers, body: { error: 'Seu perfil não tem permissão para ver empresas.', code: 'CRM_COMPANIES_FORBIDDEN' } };
+    }
+    const canSee = (id: string) => guard.canSee({ companyId: id });
+    const companies = this.repo.listCompanies();
+    const contacts = guard.restricted ? this.repo.listContacts().filter((c) => guard.canSee({ contactId: c.id })) : this.repo.listContacts();
+    const rawId = String(query.companyId || '').trim();
+    if (rawId) {
+      const safe = sanitizeCompanyRecordId(rawId);
+      const company = safe ? this.repo.getCompanyById(safe) : undefined;
+      if (!company || !canSee(company.id)) return { status: 404, headers, body: { error: 'Empresa não encontrada.' } };
+      return {
+        status: 200,
+        headers,
+        body: {
+          data: {
+            mode: 'UNIFY',
+            company: CrmApiRouter.companySummary(company),
+            suggestions: suggestCounterparts(company, companies, contacts, { canSee }),
+          },
+        },
+      };
+    }
+    const base = parseCompanyBaseFilter(query.base);
+    const suggestions = suggestCompaniesForDeal({
+      companies,
+      contacts,
+      name: String(query.name || '').slice(0, 200),
+      cnpj: String(query.cnpj || '').slice(0, 30),
+      targetBase: base === 'TODAS' ? null : base,
+      canSee,
+    });
+    return { status: 200, headers, body: { data: { mode: 'LINK', suggestions } } };
+  }
+
+  /** Proposta + checagens de escopo comuns às rotas de empresa da proposta. */
+  private proposalForCompanyRoute(
+    propId: string,
+    query: Record<string, string | undefined>,
+    ctx: { trustedInternal: boolean; serviceAccount?: boolean }
+  ): { ok: true; proposal: ErpCommercialProposal } | { ok: false; response: ApiResponse } {
+    if (!this.sessionHasCrmModule(query, ctx)) return { ok: false, response: this.forbidCreateCrmDealWithoutCrm(query, ctx) };
+    const scope = this.proposalScope(query, ctx);
+    if (scope.kind === 'denied') return { ok: false, response: this.proposalScopeForbidden('PROPOSAL_SCOPE_FORBIDDEN') };
+    const proposal = this.findProposalByRef(propId);
+    if (!proposal) return { ok: false, response: { status: 404, body: { error: 'Proposta comercial não encontrada.' } } };
+    if (!CrmApiRouter.proposalVisibleIn(scope, proposal)) return { ok: false, response: this.proposalScopeForbidden('PROPOSAL_SCOPE_FORBIDDEN') };
+    return { ok: true, proposal };
+  }
+
+  /** GET /api/erp/proposals/:id/company-suggestions */
+  private proposalCompanySuggestions(propId: string, query: Record<string, string | undefined>, ctx: { trustedInternal: boolean; serviceAccount?: boolean }): ApiResponse {
+    const found = this.proposalForCompanyRoute(propId, query, ctx);
+    if (!found.ok) return found.response;
+    const { proposal } = found;
+    const headers = this.noStoreHeaders();
+    const guard = this.crmActivityRowGuard(query, ctx, {});
+    if (!guard.ok) return { status: guard.status, body: guard.body, headers };
+    const canSee = (id: string) => guard.canSee({ companyId: id });
+    const companies = this.repo.listCompanies();
+    const contacts = guard.restricted ? this.repo.listContacts().filter((c) => guard.canSee({ contactId: c.id })) : this.repo.listContacts();
+    const current = proposal.companyId ? this.repo.getCompanyById(String(proposal.companyId)) : undefined;
+    if (current && canSee(current.id)) {
+      return {
+        status: 200,
+        headers,
+        body: { data: { mode: 'UNIFY', company: CrmApiRouter.companySummary(current), suggestions: suggestCounterparts(current, companies, contacts, { canSee }) } },
+      };
+    }
+    const digits = String(proposal.companyCnpj || '').replace(/\D+/g, '');
+    const suggestions = suggestCompaniesForDeal({
+      companies,
+      contacts,
+      name: proposal.companyName || '',
+      cnpj: digits && digits !== '18236120000158' ? proposal.companyCnpj : null,
+      contactEmails: proposal.contactEmail ? [String(proposal.contactEmail)] : [],
+      canSee,
+    });
+    return { status: 200, headers, body: { data: { mode: 'LINK', company: null, suggestions } } };
+  }
+
+  /** POST /api/erp/proposals/:id/resolve-company — Unificar / Usar sem unificar / Nenhuma (criar). */
+  private resolveProposalCompany(
+    propId: string,
+    body: Record<string, unknown>,
+    query: Record<string, string | undefined>,
+    ctx: { trustedInternal: boolean; serviceAccount?: boolean }
+  ): ApiResponse {
+    const found = this.proposalForCompanyRoute(propId, query, ctx);
+    if (!found.ok) return found.response;
+    const parsed = parseCompanyResolution(body);
+    if (!parsed.ok) return { status: 400, body: { error: parsed.error, code: 'COMPANY_RESOLUTION_INVALID' } };
+    if (!parsed.value) return { status: 400, body: { error: 'Escolha obrigatória.', code: 'COMPANY_RESOLUTION_INVALID' } };
+    let proposal = found.proposal;
+    const deal = proposal.dealId ? this.repo.getDealById(proposal.dealId) : undefined;
+    if (deal && !this.sessionCanSeeCrmRecord(query, ctx, { dealId: deal.id })) {
+      return { status: 404, body: { error: 'Negócio não encontrado.' } };
+    }
+    const current = proposal.companyId ? this.repo.getCompanyById(String(proposal.companyId)) : undefined;
+    const res = this.applyCompanyResolution(query, ctx, parsed.value, {
+      currentCompanyId: current?.id || null,
+      origin: 'ERP',
+      proposal,
+    });
+    if (!res.ok) return { status: res.status, body: res.body };
+    // A proposta pode ter sido reapontada pelo merge: relê.
+    proposal = this.findProposalByRef(proposal.id) || proposal;
+    const company = res.companyId ? this.repo.getCompanyById(res.companyId) : undefined;
+    let updatedDeal = deal ? this.repo.getDealById(deal.id) : undefined;
+    if (company && proposal.dealId) {
+      if (proposal.companyId !== company.id) {
+        proposal =
+          this.repo.attachCrmDealToProposal(proposal.id, {
+            dealId: proposal.dealId,
+            companyId: company.id,
+            companyName: company.name,
+            companyCnpj: company.cnpj || proposal.companyCnpj || null,
+          }) || proposal;
+      }
+      if (updatedDeal && (!updatedDeal.companyId || updatedDeal.companyId === current?.id || updatedDeal.companyId === res.merge?.removedDuplicateId)) {
+        updatedDeal = this.repo.updateDeal(updatedDeal.id, { companyId: company.id }) || updatedDeal;
+      }
+      // Contato da proposta: só agora, com a empresa confirmada (criada ou escolhida).
+      if (updatedDeal && !updatedDeal.contactId) {
+        const contactRes = resolveOrCreateContactForProposal(this.repo, proposal, company, {
+          canSeeContact: (contactId) => this.sessionCanSeeCrmRecord(query, ctx, { contactId }),
+        });
+        if (contactRes.contact) {
+          updatedDeal = this.repo.updateDeal(updatedDeal.id, { contactId: contactRes.contact.id }) || updatedDeal;
+          proposal = this.repo.attachCrmDealToProposal(proposal.id, { dealId: String(proposal.dealId), contactId: contactRes.contact.id }) || proposal;
+        }
+      }
+    }
+    if (updatedDeal) {
+      this.auditCrmRecord(query, {
+        action: 'UPDATE',
+        entityType: 'DEAL',
+        entityId: updatedDeal.id,
+        entityLabel: updatedDeal.title,
+        details: 'Empresa do negócio definida por quem criou o negócio no ERP (' + parsed.value.action + ').',
+        metadata: { origin: 'ERP', action: parsed.value.action, proposalId: proposal.id, companyId: company?.id || null, mergeId: res.merge?.mergeId || null },
+      });
+    }
+    return {
+      status: 200,
+      body: {
+        data: {
+          action: parsed.value.action,
+          proposal,
+          dealId: updatedDeal?.id || null,
+          company: company ? CrmApiRouter.companySummary(company) : null,
+          ...(res.merge ? { mergeId: res.merge.mergeId, swapped: Boolean(res.merge.swapped) } : {}),
+        },
+      },
+    };
+  }
+
+  /** GET /api/companies/:id/merges — unificações em que a empresa participou (base do botão Desfazer). */
+  private companyMergesRoute(rawId: string, query: Record<string, string | undefined>, ctx: { trustedInternal: boolean; serviceAccount?: boolean }): ApiResponse {
+    const headers = this.noStoreHeaders();
+    const guard = this.crmActivityRowGuard(query, ctx, {});
+    if (!guard.ok) return { status: guard.status, body: guard.body, headers };
+    if (!this.sessionCrmItemPermission(query, ctx, 'crm.companies').view) {
+      return { status: 403, headers, body: { error: 'Seu perfil não tem permissão para ver empresas.', code: 'CRM_COMPANIES_FORBIDDEN' } };
+    }
+    const safe = sanitizeCompanyRecordId(rawId);
+    const company = safe ? this.repo.getCompanyById(safe) : undefined;
+    if (!company || !guard.canSee({ companyId: company.id })) return { status: 404, headers, body: { error: 'Empresa não encontrada.' } };
+    const canMerge = this.hubspotPendingCanDecide(query, ctx);
+    const me = String(guard.actor?.email || '').toLowerCase();
+    const data = this.repo.listCompanyMergeSnapshots({ companyId: company.id }).slice(0, 50).map((s) => ({
+      id: s.id,
+      status: s.status,
+      mergedAt: s.mergedAt,
+      actorName: s.actorName,
+      origin: s.origin,
+      keptId: s.keptId,
+      keptName: s.keptAfter?.name || s.keptBefore?.name || '',
+      mergedId: s.mergedId,
+      mergedName: s.mergedBefore?.name || '',
+      mergedCnpj: s.mergedBefore?.cnpj || null,
+      swapped: s.swapped,
+      suggestion: s.suggestion,
+      movedCounts: Object.fromEntries(Object.entries(s.moved || {}).map(([k, v]) => [k, Array.isArray(v) ? v.length : 0])),
+      undoneAt: s.undoneAt || null,
+      canUndo: s.status === 'ACTIVE' && (canMerge || (Boolean(me) && String(s.actorEmail || '').toLowerCase() === me)),
+    }));
+    return { status: 200, headers, body: { data } };
+  }
+
+  /**
+   * POST /api/companies/merge/undo { mergeId } — mesma permissão do merge: alçada de mesclar do
+   * Data Health, ou quem confirmou aquela unificação ao criar o negócio (com edição de empresas).
+   */
+  private undoCompanyMergeRoute(body: Record<string, unknown>, query: Record<string, string | undefined>, ctx: { trustedInternal: boolean; serviceAccount?: boolean }): ApiResponse {
+    const headers = this.noStoreHeaders();
+    const guard = this.crmActivityRowGuard(query, ctx, {});
+    if (!guard.ok) return { status: guard.status, body: guard.body, headers };
+    const mergeId = typeof body.mergeId === 'string' ? body.mergeId.trim().slice(0, 80) : '';
+    if (!mergeId) return { status: 400, headers, body: { error: 'Informe o mergeId.', code: 'MERGE_ID_REQUIRED' } };
+    const snap = this.repo.getCompanyMergeSnapshot(mergeId);
+    if (!snap || !guard.canSee({ companyId: snap.keptId })) return { status: 404, headers, body: { error: 'Unificação não encontrada.', code: 'MERGE_NOT_FOUND' } };
+    const me = String(guard.actor?.email || '').toLowerCase();
+    const sameActor = Boolean(me) && String(snap.actorEmail || '').toLowerCase() === me && this.sessionCrmItemPermission(query, ctx, 'crm.companies').edit;
+    if (!this.hubspotPendingCanDecide(query, ctx) && !sameActor) {
+      return {
+        status: 403,
+        headers,
+        body: { error: 'Permissão negada: desfazer a unificação exige a alçada de mesclar ou ter feito esta unificação.', code: 'CRM_MERGE_FORBIDDEN' },
+      };
+    }
+    const actor = this.sessionAuditActor(query);
+    const result = undoCompanyMerge(this.repo, mergeId, actor.name);
+    if (!result.ok) return { status: result.status, headers, body: { error: result.error, code: result.code } };
+    this.auditCrmRecord(query, {
+      action: 'UNMERGE',
+      entityType: 'COMPANY',
+      entityId: result.kept.id,
+      entityLabel: result.kept.name,
+      details: 'Unificação ' + mergeId + ' desfeita: empresa ' + result.restored.id + ' voltou para a base.',
+      metadata: {
+        mergeId,
+        keptId: result.kept.id,
+        restoredId: result.restored.id,
+        origin: snap.origin,
+        movedBack: result.movedBack,
+        fieldsRestored: result.fieldsRestored,
+        suggestion: snap.suggestion,
+      },
+    });
+    try {
+      this.repo.createTimelineEvent({
+        type: 'HEALTH_ALERT',
+        title: 'Unificação desfeita: ' + result.restored.name + ' separada de ' + result.kept.name,
+        body: 'Registros devolvidos à empresa restaurada.',
+        companyId: result.restored.id,
+        metadata: { mergeId, keptId: result.kept.id },
+        actor: actor.name,
+      });
+    } catch {
+      // histórico nunca derruba o desfazer
+    }
+    return {
+      status: 200,
+      headers,
+      body: {
+        data: {
+          mergeId,
+          restored: CrmApiRouter.companySummary(result.restored),
+          kept: CrmApiRouter.companySummary(result.kept),
+          movedBack: result.movedBack,
+          fieldsRestored: result.fieldsRestored,
+        },
       },
     };
   }
@@ -8915,7 +9333,9 @@ export class CrmApiRouter {
               search: query.search || query.q,
               industry: query.industry,
             })
-            .filter((comp) => access.view(comp.id) !== 'none');
+            .filter((comp) => access.view(comp.id) !== 'none')
+            // Base principal x secundária (15/12): ?base=principal|secundaria|todas (padrão todas).
+            .filter((comp) => matchesCompanyBaseFilter(comp, parseCompanyBaseFilter(query.base)));
           // Paginacao opcional (?limit=&offset=; sem limit = lista inteira, compatibilidade).
           const sortedCompanies = sortForAssociation(companies, parseAssociationSort(query.sort), (c) => c.name || '');
           const { page, total, limit, offset } = paginate(sortedCompanies, query.limit, query.offset);
@@ -8928,6 +9348,7 @@ export class CrmApiRouter {
             const compDeals = deals.filter((d) => d.companyId === comp.id);
             return {
               ...comp,
+              base: getCompanyBase(comp),
               contactsCount: contacts.filter((c) => c.companyId === comp.id).length,
               dealsCount: compDeals.length,
               totalDealValue: compDeals.reduce((s, d) => s + d.value, 0),
@@ -8972,6 +9393,24 @@ export class CrmApiRouter {
       // Lista de empresas (estilo HubSpot): filtros e paginação no servidor, só a carteira.
       if (cleanPath === '/api/companies/list' && method === 'GET') {
         return this.companiesListView(query, ctx);
+      }
+
+      // Base principal x secundária (15/12): sugestões, unificações da empresa e desfazer.
+      if (cleanPath === '/api/companies/suggestions' && method === 'GET') {
+        return this.companySuggestionsRoute(query, ctx);
+      }
+      if (cleanPath === '/api/companies/merge/undo' && method === 'POST') {
+        return this.undoCompanyMergeRoute(body, query, ctx);
+      }
+      const companyMergesMatch = cleanPath.match(/^\/api\/companies\/([^/]+)\/merges$/);
+      if (companyMergesMatch && method === 'GET') {
+        let rawMergesId = '';
+        try {
+          rawMergesId = decodeURIComponent(companyMergesMatch[1]);
+        } catch {
+          rawMergesId = '';
+        }
+        return this.companyMergesRoute(rawMergesId, query, ctx);
       }
 
       // Página completa da empresa: crm.companies.view + carteira (fail-closed).
@@ -9208,6 +9647,28 @@ export class CrmApiRouter {
           if (safeCreate.error) {
             return { status: 400, body: { error: safeCreate.error, code: safeCreate.code } };
           }
+          // Base principal (15/12): escolha de quem cria o negócio (Unificar / Usar sem unificar / Nenhuma).
+          const resolutionParsed = parseCompanyResolution(body.companyResolution);
+          if (!resolutionParsed.ok) {
+            return { status: 400, body: { error: resolutionParsed.error, code: 'COMPANY_RESOLUTION_INVALID' } };
+          }
+          delete (safeCreate.body as Record<string, unknown>).companyResolution;
+          let dealMergeId: string | null = null;
+          if (resolutionParsed.value) {
+            const currentRaw = typeof body.companyId === 'string' && body.companyId.trim() ? body.companyId.trim() : null;
+            const resolved = this.applyCompanyResolution(query, ctx, resolutionParsed.value, {
+              currentCompanyId: currentRaw ? this.repo.getCompanyById(currentRaw)?.id || currentRaw : null,
+              origin: 'CRM',
+            });
+            if (!resolved.ok) return { status: resolved.status, body: resolved.body };
+            (safeCreate.body as Record<string, unknown>).companyId = resolved.companyId;
+            dealMergeId = resolved.merge?.mergeId || null;
+          } else if (typeof (safeCreate.body as Record<string, unknown>).companyId === 'string') {
+            // Id de empresa arquivada (alias) vira a principal.
+            const raw = String((safeCreate.body as Record<string, unknown>).companyId);
+            const viaAlias = raw ? this.repo.getCompanyById(raw) : undefined;
+            if (viaAlias && viaAlias.id !== raw) (safeCreate.body as Record<string, unknown>).companyId = viaAlias.id;
+          }
           const contactsCheck = this.validateDealContactsInput(safeCreate.body as Record<string, unknown>, query, ctx);
           if (!contactsCheck.ok) return { status: contactsCheck.status, body: contactsCheck.body };
           const deal = this.repo.createDeal({
@@ -9216,7 +9677,14 @@ export class CrmApiRouter {
             value: Number(body.value ?? 0),
           });
           if (contactsCheck.touched) this.auditDealContactIds(query, deal, [], true);
-          return { status: 201, body: { data: deal, ...(safeCreate.ignored.length ? { ignoredFields: safeCreate.ignored } : {}) } };
+          return {
+            status: 201,
+            body: {
+              data: deal,
+              ...(safeCreate.ignored.length ? { ignoredFields: safeCreate.ignored.filter((f) => f !== 'companyResolution') } : {}),
+              ...(dealMergeId ? { mergeId: dealMergeId } : {}),
+            },
+          };
         }
       }
 
@@ -9974,9 +10442,13 @@ export class CrmApiRouter {
             confirmMissingCnpj: body.confirmMissingCnpj === true,
             actor: this.sessionAuditActor(query),
             source: 'API',
+            ...(entityType === 'COMPANY' ? { origin: cleanPath === '/api/data-health/merge' ? ('DATA_HEALTH' as const) : ('API' as const) } : {}),
           });
           return { status: 200, body: { data: result } };
         } catch (mergeErr) {
+          if (mergeErr instanceof CompanyMergeBlockedError) {
+            return { status: mergeErr.block.status, body: { error: mergeErr.block.error, code: mergeErr.block.code } };
+          }
           const msg = mergeErr instanceof Error ? mergeErr.message : 'Erro ao mesclar registros.';
           const fiscal = msg.includes('Bloqueio Fiscal');
           return {
@@ -11763,7 +12235,7 @@ export class CrmApiRouter {
           );
           if (createDealRequested) {
             const linked = this.applyCreateCrmDeal(query, finalCreated, ctx);
-            return { status: 201, body: { data: linked.proposal, crmDeal: linked.crmDeal, crmDealCreated: linked.crmDealCreated, ...(linked.warning ? { warning: linked.warning } : {}) } };
+            return { status: 201, body: { data: linked.proposal, crmDeal: linked.crmDeal, crmDealCreated: linked.crmDealCreated, ...(linked.warning ? { warning: linked.warning } : {}), ...(linked.crmCompanyResolution ? { crmCompanyResolution: linked.crmCompanyResolution } : {}) } };
           }
           // Regra 1: o negócio nasce sempre do orçamento (vínculo pelo servidor).
           const autoLinked = this.ensureProposalCrmDeal(query, finalCreated, ctx);
@@ -11792,6 +12264,14 @@ export class CrmApiRouter {
       const proposalLinkIssueMatch = cleanPath.match(/^\/api\/erp\/proposals\/([^/]+)\/public-link$/);
       if (proposalLinkIssueMatch && method === 'POST') {
         return this.issueProposalPublicLink(decodeURIComponent(proposalLinkIssueMatch[1]).trim(), query, ctx);
+      }
+      const proposalCompanySuggestionsMatch = cleanPath.match(/^\/api\/erp\/proposals\/([^/]+)\/company-suggestions$/);
+      if (proposalCompanySuggestionsMatch && method === 'GET') {
+        return this.proposalCompanySuggestions(decodeURIComponent(proposalCompanySuggestionsMatch[1]).trim(), query, ctx);
+      }
+      const proposalResolveCompanyMatch = cleanPath.match(/^\/api\/erp\/proposals\/([^/]+)\/resolve-company$/);
+      if (proposalResolveCompanyMatch && method === 'POST') {
+        return this.resolveProposalCompany(decodeURIComponent(proposalResolveCompanyMatch[1]).trim(), body, query, ctx);
       }
       const createCrmDealMatch = cleanPath.match(/^\/api\/erp\/proposals\/([^/]+)\/create-crm-deal$/);
       if (createCrmDealMatch && method === 'POST') {
@@ -12035,7 +12515,7 @@ export class CrmApiRouter {
           if (updateDealRequested) {
             const linked = this.applyCreateCrmDeal(query, updated, ctx);
             await this.afterProposalOutcome(query, ctx, before?.status, linked.proposal);
-            return { status: 200, body: { data: linked.proposal, crmDeal: linked.crmDeal, crmDealCreated: linked.crmDealCreated, ...(linked.warning ? { warning: linked.warning } : {}) } };
+            return { status: 200, body: { data: linked.proposal, crmDeal: linked.crmDeal, crmDealCreated: linked.crmDealCreated, ...(linked.warning ? { warning: linked.warning } : {}), ...(linked.crmCompanyResolution ? { crmCompanyResolution: linked.crmCompanyResolution } : {}) } };
           }
           // Regra 1 (versões da mesma proposta mantêm o negócio) + regra 5 (aprovada/recusada).
           const autoLinkedUpdate = this.ensureProposalCrmDeal(query, updated, ctx);

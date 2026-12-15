@@ -20,6 +20,12 @@ export interface GcMergeStats {
   updated: number;
   unchanged: number;
   conflicts: Array<{ gcId: string; existingId: string; reason: string }>;
+  /**
+   * Base principal (15/12/2026): o sync não casa mais por nome em silêncio. Cliente do GC com o
+   * mesmo nome de uma empresa do CRM entra como empresa própria (base principal) marcada com
+   * customProperties.possibleDuplicateIds; a unificação fica para a sugestão com confirmação.
+   */
+  nameMatchesFlagged?: Array<{ gcId: string; candidateIds: string[] }>;
 }
 
 const emptyStats = (): GcMergeStats => ({ inserted: 0, updated: 0, unchanged: 0, conflicts: [] });
@@ -63,9 +69,10 @@ export function companyGcId(c: Partial<Company> & { customProperties?: Record<st
 export type GcIncomingCompany = Partial<Company> & { name: string; gestaoClickClientId: string };
 
 /**
- * Insere empresas do GC que ainda não existem. Casamento: id GC -> documento
- * -> nome (nome só quando não há documentos conflitantes). Não altera nem
- * remove empresas existentes.
+ * Insere empresas do GC que ainda não existem. Casamento: id GC -> documento.
+ * Nome NÃO casa mais (decisão 15/12/2026, "casar por nome ... só sugestão, com confirmação"):
+ * a empresa do GC é criada e marcada com possibleDuplicateIds (candidatas de mesmo nome sem
+ * documento conflitante). Não altera nem remove empresas existentes.
  */
 export function mergeGcCompanies(
   companies: Company[],
@@ -101,20 +108,24 @@ export function mergeGcCompanies(
       }
     }
     if (!match && d) match = byDoc.get(d);
-    if (!match) {
-      // nome: só casa com quem não tem documento conflitante (Trava Fiscal)
-      const cands = byName.get(normName(gc.name)) || [];
-      match = cands.find((c) => {
-        const cd = docKey(c.cnpj);
-        return !(d && cd && cd !== d);
-      });
-    }
     if (match) {
       stats.unchanged++;
       if (gid) resolved.set(gid, match);
       continue;
     }
+    // Nome igual: nunca casa sozinho; só marca as candidatas sem documento conflitante (Trava Fiscal).
+    const nameCands = (byName.get(normName(gc.name)) || []).filter((c) => {
+      const cd = docKey(c.cnpj);
+      return !(d && cd && cd !== d) && !companyGcId(c);
+    });
     const created = build(gc);
+    if (nameCands.length) {
+      created.customProperties = {
+        ...(created.customProperties || {}),
+        possibleDuplicateIds: nameCands.map((c) => c.id),
+      };
+      (stats.nameMatchesFlagged ||= []).push({ gcId: gid, candidateIds: nameCands.map((c) => c.id) });
+    }
     if (byId.has(created.id)) {
       // id já ocupado por outro cadastro (documento diferente): não mescla
       stats.conflicts.push({ gcId: gid, existingId: created.id, reason: 'ID_OCUPADO_DOCUMENTO_DIFERENTE' });

@@ -304,6 +304,17 @@ export async function getProposalsByDealOrCompany(db: PgQ, dealId: string, compa
   return (res.rows || []).map(rowToStored);
 }
 
+/** Base principal (15/12): propostas das empresas de um merge/desfazer (reaponta company_id). */
+export async function getProposalsByCompanyIds(db: PgQ, companyIds: string[], limit = 500): Promise<StoredProposal[]> {
+  const ids = Array.from(new Set(companyIds.map((x) => String(x || '').trim()).filter(Boolean))).slice(0, 10);
+  if (!ids.length) return [];
+  const res = await db.query(
+    `SELECT data, row_version FROM erp_proposals WHERE company_id = ANY($1::text[]) ORDER BY code_num DESC NULLS LAST, created_at DESC LIMIT $2`,
+    [ids, limit]
+  );
+  return (res.rows || []).map(rowToStored);
+}
+
 /** Maior numero GC ocupado (piso GESTAOCLICK_LAST_IMPORTED_PROPOSAL_NUMBER). Proximo = este + 1. */
 export async function maxProposalCodeNumber(db: PgQ): Promise<number> {
   const res = await db.query(`SELECT max(code_num) AS m FROM erp_proposals WHERE code_num < 1000000`);
