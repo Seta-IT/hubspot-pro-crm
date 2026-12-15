@@ -22,6 +22,7 @@ import {
   createValid,
   pageWindow,
   parseAssociationSearchResponse,
+  buildAssociationCompanyLookup,
   prefillFromQuery,
   readAssocIds,
   totalPages,
@@ -106,6 +107,17 @@ describe('Painel de associacao: busca no servidor', () => {
 });
 
 describe('Painel de associacao: regras do cliente', () => {
+  it('CCE-2: dica do contato usa o nome da empresa resolvido pelo companyId; telefone so como fallback', () => {
+    const lookup = buildAssociationCompanyLookup([{ id: 'emp-1', name: 'Empresa Um' }, { id: 'emp-2', name: '' }]);
+    const comEmpresa = parseAssociationSearchResponse('contacts', { data: [{ id: 'c1', firstName: 'Ana', companyId: 'emp-1', phone: '1130000000' }] }, lookup);
+    assert.equal(comEmpresa.rows[0].hint, 'Empresa Um');
+    const semNome = parseAssociationSearchResponse('contacts', { data: [{ id: 'c2', firstName: 'Bia', companyId: 'emp-2', phone: '1130000001' }] }, lookup);
+    assert.equal(semNome.rows[0].hint, '1130000001');
+    const semMapa = parseAssociationSearchResponse('contacts', { data: [{ id: 'c3', firstName: 'Caio', companyId: 'emp-1', phone: '1130000002' }] });
+    assert.equal(semMapa.rows[0].hint, '1130000002');
+    const embutida = parseAssociationSearchResponse('contacts', { data: [{ id: 'c4', firstName: 'Duda', company: { name: 'Embutida' }, companyId: 'emp-1' }] }, lookup);
+    assert.equal(embutida.rows[0].hint, 'Embutida');
+  });
   it('URL, resposta, paginas e rotulo', () => {
     assert.equal(buildAssociationSearchUrl('contacts', { q: ' a@b.com ', sort: 'recent', page: 3, pageSize: 25 }), '/api/contacts?search=a%40b.com&sort=recent&limit=25&offset=50');
     assert.equal(buildAssociationSearchUrl('tickets', { q: '', sort: 'recent', page: 1, pageSize: 10 }), '/api/tickets?limit=10&offset=0');

@@ -111,6 +111,7 @@ import {
   recordUpsertedTicket,
   recordUpsertedWorkflow,
 } from './lib/durable-storage';
+import { attachCompaniesToContacts, fetchAllContactPages } from './lib/contacts-pages';
 import { TICKET_TRASH_TOAST } from './lib/setadesk-trash-copy';
 
 import {
@@ -229,6 +230,10 @@ export default function HubSpotProCrmApp() {
     rottingDealsCount: 0,
   });
   const [contacts, setContacts] = useState<EnrichedContactItem[]>([]);
+  // Revisão Nova: contadores usam o total informado pelo bootstrap até os contatos carregarem.
+  const [contactsTotal, setContactsTotal] = useState<number | null>(null);
+  const [contactsLoadedOnce, setContactsLoadedOnce] = useState(false);
+  const [contactsLoadWarning, setContactsLoadWarning] = useState<string | null>(null);
   const [companies, setCompanies] = useState<EnrichedCompanyItem[]>([]);
   const companiesRef = useRef<EnrichedCompanyItem[]>([]);
   companiesRef.current = companies;
@@ -291,12 +296,14 @@ export default function HubSpotProCrmApp() {
           if (d.aiReport) setAiReport(d.aiReport);
           if (d.pipelines) setPipelines(d.pipelines);
           const mergedCompanies = mergeCompaniesWithJournal(d.companies || []);
-          const mergedContacts = mergeContactsWithJournal(d.contacts || [], mergedCompanies);
+          // CCE-2: o bootstrap não traz mais contatos; carrega em páginas de GET /api/contacts.
+          // Revisão Nova: sem await, para não segurar o restante da carga inicial.
+          if (typeof d.contactsTotal === 'number') setContactsTotal(d.contactsTotal);
+          void loadContactsInBackground();
           const mergedDeals = mergeDealsWithJournal(d.deals || []);
           const mergedTickets = mergeTicketsWithJournal(d.tickets || []);
 
           setCompanies(mergedCompanies);
-          setContacts(mergedContacts);
           setDeals(mergedDeals);
           if (d.dealsForecast) setDealsForecast(d.dealsForecast);
           if (d.healthSummary) setHealthSummary(d.healthSummary);
@@ -353,6 +360,42 @@ export default function HubSpotProCrmApp() {
     }
   }, []);
 
+  // Revisão CISO M2 + Nova: falha (403, rede, lista parcial) mantém os contatos já carregados e mostra aviso.
+  // Revisão CISO N1: contador de sequência; só a chamada mais recente aplica o resultado.
+  const contactsLoadSeq = useRef(0);
+  const contactsLoadedOnceRef = useRef(false);
+  const loadContactsInBackground = useCallback(async (): Promise<boolean> => {
+    const my = ++contactsLoadSeq.current;
+    let pages: Awaited<ReturnType<typeof fetchAllContactPages>>;
+    try {
+      pages = await fetchAllContactPages();
+    } catch {
+      pages = { ok: false, status: 0, data: [], total: 0 };
+    }
+    if (my !== contactsLoadSeq.current) return false; // resposta fora de ordem: há uma carga mais recente
+    if (!pages.ok) {
+      // Revisão CISO N4: na primeira carga não existe lista anterior.
+      const mantido = contactsLoadedOnceRef.current ? 'A lista anterior foi mantida' : 'Os contatos ainda não foram carregados';
+      setContactsLoadWarning(
+        pages.status === 403
+          ? `Não foi possível carregar os contatos (sem permissão). ${mantido}.`
+          : `Não foi possível carregar todos os contatos. ${mantido}; tente atualizar.`
+      );
+      return false;
+    }
+    setContacts(
+      mergeContactsWithJournal(
+        attachCompaniesToContacts(pages.data, companiesRef.current) as EnrichedContactItem[],
+        companiesRef.current
+      )
+    );
+    setContactsTotal(pages.total);
+    contactsLoadedOnceRef.current = true;
+    setContactsLoadedOnce(true);
+    setContactsLoadWarning(null);
+    return true;
+  }, []);
+
   const refreshCrmListing = useCallback(async (key: CrmListingKey): Promise<boolean> => {
     if (key === 'tickets') {
       const full = await fetchAllTicketPages<EnrichedServiceTicket>();
@@ -363,17 +406,13 @@ export default function HubSpotProCrmApp() {
       }
       return true;
     }
+    if (key === 'contacts') {
+      return loadContactsInBackground();
+    }
     const result = await fetchListingData(CRM_LISTING_URL[key]);
     if (!result.ok) return false;
     if (key === 'companies') {
       setCompanies(mergeCompaniesWithJournal(result.data as EnrichedCompanyItem[]));
-      return true;
-    }
-    if (key === 'contacts') {
-      setContacts((prev) => {
-        // A lista nova vem do endpoint da tela; o journal e as empresas atuais preenchem o restante.
-        return mergeContactsWithJournal(result.data as EnrichedContactItem[], companiesRef.current);
-      });
       return true;
     }
     if (key === 'deals') {
@@ -1105,23 +1144,12 @@ export default function HubSpotProCrmApp() {
     await fetchAllCrmData();
   };
 
-  const handleRunHubSpotMigration = async (payload: {
+  const handleRunHubSpotMigration = async (_payload: {
     accessToken?: string;
     autoClean?: boolean;
   }): Promise<HubSpotMigrationReport | null> => {
-    const res = await fetch('/api/migration/hubspot', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
-    });
-    if (res.ok) {
-      const json = await res.json();
-      showToast(
-        `Migração do CRM de origem concluída! +${json.data?.companiesImported} empresas, +${json.data?.contactsImported} contatos e +${json.data?.dealsImported} deals!`
-      );
-      await fetchAllCrmData();
-      return json.data as HubSpotMigrationReport;
-    }
+    // CCE-2 (14/12/2026): rota antiga POST /api/migration/hubspot travada no servidor (410). Não chama mais.
+    showToast('A migração antiga do CRM de origem foi desativada. Nada foi gravado.');
     return null;
   };
 
@@ -2369,7 +2397,7 @@ export default function HubSpotProCrmApp() {
                   }}
                   className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-[4px] bg-[#e5f8f6] hover:bg-[#c9f2ec] text-[#007a6c] border border-[#00bda5]/40 text-[11px] font-semibold cursor-pointer transition"
                 >
-                  {contacts.length} Contatos CRM
+                  {(contactsLoadedOnce ? contacts.length : contactsTotal ?? contacts.length)} Contatos CRM
                 </button>
 
                 <button
@@ -2591,6 +2619,12 @@ export default function HubSpotProCrmApp() {
           </div>
         )}
 
+        {contactsLoadWarning && (
+          <div role="alert" data-testid="contacts-load-warning" className="mx-4 mt-3 rounded-[6px] border border-amber-300 bg-amber-50 px-4 py-2 text-xs font-semibold text-amber-800">
+            {contactsLoadWarning}
+          </div>
+        )}
+
         {/* MODULE VIEWPORT */}
         <main className="flex-1 p-4 sm:p-6 max-w-[1680px] w-full mx-auto">
           {!homeScreenResolved && (
@@ -2747,7 +2781,7 @@ export default function HubSpotProCrmApp() {
                     },
                     {
                       id: 'CONTACTS',
-                      label: `Contatos (${contacts.length})`,
+                      label: `Contatos (${(contactsLoadedOnce ? contacts.length : contactsTotal ?? contacts.length)})`,
                       active: activeModule === 'CONTACTS_COMPANIES' && contactsInitialSubView === 'CONTACTS',
                       onClick: () => {
                         setContactsInitialSubView('CONTACTS');
@@ -2836,7 +2870,7 @@ export default function HubSpotProCrmApp() {
                 selectedPipelineId={selectedPipelineId}
                 contactsSubView={contactsInitialSubView}
                 dataHealthScope={dataHealthScope}
-                contactsCount={contacts.length}
+                contactsCount={(contactsLoadedOnce ? contacts.length : contactsTotal ?? contacts.length)}
                 companiesCount={companies.length}
                 dealsCount={deals.length}
                 formsCount={webForms.length}
@@ -2910,7 +2944,7 @@ export default function HubSpotProCrmApp() {
                   <OverviewAiCopilotTab
                     report={aiReport}
                     loading={loadingAll}
-                    contactsCount={contacts.length}
+                    contactsCount={(contactsLoadedOnce ? contacts.length : contactsTotal ?? contacts.length)}
                     companiesCount={companies.length}
                     dealsCount={deals.length}
                     formsCount={webForms.length}
@@ -3046,6 +3080,7 @@ export default function HubSpotProCrmApp() {
                     key={companyRecordId}
                     companyId={companyRecordId}
                     contacts={contacts}
+                    companies={companies}
                     deals={deals}
                     currentUserName={activeRbacUser?.name || null}
                     ownerOptions={dealOwnerOptions.map((o) => o.name).filter(Boolean)}

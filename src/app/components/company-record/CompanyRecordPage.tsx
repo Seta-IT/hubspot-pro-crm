@@ -117,6 +117,8 @@ export interface CompanyRecordPageProps {
   companyId: string;
   contacts?: Contact[];
   deals?: Deal[];
+  /** Empresas ja carregadas no app: nome da empresa na dica do painel de associacao de contatos. */
+  companies?: Company[];
   currentUserName?: string | null;
   ownerOptions?: string[];
   canSendEmail?: boolean;
@@ -150,6 +152,7 @@ export default function CompanyRecordPage(props: CompanyRecordPageProps) {
     companyId,
     contacts = [],
     deals: knownDeals = [],
+    companies,
     currentUserName,
     ownerOptions = [],
     canSendEmail = false,
@@ -798,6 +801,7 @@ export default function CompanyRecordPage(props: CompanyRecordPageProps) {
           onClose={() => setAssocPicker(null)}
           onToast={onShowToast}
           fetcher={fetcher}
+          companies={companies}
         />
       ) : null}
 

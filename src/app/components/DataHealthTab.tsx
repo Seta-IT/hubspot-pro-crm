@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   ShieldCheck,
   Sparkles,
@@ -79,6 +79,61 @@ export default function DataHealthTab({
     | 'CRM'
     | 'ERP'
     | 'CHAMADOS';
+  // CCE-2: o bootstrap traz só os totais de duplicados (deferred). Os pares são buscados aqui,
+  // em páginas de GET /api/data-health/duplicates, quando a tela abre.
+  const [loadedDuplicates, setLoadedDuplicates] = useState<DuplicatesPayload | null>(null);
+  // Revisão Nova: estados de carregamento e erro, para não mostrar "Zero Duplicidades" enquanto carrega ou se falhar.
+  const [duplicatesLoad, setDuplicatesLoad] = useState<'idle' | 'loading' | 'error' | 'ready'>('idle');
+  const deferredDuplicates = Boolean((duplicates as (DuplicatesPayload & { deferred?: boolean }) | null | undefined)?.deferred);
+  useEffect(() => {
+    if (!deferredDuplicates) return;
+    let cancelled = false;
+    setDuplicatesLoad('loading');
+    (async () => {
+      const contactDuplicates: DuplicatesPayload['contactDuplicates'] = [];
+      const companyDuplicates: DuplicatesPayload['companyDuplicates'] = [];
+      let totalDuplicates = 0;
+      const pageSize = 200;
+      let complete = false;
+      for (let offset = 0, pages = 0; pages < 500; pages += 1, offset += pageSize) {
+        const res = await fetch(`/api/data-health/duplicates?limit=${pageSize}&offset=${offset}`, { cache: 'no-store' });
+        if (!res.ok) {
+          if (!cancelled) setDuplicatesLoad('error');
+          return;
+        }
+        const json = await res.json();
+        const d = (json?.data || {}) as DuplicatesPayload & { contactDuplicatesTotal?: number; companyDuplicatesTotal?: number };
+        contactDuplicates.push(...(d.contactDuplicates || []));
+        companyDuplicates.push(...(d.companyDuplicates || []));
+        totalDuplicates = d.totalDuplicates ?? contactDuplicates.length + companyDuplicates.length;
+        const cTotal = d.contactDuplicatesTotal ?? contactDuplicates.length;
+        const kTotal = d.companyDuplicatesTotal ?? companyDuplicates.length;
+        if (contactDuplicates.length >= cTotal && companyDuplicates.length >= kTotal) {
+          complete = true;
+          break;
+        }
+        if ((d.contactDuplicates || []).length === 0 && (d.companyDuplicates || []).length === 0) break;
+      }
+      // Lista parcial não pode aparecer como "Zero Duplicidades".
+      if (!complete) {
+        if (!cancelled) setDuplicatesLoad('error');
+        return;
+      }
+      if (!cancelled) {
+        setLoadedDuplicates({ contactDuplicates, companyDuplicates, totalDuplicates });
+        setDuplicatesLoad('ready');
+      }
+    })().catch(() => {
+      if (!cancelled) setDuplicatesLoad('error');
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [deferredDuplicates, duplicates]);
+  const bootstrapDuplicatesTotal = duplicates?.totalDuplicates ?? 0;
+  const duplicatesPending = deferredDuplicates && duplicatesLoad !== 'ready';
+  if (deferredDuplicates) duplicates = loadedDuplicates;
+
   const [mergingKey, setMergingKey] = useState<string | null>(null);
   const [cleaning, setCleaning] = useState(false);
   const [autoCleanReport, setAutoCleanReport] = useState<AutoCleanResult | null>(null);
@@ -808,7 +863,7 @@ export default function DataHealthTab({
           }`}
         >
           <GitMerge className="w-4 h-4 text-[#1e3a6e]" />
-          Pares Duplicados ({duplicates?.totalDuplicates ?? 0})
+          Pares Duplicados ({duplicatesPending ? (duplicatesLoad === 'error' ? '!' : bootstrapDuplicatesTotal) : duplicates?.totalDuplicates ?? 0})
         </button>
 
         <button
@@ -854,7 +909,21 @@ export default function DataHealthTab({
       {/* TAB 1: DUPLICATES SIDE-BY-SIDE COMPARISON & MERGE */}
       {activeIssueTab === 'DUPLICATES' && (
         <div className="space-y-6">
-          {(!duplicates || duplicates.totalDuplicates === 0) ? (
+          {duplicatesPending ? (
+            <div
+              data-testid={duplicatesLoad === 'error' ? 'duplicates-load-error' : 'duplicates-loading'}
+              className={`bg-white rounded-2xl border p-8 text-center space-y-2 ${duplicatesLoad === 'error' ? 'border-rose-200' : 'border-slate-200'}`}
+            >
+              <h3 className="text-base font-semibold text-slate-900">
+                {duplicatesLoad === 'error' ? 'Não foi possível carregar os pares duplicados.' : 'Carregando pares duplicados…'}
+              </h3>
+              <p className="text-xs text-slate-500">
+                {duplicatesLoad === 'error'
+                  ? 'Tente atualizar a tela. Nenhum par foi considerado resolvido.'
+                  : `${bootstrapDuplicatesTotal} par(es) informado(s) pela carga inicial.`}
+              </p>
+            </div>
+          ) : (!duplicates || duplicates.totalDuplicates === 0) ? (
             <div className="bg-white rounded-2xl border border-emerald-200 p-8 text-center space-y-2">
               <CheckCircle2 className="w-10 h-10 text-emerald-500 mx-auto" />
               <h3 className="text-base font-semibold text-slate-900">

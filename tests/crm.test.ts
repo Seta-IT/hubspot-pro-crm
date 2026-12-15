@@ -630,37 +630,17 @@ describe('8. Fase 3 — Marketing Hub (Web Forms), Service Desk (JSM Tickets) & 
     assert.equal(updatedTicket.comments.length, 2);
   });
 
-  it('importa lote completo do HubSpot CRM v3 (/api/migration/hubspot) criando empresas, contatos, deals e tickets com higienização automática', async () => {
+  it('rota antiga POST /api/migration/hubspot está travada (410) e não grava nada (CCE-2)', async () => {
     const repo = createInMemoryRepository();
     const router = new CrmApiRouter(repo);
-
-    const migRes = await router.dispatch({ context: TRUSTED_INTERNAL_CONTEXT,
-      method: 'POST',
-      path: '/api/migration/hubspot',
-      body: {
-        accessToken: 'pat-na1-demo-token',
-        autoClean: true,
-      },
-    });
-
-    assert.equal(migRes.status, 200);
-    const migData = (
-      migRes.body as {
-        data: {
-          success: boolean;
-          companiesImported: number;
-          contactsImported: number;
-          dealsImported: number;
-          ticketsImported: number;
-        };
-      }
-    ).data;
-
-    assert.equal(migData.success, true);
-    assert.ok(migData.companiesImported >= 2);
-    assert.ok(migData.contactsImported >= 2);
-    assert.ok(migData.dealsImported >= 2);
-    assert.ok(migData.ticketsImported >= 1);
+    const before = JSON.stringify({ c: repo.listCompanies(), t: repo.listContacts(), d: repo.listDeals() });
+    for (const body of [{ accessToken: 'pat-na1-demo-token', autoClean: true }, {}]) {
+      const migRes = await router.dispatch({ context: TRUSTED_INTERNAL_CONTEXT, method: 'POST', path: '/api/migration/hubspot', body });
+      assert.equal(migRes.status, 410);
+      assert.equal((migRes.body as { code?: string }).code, 'HUBSPOT_MIGRATION_ROUTE_DISABLED');
+    }
+    const after = JSON.stringify({ c: repo.listCompanies(), t: repo.listContacts(), d: repo.listDeals() });
+    assert.equal(after, before);
   });
 });
 
@@ -1147,8 +1127,12 @@ describe('10. Persistência Multi-Camada, Criação de 2 Contatos Seguidos, Busc
     };
     assert.equal(bootBody.reconciliation.reconciled, true);
     assert.ok(bootBody.reconciliation.appliedCount >= 3);
-    assert.ok(bootBody.data.contacts.some((c) => c.id === contact1.id));
-    assert.ok(bootBody.data.contacts.some((c) => c.id === contact2.id));
+    // CCE-2: o bootstrap não devolve mais contatos; os contatos reconciliados aparecem em GET /api/contacts.
+    assert.deepEqual(bootBody.data.contacts, []);
+    const listed = await coldStartRouter.dispatch({ context: TRUSTED_INTERNAL_CONTEXT, method: 'GET', path: '/api/contacts' });
+    const listedIds = (listed.body as { data: Array<{ id: string }> }).data.map((c) => c.id);
+    assert.ok(listedIds.includes(contact1.id));
+    assert.ok(listedIds.includes(contact2.id));
   });
 });
 
