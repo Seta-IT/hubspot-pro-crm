@@ -2244,7 +2244,8 @@ export class CrmRepository {
           : existing.jobTitle;
     const jobInfo = normalizeAndClassifyJobTitle(rawJobTitle || undefined);
 
-    const nextEmail = patch.email !== undefined ? String(patch.email) : existing.email;
+    // Auditoria 15/12: email null (API/integração) virava o texto "null"; null = limpar o e-mail.
+    const nextEmail = patch.email !== undefined ? (patch.email === null ? '' : String(patch.email)) : existing.email || '';
     const emailVal = validateEmail(nextEmail);
     const storedEmail =
       patch.email === undefined
@@ -2276,8 +2277,8 @@ export class CrmRepository {
       ...existing,
       ...patch,
       id: existing.id,
-      firstName: patch.firstName !== undefined ? String(patch.firstName).trim() : existing.firstName,
-      lastName: patch.lastName !== undefined ? String(patch.lastName).trim() : existing.lastName,
+      firstName: patch.firstName !== undefined ? String(patch.firstName ?? '').trim() : existing.firstName,
+      lastName: patch.lastName !== undefined ? String(patch.lastName ?? '').trim() : existing.lastName,
       email: storedEmail,
       phone:
         patch.phone !== undefined
@@ -4004,9 +4005,9 @@ export class CrmRepository {
     const clean = (contactIdOrEmail || '').trim().toLowerCase();
     const contact =
       this.state.contacts.find(
-        (c) => c.id === contactIdOrEmail || c.email.toLowerCase() === clean
+        (c) => c.id === contactIdOrEmail || (c.email || "").toLowerCase() === clean
       ) || null;
-    const emailToCheck = contact ? contact.email.toLowerCase() : clean;
+    const emailToCheck = contact ? (contact.email || "").toLowerCase() : clean;
 
     if (!emailToCheck || isInventedContactEmail(emailToCheck)) {
       return {
@@ -4091,7 +4092,7 @@ export class CrmRepository {
       this.state.contacts.find(
         (c) =>
           (input.contactId && c.id === input.contactId) ||
-          (cleanEmail && c.email.toLowerCase() === cleanEmail)
+          (cleanEmail && (c.email || "").toLowerCase() === cleanEmail)
       ) || null;
 
     let suppressionEntry: SuppressionEntry | null = null;
@@ -4140,7 +4141,7 @@ export class CrmRepository {
     }
 
     if (input.action === 'UNSUBSCRIBE_MARKETING') {
-      const targetEmail = contact ? contact.email.toLowerCase() : cleanEmail;
+      const targetEmail = contact ? (contact.email || "").toLowerCase() : cleanEmail;
       if (contact) {
         contact.subscriptionStatus = 'UNSUBSCRIBED_MARKETING';
         contact.lgpdConsent = false;
@@ -4213,7 +4214,7 @@ export class CrmRepository {
 
     // Fase 3: reclamacao de spam => supressao permanente e global (nunca reenviar).
     if (input.action === 'RECORD_SPAM_COMPLAINT') {
-      const targetEmail = contact ? contact.email.toLowerCase() : cleanEmail;
+      const targetEmail = contact ? (contact.email || "").toLowerCase() : cleanEmail;
       if (contact) {
         contact.subscriptionStatus = 'SUPPRESSED_SPAM';
         contact.lgpdConsent = false;
@@ -4246,7 +4247,7 @@ export class CrmRepository {
     }
 
     if (input.action === 'RECORD_HARD_BOUNCE') {
-      const targetEmail = contact ? contact.email.toLowerCase() : cleanEmail;
+      const targetEmail = contact ? (contact.email || "").toLowerCase() : cleanEmail;
       if (contact) {
         contact.subscriptionStatus = 'SUPPRESSED_BOUNCE';
         contact.isValidEmail = false;
@@ -4295,7 +4296,7 @@ export class CrmRepository {
     }
 
     if (input.action === 'RESUBSCRIBE_WITH_CONSENT') {
-      const targetEmail = contact ? contact.email.toLowerCase() : cleanEmail;
+      const targetEmail = contact ? (contact.email || "").toLowerCase() : cleanEmail;
       if (contact) {
         contact.subscriptionStatus = 'SUBSCRIBED';
         contact.lgpdConsent = true;
@@ -8471,7 +8472,7 @@ export class CrmRepository {
 
     // 2. Merge real GestãoClick Contacts (append after user-created contacts)
     const existingContactByEmail = new Set(
-      this.state.contacts.map((c) => c.email.toLowerCase())
+      this.state.contacts.map((c) => (c.email || "").toLowerCase())
     );
     for (const gcCont of snapshot.mappedContacts) {
       if (!existingContactByEmail.has(gcCont.email.toLowerCase())) {
@@ -8999,7 +9000,7 @@ export class CrmRepository {
     let resolvedCompanyId = input.companyId ?? null;
     if (!resolvedContactId && toList.length > 0) {
       const matchedContact = this.state.contacts.find(
-        (c) => c.email.toLowerCase() === toList[0].toLowerCase()
+        (c) => (c.email || "").toLowerCase() === toList[0].toLowerCase()
       );
       if (matchedContact) {
         resolvedContactId = matchedContact.id;
@@ -9069,7 +9070,7 @@ export class CrmRepository {
     for (const contact of this.state.contacts) {
       if (
         contact.id !== resolvedContactId &&
-        allRecipientEmails.has(contact.email.toLowerCase())
+        allRecipientEmails.has((contact.email || "").toLowerCase())
       ) {
         contact.lastActivityAt = nowIso;
         contact.isUnworked = false;

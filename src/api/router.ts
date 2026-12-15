@@ -1908,10 +1908,11 @@ export class CrmApiRouter {
       }),
     }));
 
-    const healthSummary = this.healthService.generateHealthSummary(this.repo);
     const timeline = this.repo.listTimelineEvents();
     const contactDuplicates = detectDuplicateContacts(rawContacts, rawDeals, timeline);
     const companyDuplicates = detectDuplicateCompanies(rawCompanies, rawContacts, rawDeals, timeline);
+    // Auditoria 15/12: o resumo reaproveita os pares acima (antes o bootstrap rodava a detecção 2 vezes).
+    const healthSummary = this.healthService.generateHealthSummary(this.repo, { contactDuplicates, companyDuplicates });
     // CCE-2: a lista completa de pares duplicados chegou a 38 MB com a base importada; o bootstrap
     // leva só os totais e a tela Data Health busca os pares em GET /api/data-health/duplicates.
     const duplicates = {

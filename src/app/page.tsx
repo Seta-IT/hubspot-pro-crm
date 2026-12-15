@@ -2935,6 +2935,7 @@ export default function HubSpotProCrmApp() {
                 {activeModule === 'OVERVIEW_AI' && (
                   <OverviewAiCopilotTab
                     report={aiReport}
+                    userName={activeRbacUser?.name || undefined}
                     loading={loadingAll}
                     contactsCount={(contactsLoadedOnce ? contacts.length : contactsTotal ?? contacts.length)}
                     companiesCount={companies.length}
