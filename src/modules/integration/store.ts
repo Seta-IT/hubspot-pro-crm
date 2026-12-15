@@ -224,6 +224,8 @@ export interface IntegrationStore {
   // --- CISO 26/11 (Lote 3): lixeira e confirmacao do IAM (tabelas da migracao manual) ---
   insertDeletedRecord(rec: DeletedRecordSnapshot): Promise<void>;
   listDeletedRecords(entity?: string, recordId?: string): Promise<DeletedRecordSnapshot[]>;
+  /** CISO 14/12b (b): apaga (idempotente) os registros da lixeira com deleted_at < cutoffIso. Devolve quantos. */
+  purgeDeletedRecordsBefore(cutoffIso: string): Promise<number>;
   getDangerousScopeConfirmation(subjectType: 'client' | 'user', subjectId: string): Promise<DangerousScopeConfirmationRecord | null>;
   /** So o IAM (sessao 2FA + admin) chama. */
   upsertDangerousScopeConfirmation(rec: DangerousScopeConfirmationRecord): Promise<void>;

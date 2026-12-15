@@ -51,6 +51,9 @@ CREATE TABLE IF NOT EXISTS api_deleted_records (
   deleted_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 CREATE INDEX IF NOT EXISTS idx_api_deleted_records_entity ON api_deleted_records(entity, record_id);
+-- CISO 14/12b (ressalva b): retencao (padrao 90 dias, INTEGRATION_DELETED_RECORDS_RETENTION_DAYS, 7..365);
+-- a limpeza diaria apaga deleted_at < corte. Indice so acelera a limpeza (idempotente, IF NOT EXISTS).
+CREATE INDEX IF NOT EXISTS idx_api_deleted_records_deleted_at ON api_deleted_records(deleted_at);
 
 -- Lote 3 (CISO 26/11 item 2): confirmacao do IAM para escopos perigosos via OAuth, por cliente ou por usuario.
 -- subject_type='client' com client_verified=true = cliente (DCR) verificado pelo IAM.

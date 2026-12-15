@@ -197,6 +197,14 @@ export class TestOnlyMemoryIntegrationStore implements IntegrationStore {
     this.requireManualTable('api_deleted_records');
     return this.trash.filter((t) => (!entity || t.entity === entity) && (!recordId || t.recordId === recordId)).map(clone);
   }
+  async purgeDeletedRecordsBefore(cutoffIso: string) {
+    this.requireManualTable('api_deleted_records');
+    const cutoff = Date.parse(cutoffIso);
+    const keep = this.trash.filter((t) => !(Date.parse(t.deletedAt) < cutoff));
+    const purged = this.trash.length - keep.length;
+    this.trash.splice(0, this.trash.length, ...keep);
+    return purged;
+  }
   async getDangerousScopeConfirmation(subjectType: 'client' | 'user', subjectId: string) {
     this.requireManualTable('api_dangerous_scope_confirmations');
     const r = this.dangerousConfirmations.get(`${subjectType}\u0000${subjectId}`);

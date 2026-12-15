@@ -484,6 +484,10 @@ export class PostgresIntegrationStore implements IntegrationStore {
     );
     return r.rows.map(rowToDeleted);
   }
+  async purgeDeletedRecordsBefore(cutoffIso: string) {
+    const r = await this.q(`DELETE FROM api_deleted_records WHERE deleted_at < $1::timestamptz`, [cutoffIso]);
+    return Number((r as { rowCount?: number | null }).rowCount ?? 0);
+  }
   async getDangerousScopeConfirmation(subjectType: 'client' | 'user', subjectId: string) {
     const r = await this.q(`SELECT * FROM api_dangerous_scope_confirmations WHERE subject_type = $1 AND subject_id = $2`, [subjectType, subjectId]);
     return r.rows[0] ? rowToDangerousConfirmation(r.rows[0]) : null;

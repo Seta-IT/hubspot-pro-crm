@@ -1985,6 +1985,24 @@ export class CrmApiRouter {
    */
   portalLookupTimeFloorMs = process.env.NODE_ENV === 'test' ? 0 : PORTAL_LOOKUP_TIME_FLOOR_MS;
 
+  /**
+   * CISO 14/12b (ressalva b): limpeza da lixeira do conector no cron diario. Injetavel nos testes;
+   * por padrao usa o store da integracao (import tardio, sem ciclo com o modulo da integracao).
+   */
+  connectorTrashPurge: (() => Promise<unknown>) | null = null;
+  private async runConnectorTrashPurge(): Promise<unknown> {
+    try {
+      if (this.connectorTrashPurge) return await this.connectorTrashPurge();
+      const [{ purgeExpiredDeletedRecords }, { resolveIntegrationDeps }] = await Promise.all([
+        import('../modules/integration/deleted-records-retention'),
+        import('../modules/integration/runtime'),
+      ]);
+      return await purgeExpiredDeletedRecords(resolveIntegrationDeps().store);
+    } catch {
+      return { status: 'ERROR', purged: 0 };
+    }
+  }
+
   /** Fase 4: automacoes visuais duraveis (/api/workflows/v2/*) e cron /api/cron/workflows. */
   private async handleWorkflowsV2(
     method: string,
@@ -13380,6 +13398,9 @@ export class CrmApiRouter {
         // completa como o botao Sincronizar (POST, forceRefresh) e o dispatch GRAVA o estado no
         // Postgres (shouldPersistAfterDispatch). GET com cookie de sessao segue sem gravar.
         const cronRun = isAuthorizedDailySyncCron(method, cleanPath, query);
+        // CISO 14/12b (ressalva b): o cron diario tambem limpa a lixeira do conector (api_deleted_records)
+        // vencida (retencao INTEGRATION_DELETED_RECORDS_RETENTION_DAYS, padrao 90). Idempotente; nunca derruba o sync.
+        const connectorTrashPurge = cronRun ? await this.runConnectorTrashPurge() : null;
         const trigger = cronRun ? 'vercel_cron' : ctx.trustedInternal ? 'service_key' : 'admin';
         const startedMs = Date.now();
         let syncReport: Awaited<ReturnType<CrmRepository['runIncrementalDailySync']>>;
@@ -13457,6 +13478,7 @@ export class CrmApiRouter {
                 logStatus,
                 logPersisted,
                 logPendingMigration,
+                connectorTrashPurge,
               },
             },
           };
