@@ -124,7 +124,13 @@ export interface AutoCleanResult {
 export class DataHealthService {
   private enrichmentService = new EnrichmentService();
 
-  generateHealthSummary(repo: CrmRepository): DataHealthSummaryReport {
+  generateHealthSummary(
+    repo: CrmRepository,
+    precomputed?: {
+      contactDuplicates: ReturnType<typeof detectDuplicateContacts>;
+      companyDuplicates: ReturnType<typeof detectDuplicateCompanies>;
+    }
+  ): DataHealthSummaryReport {
     const contacts = repo.listContacts();
     const companies = repo.listCompanies();
     const deals = repo.listDeals();
@@ -135,8 +141,9 @@ export class DataHealthService {
     const issues: DataHealthIssue[] = [];
 
     // 1. Detect Duplicate Contacts & Companies
-    const dupContacts = detectDuplicateContacts(contacts, deals, timelineEvents);
-    const dupCompanies = detectDuplicateCompanies(companies, contacts, deals, timelineEvents);
+    // O bootstrap já calcula os pares (mesmas listas do repositório): reaproveita em vez de rodar 2 vezes.
+    const dupContacts = precomputed ? precomputed.contactDuplicates : detectDuplicateContacts(contacts, deals, timelineEvents);
+    const dupCompanies = precomputed ? precomputed.companyDuplicates : detectDuplicateCompanies(companies, contacts, deals, timelineEvents);
 
     for (const pair of dupContacts) {
       issues.push({
