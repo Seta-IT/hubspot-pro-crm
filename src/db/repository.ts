@@ -3781,9 +3781,40 @@ export class CrmRepository {
     const enrollments = this.listSequenceEnrollments();
     const timeline = this.listTimelineEvents();
 
+    // Auditoria 15/12: índices de um passe (antes era empresas x contatos x linha do tempo, ~4 s
+    // com 4,4 mil empresas e 8 mil contatos, dentro da abertura do CRM). Mesmo resultado.
+    const contactsByCompany = new Map<string, Contact[]>();
+    for (const c of contacts) {
+      if (!c.companyId) continue;
+      const list = contactsByCompany.get(c.companyId);
+      if (list) list.push(c);
+      else contactsByCompany.set(c.companyId, [c]);
+    }
+    const timelineContactIds = new Set<string>();
+    const timelineCompanyIds = new Set<string>();
+    for (const e of timeline) {
+      if (e.contactId) timelineContactIds.add(e.contactId);
+      if (e.companyId) timelineCompanyIds.add(e.companyId);
+    }
+    const enrolledContactIds = new Set<string>();
+    const activeEnrollmentsByContact = new Map<string, number>();
+    for (const enr of enrollments) {
+      if (enr.contactId) enrolledContactIds.add(enr.contactId);
+      if (enr.status === 'ACTIVE' && enr.contactId) {
+        activeEnrollmentsByContact.set(enr.contactId, (activeEnrollmentsByContact.get(enr.contactId) || 0) + 1);
+      }
+    }
+    const openDealsByCompany = new Map<string, Deal[]>();
+    for (const d of deals) {
+      if (!d.companyId || d.status !== 'OPEN') continue;
+      const list = openDealsByCompany.get(d.companyId);
+      if (list) list.push(d);
+      else openDealsByCompany.set(d.companyId, [d]);
+    }
+
     return companies
       .map((comp) => {
-        const companyContacts = contacts.filter((c) => c.companyId === comp.id);
+        const companyContacts = contactsByCompany.get(comp.id) || [];
         const additionalFromProps = Array.isArray(
           (comp.customProperties as { additionalContacts?: Array<{ id?: string; name?: string; email?: string; role?: string }> })?.additionalContacts
         )
@@ -3791,8 +3822,8 @@ export class CrmRepository {
           : [];
 
         const engagedList = companyContacts.filter((c) => {
-          const hasTimeline = timeline.some((e) => e.contactId === c.id || e.companyId === comp.id);
-          const hasEnrollment = enrollments.some((enr) => enr.contactId === c.id);
+          const hasTimeline = timelineContactIds.has(c.id) || timelineCompanyIds.has(comp.id);
+          const hasEnrollment = enrolledContactIds.has(c.id);
           return c.leadScore >= 50 || hasTimeline || hasEnrollment;
         });
 
@@ -3816,15 +3847,10 @@ export class CrmRepository {
         ];
 
         // Deduplicate by email or name in case Marina & Marina S. Costa are both on comp-nubank, or keep distinct professionals
-        const activeCadencesCount = enrollments.filter(
-          (enr) =>
-            enr.status === 'ACTIVE' &&
-            companyContacts.some((c) => c.id === enr.contactId)
-        ).length;
+        let activeCadencesCount = 0;
+        for (const id of new Set(companyContacts.map((c) => c.id))) activeCadencesCount += activeEnrollmentsByContact.get(id) || 0;
 
-        const companyOpenDeals = deals.filter(
-          (d) => d.companyId === comp.id && d.status === 'OPEN'
-        );
+        const companyOpenDeals = openDealsByCompany.get(comp.id) || [];
         const openPipelineValueBrl = companyOpenDeals.reduce((s, d) => s + d.value, 0);
         const engagedContactsCount = engagedContactsFormatted.length;
         const totalContactsCount = Math.max(
@@ -3866,13 +3892,27 @@ export class CrmRepository {
       this.getAccountBasedEngagementSummary().map((a) => [a.companyId, a])
     );
 
+    const suppressions = this.listSuppressionEntries();
+    // Mesmo contato que canSendMarketingEmailToContact(c.id) encontraria: o primeiro com esse id.
+    const firstById = new Map<string, Contact>();
+    for (const c of this.state.contacts) if (!firstById.has(c.id)) firstById.set(c.id, c);
+    const eligible = new Map<string, boolean>();
+    const canSend = (c: Contact): boolean => {
+      let ok = eligible.get(c.id);
+      if (ok === undefined) {
+        ok = this.marketingEligibility(firstById.get(c.id) || null, String(c.id || '').trim().toLowerCase(), suppressions).allowed;
+        eligible.set(c.id, ok);
+      }
+      return ok;
+    };
+
     return this.state.marketingSegments.map((seg) => {
       if (seg.type === 'STATIC') {
         return { ...seg };
       }
       const crit = seg.criteria || {};
       const matched = contacts.filter((c) => {
-        if (crit.onlySubscribedEligible !== false && !this.canSendMarketingEmailToContact(c.id).allowed) {
+        if (crit.onlySubscribedEligible !== false && !canSend(c)) {
           return false;
         }
         const comp = c.companyId ? companiesMap.get(c.companyId) : null;
@@ -3996,6 +4036,19 @@ export class CrmRepository {
       this.state.contacts.find(
         (c) => c.id === contactIdOrEmail || (c.email || "").toLowerCase() === clean
       ) || null;
+    return this.marketingEligibility(contact, clean, this.listSuppressionEntries());
+  }
+
+  /**
+   * Regra de canSendMarketingEmailToContact para um contato já encontrado. Os segmentos dinâmicos
+   * chamam direto (com a lista de supressão lida uma vez), em vez de procurar cada contato de novo
+   * na base (auditoria 15/12: ~2 s por segmento com 8 mil contatos).
+   */
+  private marketingEligibility(
+    contact: Contact | null,
+    clean: string,
+    suppressions: SuppressionEntry[]
+  ): { allowed: boolean; reason: string; contact: Contact | null } {
     const emailToCheck = contact ? (contact.email || "").toLowerCase() : clean;
 
     if (!emailToCheck || isInventedContactEmail(emailToCheck)) {
@@ -4006,7 +4059,7 @@ export class CrmRepository {
       };
     }
 
-    const suppressed = this.listSuppressionEntries().find(
+    const suppressed = suppressions.find(
       (s) => s.email.toLowerCase() === emailToCheck || (contact && s.contactId === contact.id)
     );
     if (suppressed) {
