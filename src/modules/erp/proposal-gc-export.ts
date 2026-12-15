@@ -237,6 +237,7 @@ export interface GcClienteResolution {
 export interface GcExportPreviewRow {
   id: string;
   code: string;
+  avisos?: string[];
   acao: 'CREATE' | 'UPDATE' | 'SKIP';
   clienteId: string | null;
   metodo: GcClienteMetodo | null;
@@ -810,8 +811,16 @@ export async function buildGcExportPreview(
       continue;
     }
     if (orcamentoId) seenGc.add(orcamentoId);
+    const avisosPagamento = avisosPagamentoDoPayload(
+      buildGcOrcamentoPayload(proposal, {
+        clienteId: resolved.clienteId,
+        omitCodigo: numero.conflito === true,
+        itemLinks: itens.map((item) => ({ itemId: item.itemId, gcId: item.gcId })),
+      })
+    );
     rows.push({
       ...base,
+      ...(avisosPagamento.length ? { avisos: avisosPagamento } : {}),
       acao: orcamentoId ? 'UPDATE' : 'CREATE',
       clienteId: resolved.clienteId,
       metodo: resolved.metodo,
@@ -864,13 +873,26 @@ function gcNormText(value: unknown): string {
     .toLowerCase();
 }
 
+function gcDataExiste(y: number, m: number, d: number): boolean {
+  if (!Number.isInteger(y) || !Number.isInteger(m) || !Number.isInteger(d)) return false;
+  if (m < 1 || m > 12 || d < 1) return false;
+  return d <= new Date(Date.UTC(y, m, 0)).getUTCDate();
+}
+
+/** Data ISO válida (a data precisa existir: 2026-02-31 e 31/02/2026 são recusadas). */
 function gcIsoDate(value: unknown): string | null {
   const raw = String(value || '').trim();
-  let m = raw.match(/^(\d{4})-(\d{2})-(\d{2})/);
-  if (m) return `${m[1]}-${m[2]}-${m[3]}`;
-  m = raw.match(/^(\d{2})\/(\d{2})\/(\d{4})$/);
-  if (m) return `${m[3]}-${m[2]}-${m[1]}`;
-  return null;
+  let y: number, m: number, d: number;
+  let match = raw.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (match) {
+    [y, m, d] = [Number(match[1]), Number(match[2]), Number(match[3])];
+  } else {
+    match = raw.match(/^(\d{2})\/(\d{2})\/(\d{4})$/);
+    if (!match) return null;
+    [y, m, d] = [Number(match[3]), Number(match[2]), Number(match[1])];
+  }
+  if (!gcDataExiste(y, m, d)) return null;
+  return `${String(y).padStart(4, '0')}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
 }
 
 function gcAddMonths(iso: string, months: number): string {
@@ -942,6 +964,7 @@ export interface GcPagamentoPlano {
   primeiraParcela: string | null;
   intervaloDias: number | null;
   formaPagamentoId: string | null;
+  avisos: string[];
 }
 
 /**
@@ -950,6 +973,9 @@ export interface GcPagamentoPlano {
  * Sem data conhecida não inventa vencimento: não envia parcelas.
  * Locação/contrato parcelado: contractMonths parcelas mensais que somam o total do orçamento no GC.
  */
+/** Teto de parcelas geradas a partir de contractMonths. */
+export const GC_EXPORT_MAX_PARCELAS = 120;
+
 export function buildGcPagamentos(proposal: ErpCommercialProposal, totalOrcamento: number): GcPagamentoPlano {
   const condicao = mapPaymentConditionToGc(proposal);
   const installments = Array.isArray(proposal.installments) ? proposal.installments : [];
@@ -965,14 +991,40 @@ export function buildGcPagamentos(proposal: ErpCommercialProposal, totalOrcament
       ...(obs ? { observacao: stripStiHubRefs(obs) } : {}),
     },
   });
+  const avisos: string[] = [];
+  const aVistaSemParcelas = (aviso: string): GcPagamentoPlano => ({
+    condicao: 'a_vista',
+    pagamentos: [],
+    numeroParcelas: 0,
+    primeiraParcela: null,
+    intervaloDias: null,
+    formaPagamentoId: forma?.id || null,
+    avisos: [aviso],
+  });
   if (!primeira) {
-    return { condicao, pagamentos: [], numeroParcelas: 0, primeiraParcela: null, intervaloDias: null, formaPagamentoId: forma?.id || null };
+    return { condicao, pagamentos: [], numeroParcelas: 0, primeiraParcela: null, intervaloDias: null, formaPagamentoId: forma?.id || null, avisos };
   }
   let pagamentos: Array<{ pagamento: Record<string, unknown> }>;
   if (installments.length > 1) {
-    pagamentos = installments.map((inst) => linha(gcIsoDate(inst.dueDate) || primeira, Number(inst.amount || 0), inst.notes));
+    if (installments.length > GC_EXPORT_MAX_PARCELAS) {
+      return aVistaSemParcelas(`parcelas_acima_do_teto: ${installments.length} parcelas (máximo ${GC_EXPORT_MAX_PARCELAS}); enviado à vista sem parcelas`);
+    }
+    if (installments.some((inst) => !gcIsoDate(inst.dueDate))) {
+      return aVistaSemParcelas('parcela_com_vencimento_invalido: enviado à vista sem parcelas');
+    }
+    pagamentos = installments.map((inst) => ({
+        ...linha(gcIsoDate(inst.dueDate) as string, 0, inst.notes),
+        pagamento: {
+          ...linha(gcIsoDate(inst.dueDate) as string, 0, inst.notes).pagamento,
+          // Mantém o valor original para a validação recusar texto, NaN ou infinito.
+          valor: typeof inst.amount === 'number' ? inst.amount : Number.NaN,
+        },
+      }));
   } else if (condicao === 'parcelado' && Number(proposal.contractMonths || 0) > 1) {
     const n = Math.floor(Number(proposal.contractMonths));
+    if (!Number.isFinite(n) || n > GC_EXPORT_MAX_PARCELAS) {
+      return aVistaSemParcelas(`parcelas_acima_do_teto: contractMonths=${String(proposal.contractMonths)} (máximo ${GC_EXPORT_MAX_PARCELAS}); enviado à vista sem parcelas`);
+    }
     pagamentos = gcSplitAmount(totalOrcamento, n).map((valor, i) => linha(gcAddMonths(primeira, i), valor));
   } else {
     pagamentos = [linha(primeira, totalOrcamento, installments[0]?.notes)];
@@ -983,6 +1035,19 @@ export function buildGcPagamentos(proposal: ErpCommercialProposal, totalOrcament
     const b = Date.parse(String(pagamentos[1].pagamento.data_vencimento));
     if (Number.isFinite(a) && Number.isFinite(b)) intervalo = Math.max(0, Math.round((b - a) / 86_400_000));
   }
+  // Validação: valor negativo, não finito ou texto, total inválido ou soma diferente do total (tolerância 0,01).
+  const valores = pagamentos.map((x) => x.pagamento.valor);
+  const valorInvalido = valores.some((v) => typeof v !== 'number' || !Number.isFinite(v) || v < 0);
+  const soma = valores.reduce((acc: number, v) => acc + (typeof v === 'number' && Number.isFinite(v) ? v : 0), 0);
+  if (!Number.isFinite(totalOrcamento) || totalOrcamento < 0) {
+    return aVistaSemParcelas(`total_invalido: ${String(totalOrcamento)}; enviado à vista sem parcelas`);
+  }
+  if (valorInvalido) {
+    return aVistaSemParcelas('parcela_com_valor_invalido: enviado à vista sem parcelas');
+  }
+  if (Math.abs(soma - totalOrcamento) > 0.01 + 1e-9) {
+    return aVistaSemParcelas(`soma_parcelas_diferente_do_total: soma=${soma.toFixed(2)} total=${totalOrcamento.toFixed(2)}; enviado à vista sem parcelas`);
+  }
   return {
     condicao,
     pagamentos,
@@ -990,6 +1055,7 @@ export function buildGcPagamentos(proposal: ErpCommercialProposal, totalOrcament
     primeiraParcela: primeira,
     intervaloDias: intervalo,
     formaPagamentoId: forma?.id || null,
+    avisos,
   };
 }
 
@@ -1005,7 +1071,7 @@ export function mapProposalStatusToGcSituacao(status: ErpProposalStatus | string
     case 'CONVERTIDA_CONTRATO':
       return 'Concretizado';
     case 'FATURAMENTO':
-      return 'Faturamento';
+      return 'Concretizado';
     case 'RECUSADA':
     case 'CANCELADA':
       return 'Cancelado';
@@ -1079,6 +1145,13 @@ export function stampProposalGcExportQueue(proposal: ErpCommercialProposal, now 
   return 'pending';
 }
 
+/** Avisos de pagamento por payload montado. Não entram no JSON enviado ao GC. */
+const gcPayloadAvisos = new WeakMap<object, string[]>();
+
+export function avisosPagamentoDoPayload(payload: Record<string, unknown> | null | undefined): string[] {
+  return payload && typeof payload === 'object' ? [...(gcPayloadAvisos.get(payload) || [])] : [];
+}
+
 export function buildGcOrcamentoPayload(
   proposal: ErpCommercialProposal,
   lookups: GcExportLookups = {}
@@ -1121,10 +1194,10 @@ export function buildGcOrcamentoPayload(
   const condicaoTexto = String(proposal.paymentCondition || '').trim();
   const observacoesComCondicao =
     condicaoTexto && !['a_vista', 'parcelado'].includes(condicaoTexto) && !observacoes.includes(condicaoTexto)
-      ? [observacoes, `Condição de pagamento: ${condicaoTexto}`].filter(Boolean).join('\n\n')
+      ? [observacoes, `Condição de pagamento: ${stripStiHubRefs(condicaoTexto)}`].filter(Boolean).join('\n\n')
       : observacoes;
 
-  return {
+  const payload: Record<string, unknown> = {
     ...(sendCodigo ? { codigo: code } : {}),
     ...(clienteId ? { cliente_id: clienteId } : {}),
     nome_cliente: proposal.companyName || '',
@@ -1152,6 +1225,8 @@ export function buildGcOrcamentoPayload(
     servicos,
     pagamentos: planoPagamento.pagamentos,
   };
+  if (planoPagamento.avisos.length) gcPayloadAvisos.set(payload, [...planoPagamento.avisos]);
+  return payload;
 }
 
 export function mergeImportedGcProposals<T extends ErpCommercialProposal>(existing: T[], incoming: T[]): T[] {
@@ -1609,7 +1684,7 @@ export function acquireGcExportLock(lockPath: string): { release: () => void } {
   };
 }
 
-type GcExportApplyResult = GcExportRunResult & { id: string; motivo: string | null; status?: string };
+type GcExportApplyResult = GcExportRunResult & { id: string; motivo: string | null; status?: string; avisos?: string[] };
 
 function pendingSemDesfechoParaCodigo(
   pending: Array<{ proposalId: string; ref: string }>,
@@ -1770,7 +1845,8 @@ export async function applyGcExportPreview(
       if (at >= 0) proofs[at] = next;
       else proofs.push(next);
     }
-    out.push({ id: row.id, motivo: row.motivo, ...res });
+    const avisosRes = avisosPagamentoDoPayload(res.payload);
+    out.push({ id: row.id, motivo: row.motivo, ...res, ...(avisosRes.length ? { avisos: avisosRes } : {}) });
     snapshot();
   }
   return out;

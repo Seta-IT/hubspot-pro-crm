@@ -9,6 +9,7 @@ import { postOrPutGestaoClickOrcamento } from '../src/modules/erp/gestaoclick-or
 import {
   GC_EXPORT_EMITTER,
   buildGcOrcamentoPayload,
+  avisosPagamentoDoPayload,
   flushProposalGcExportQueue,
   gcExportBackoffMs,
   mapProposalStatusToGcSituacao,
@@ -146,8 +147,27 @@ test('mapeamento STI-hub → orçamento GC, com nota interna só em observacoes_
   assert.equal(payload.valor_frete, 80);
   assert.equal(payload.desconto_valor, 15);
   assert.equal(payload.desconto_porcentagem, 2);
-  assert.equal(payload.numero_parcelas, 2);
-  assert.equal(payload.intervalo_dias, 30);
+  // As parcelas do fixture somam 455, mas o total do orçamento é 432,50: cai para à vista sem parcelas, com aviso.
+  assert.equal(payload.numero_parcelas, 0);
+  assert.equal(payload.intervalo_dias, undefined);
+  assert.equal(payload.condicao_pagamento, 'a_vista');
+  assert.deepEqual(payload.pagamentos, []);
+  assert.match(avisosPagamentoDoPayload(payload).join(' '), /soma_parcelas_diferente_do_total/);
+  const coerente = buildGcOrcamentoPayload(
+    proposal({
+      id: 'prop-sti-4745b',
+      status: 'RASCUNHO',
+      installments: [
+        { number: 1, dueDate: '2026-12-28', amount: 216.25, paymentMethod: 'Boleto' },
+        { number: 2, dueDate: '2027-01-27', amount: 216.25, paymentMethod: 'Boleto' },
+      ],
+    }),
+    { clienteId: '55' }
+  );
+  assert.equal(coerente.numero_parcelas, 2);
+  assert.equal(coerente.intervalo_dias, 30);
+  assert.equal(coerente.condicao_pagamento, 'parcelado');
+  assert.deepEqual(avisosPagamentoDoPayload(coerente), []);
   assert.equal(payload.loja_id, GC_EXPORT_EMITTER.lojaId);
   assert.equal(payload.nome_loja, 'Matriz');
   assert.equal(GC_EXPORT_EMITTER.cnpj, '09.449.088/0001-06');
@@ -1185,4 +1205,117 @@ test('com --only, pendente de proposta fora da execução bloqueia outra com o m
   });
   assert.deepEqual(calls, []);
   assert.equal(results.find((row) => row.id === 'prop-dentro')?.motivo, 'pending_sem_desfecho');
+});
+
+function proposta4731(extra: Partial<ErpCommercialProposal> = {}): ErpCommercialProposal {
+  return proposal({
+    id: 'prop-1795808074691-0035da',
+    code: '4731',
+    status: 'ENVIADA',
+    contractMonths: 24,
+    paymentCondition: 'Boleto • 24 mensalidades • 1º vencimento 12/12/2026',
+    billingFirstDueDate: '2026-12-12',
+    shippingCost: 80,
+    discountAmount: 0,
+    discountPercentGlobal: 0,
+    installments: [],
+    internalNotes: '',
+    items: [
+      {
+        id: 'it-4731', sku: 'STACK-T1-1M', description: 'STACK-T1-1M', itemType: 'PRODUCT',
+        quantity: 1, unitPrice: 45, subtotal: 45, discountPercent: 0, discountAmount: 0, unit: 'UN',
+      } as ErpCommercialProposal['items'][number],
+    ],
+    ...extra,
+  });
+}
+
+test('CISO 1: parcelas com valor inválido ou soma diferente do total caem para à vista sem pagamentos, com aviso', () => {
+  const descontoMaior = buildGcOrcamentoPayload(proposta4731({ discountAmount: 525 }), { clienteId: '41979068' });
+  assert.equal(descontoMaior.condicao_pagamento, 'a_vista');
+  assert.deepEqual(descontoMaior.pagamentos, []);
+  assert.equal(descontoMaior.numero_parcelas, 0);
+  assert.ok(avisosPagamentoDoPayload(descontoMaior).length >= 1);
+  assert.equal(JSON.stringify(descontoMaior).includes('avisos'), false, 'aviso não vai no payload');
+
+  const duas = (a: unknown, b: unknown) =>
+    buildGcOrcamentoPayload(
+      proposta4731({
+        installments: [
+          { number: 1, dueDate: '2026-12-12', amount: a as number, paymentMethod: 'Boleto' },
+          { number: 2, dueDate: '2027-01-12', amount: b as number, paymentMethod: 'Boleto' },
+        ],
+      }),
+      { clienteId: '41979068' }
+    );
+  for (const ruim of [duas(-5, 130), duas(Number.NaN, 125), duas(Number.POSITIVE_INFINITY, 0), duas('60' as unknown, 65), duas(60, 60)]) {
+    assert.equal(ruim.condicao_pagamento, 'a_vista');
+    assert.deepEqual(ruim.pagamentos, []);
+    assert.ok(avisosPagamentoDoPayload(ruim).length >= 1);
+  }
+  const ok = duas(62.5, 62.5);
+  assert.equal(ok.condicao_pagamento, 'parcelado');
+  assert.equal((ok.pagamentos as unknown[]).length, 2);
+  assert.deepEqual(avisosPagamentoDoPayload(ok), []);
+  const tolerancia = duas(62.5, 62.505);
+  assert.equal((tolerancia.pagamentos as unknown[]).length, 2);
+});
+
+test('CISO 1: aviso de parcelas aparece no dry-run e não impede a exportação', async () => {
+  const directory = directoryFrom({ clientes: [{ id: '55', nome: 'Cliente Exemplo LTDA', cnpjDigits: '00000000000191' }] });
+  const p = proposal({ id: 'prop-aviso', code: '4870', companyId: 'comp-gc-55', discountAmount: 100000 });
+  const rows = await buildGcExportPreview([p], directory);
+  assert.equal(rows[0].pulada, false);
+  assert.ok((rows[0].avisos || []).length >= 1);
+});
+
+test('CISO 2: gcIsoDate recusa datas inexistentes', () => {
+  for (const ruim of ['2026-02-31', '31/02/2026', '2026-13-01', '2026-04-31', '2025-02-29']) {
+    const payload = buildGcOrcamentoPayload(
+      proposta4731({ billingFirstDueDate: undefined, paymentCondition: `Boleto • 24 mensalidades • 1º vencimento ${ruim}` }),
+      { clienteId: '41979068' }
+    );
+    assert.deepEqual(payload.pagamentos, [], ruim);
+    assert.equal(payload.data_primeira_parcela, undefined, ruim);
+  }
+  const bissexto = buildGcOrcamentoPayload(
+    proposta4731({ billingFirstDueDate: undefined, paymentCondition: 'Boleto • 24 mensalidades • 1º vencimento 29/02/2028' }),
+    { clienteId: '41979068' }
+  );
+  assert.equal(bissexto.data_primeira_parcela, '2028-02-29');
+  const parcelaRuim = buildGcOrcamentoPayload(
+    proposta4731({
+      installments: [
+        { number: 1, dueDate: '2026-12-12', amount: 62.5, paymentMethod: 'Boleto' },
+        { number: 2, dueDate: '2027-02-31', amount: 62.5, paymentMethod: 'Boleto' },
+      ],
+    }),
+    { clienteId: '41979068' }
+  );
+  assert.deepEqual(parcelaRuim.pagamentos, []);
+  assert.match(avisosPagamentoDoPayload(parcelaRuim).join(' '), /vencimento_invalido/);
+});
+
+test('CISO 3: mais de 120 parcelas cai para à vista sem pagamentos, com aviso', () => {
+  const acima = buildGcOrcamentoPayload(proposta4731({ contractMonths: 121 }), { clienteId: '41979068' });
+  assert.equal(acima.condicao_pagamento, 'a_vista');
+  assert.deepEqual(acima.pagamentos, []);
+  assert.match(avisosPagamentoDoPayload(acima).join(' '), /parcelas_acima_do_teto/);
+  const noTeto = buildGcOrcamentoPayload(proposta4731({ contractMonths: 120 }), { clienteId: '41979068' });
+  assert.equal((noTeto.pagamentos as unknown[]).length, 120);
+});
+
+test('CISO 4: FATURAMENTO vai como Concretizado (situacao_id 1406915)', () => {
+  const payload = buildGcOrcamentoPayload(proposal({ id: 'prop-fat', status: 'FATURAMENTO' }), { clienteId: '55' });
+  assert.equal(payload.nome_situacao, 'Concretizado');
+  assert.equal(payload.situacao_id, '1406915');
+});
+
+test('CISO 5: condição de pagamento nas observações públicas sai sem a marca STI-hub', () => {
+  const payload = buildGcOrcamentoPayload(
+    proposta4731({ paymentCondition: 'Boleto • 24 mensalidades [STI-hub ref: prop-outra] • 1º vencimento 12/12/2026' }),
+    { clienteId: '41979068' }
+  );
+  assert.match(String(payload.observacoes), /Condição de pagamento: Boleto/);
+  assert.equal(String(payload.observacoes).includes('STI-hub ref'), false);
 });
