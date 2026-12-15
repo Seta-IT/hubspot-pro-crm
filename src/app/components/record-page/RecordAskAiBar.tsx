@@ -23,6 +23,9 @@ export default function RecordAskAiBar({ context, testId = 'record-ask-ai', plac
     if (askAssistant(context, q)) setQ('');
   };
   return (
+    <>
+    {/* Espaço reservado no fim da página: a barra é fixa e, sem ele, cobria as últimas linhas e a paginação. */}
+    <div aria-hidden="true" className="h-16 shrink-0" data-testid={`${testId}-spacer`} />
     <div className="pointer-events-none fixed bottom-4 left-0 right-0 z-[60] flex justify-center px-4" data-testid={testId}>
       <form
         onSubmit={(e) => {
@@ -54,5 +57,6 @@ export default function RecordAskAiBar({ context, testId = 'record-ask-ai', plac
         </button>
       </form>
     </div>
+    </>
   );
 }
