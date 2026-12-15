@@ -2,7 +2,8 @@
 // CCE-5 (15/12/2026) — CLI da fila de pendentes do HubSpot (prévia e carga).
 //
 //   node dist/src/modules/data-health/cli-hubspot-pending-queue.js --dir <pasta da importação final>
-//        [--state-file <crm_state.json>] [--out <relatorio.json>] [--examples <ids,...>] [--apply]
+//        [--state-file <crm_state.json>] [--out <relatorio.json>] [--examples <ids,...>]
+//        [--apply --backup-confirmed <br-... id do branch de backup no Neon>]
 //
 // - Fonte HubSpot: <dir>/hubspot_companies.json, hubspot_contacts.json, hubspot_owners.json,
 //   import_plan-2026-12-15.json (excludedList/hsDupGroups), assoc/pairs.json e
@@ -10,7 +11,10 @@
 // - Estado do STI-hub: --state-file, ou DATABASE_URL (leitura em transação READ ONLY de
 //   crm_kv_store['crm_state_v1'] -> companies/contacts). Nada é gravado sem --apply.
 // - --apply: grava a fila em crm_hubspot_pending_companies (upsert; nunca sobrescreve
-//   pendentes já resolvidos). Exige DATABASE_URL e aprovação do Marcéllo.
+//   pendentes já resolvidos). Exige DATABASE_URL, aprovação do Marcéllo e
+//   --backup-confirmed <br-...> (CISO M1). Não cria a tabela: sem ela, falha pedindo
+//   npm run db:migrate:hubspot-pending (CISO B3).
+// - --out grava com permissão 0600, inclusive se o arquivo já existir (CISO B5).
 // - Segredos nunca são impressos.
 // ============================================================================
 import fs from 'node:fs';
@@ -19,7 +23,14 @@ import { Pool } from 'pg';
 import { cliPgPoolOptions } from '../../db/pg-tls';
 import type { Company, Contact } from '../../db/types';
 import { buildHubspotPendingQueue } from './hubspot-pending-queue';
-import { ensureHubspotPendingSchema, PostgresHubspotPendingStore, type HubspotPendingCompany } from './hubspot-pending-store';
+import {
+  hubspotPendingTableExists,
+  HUBSPOT_PENDING_MIGRATE_SCRIPT,
+  HUBSPOT_PENDING_TABLE,
+  PostgresHubspotPendingStore,
+  type HubspotPendingCompany,
+} from './hubspot-pending-store';
+import type { PgQueryable } from '../../db/postgres';
 
 type Rec = Record<string, any>;
 const argv = process.argv.slice(2);
@@ -137,9 +148,55 @@ export function summarize(queue: HubspotPendingCompany[], exampleIds: string[] =
   };
 }
 
+/** CISO M1: --apply só com --backup-confirmed <id do branch Neon, começando com br->. */
+export function parseBackupConfirmed(args: string[]): { ok: true; branchId: string } | { ok: false; message: string } {
+  const i = args.indexOf('--backup-confirmed');
+  const v = i >= 0 ? args[i + 1] : undefined;
+  if (!v || v.startsWith('--')) {
+    return { ok: false, message: '--apply recusado: informe --backup-confirmed <id do branch de backup no Neon> (ex.: br-xxxx-yyyy-12345678). Faça o backup antes de qualquer escrita em produção.' };
+  }
+  if (!/^br-[a-z0-9][a-z0-9-]{2,62}$/.test(v)) {
+    return { ok: false, message: '--apply recusado: --backup-confirmed precisa ser o id de um branch do Neon, começando com "br-" (recebido um valor inválido).' };
+  }
+  return { ok: true, branchId: v };
+}
+
+/** CISO B5: o relatório pode ter dados de clientes; grava sempre com 0600 (chmod se já existia). */
+export function writeOutFileSecure(file: string, contents: string): void {
+  fs.writeFileSync(file, contents, { mode: 0o600 });
+  fs.chmodSync(file, 0o600);
+}
+
+/**
+ * Carga da fila (só com --apply). Não cria a tabela (CISO B3): sem ela, falha pedindo a migração dedicada.
+ * Registra o branch de backup no log e em cada item gravado (lastLoad), que é a auditoria da carga.
+ */
+export async function applyHubspotPendingQueue(
+  executor: PgQueryable,
+  queue: HubspotPendingCompany[],
+  opts: { backupBranchId: string; log?: (m: string) => void; now?: () => Date }
+): Promise<{ loadId: string; backupBranchId: string; loadedAt: string; inserted: number; updated: number; preserved: number }> {
+  const log = opts.log || console.log;
+  if (!/^br-/.test(opts.backupBranchId)) throw new Error('backupBranchId inválido (precisa começar com "br-").');
+  if (!(await hubspotPendingTableExists(executor))) {
+    throw new Error('A tabela ' + HUBSPOT_PENDING_TABLE + ' não existe. Rode ' + HUBSPOT_PENDING_MIGRATE_SCRIPT + ' antes da carga (o --apply não cria tabelas).');
+  }
+  const loadedAt = (opts.now ? opts.now() : new Date()).toISOString();
+  const loadId = 'hsp-load-' + loadedAt.replace(/[^0-9]/g, '').slice(0, 14);
+  const lastLoad = { loadId, backupBranchId: opts.backupBranchId, loadedAt };
+  log('[AUDITORIA CARGA] ' + JSON.stringify({ event: 'HUBSPOT_PENDING_LOAD_START', ...lastLoad, items: queue.length }));
+  const r = await new PostgresHubspotPendingStore(executor).upsertMany(queue.map((p) => ({ ...p, lastLoad })));
+  log('[AUDITORIA CARGA] ' + JSON.stringify({ event: 'HUBSPOT_PENDING_LOAD_DONE', ...lastLoad, ...r }));
+  return { ...lastLoad, ...r };
+}
+
 async function main() {
   const dir = arg('--dir');
   if (!dir) throw new Error('Informe --dir com a pasta da importação final do HubSpot.');
+  const wantsApply = argv.includes('--apply');
+  const backup = wantsApply ? parseBackupConfirmed(argv) : null;
+  if (backup && !backup.ok) throw new Error(backup.message);
+  if (wantsApply && !process.env.DATABASE_URL) throw new Error('--apply exige DATABASE_URL.');
   const { input, planFile } = loadExtract(dir);
   const state = await loadState();
   const t0 = Date.now();
@@ -157,17 +214,15 @@ async function main() {
   };
   const outFile = arg('--out');
   if (outFile) {
-    fs.writeFileSync(outFile, JSON.stringify({ ...out, queue: queue.map(pick) }, null, 2));
+    writeOutFileSecure(outFile, JSON.stringify({ ...out, queue: queue.map(pick) }, null, 2));
   }
   console.log(JSON.stringify(out, null, 2));
 
-  if (argv.includes('--apply')) {
-    const url = process.env.DATABASE_URL;
-    if (!url) throw new Error('--apply exige DATABASE_URL.');
+  if (wantsApply && backup && backup.ok) {
+    const url = process.env.DATABASE_URL as string;
     const pool = new Pool(cliPgPoolOptions(url));
     try {
-      await ensureHubspotPendingSchema(pool);
-      const r = await new PostgresHubspotPendingStore(pool).upsertMany(queue);
+      const r = await applyHubspotPendingQueue(pool as unknown as PgQueryable, queue, { backupBranchId: backup.branchId });
       console.log('Fila gravada:', JSON.stringify(r));
     } finally {
       await pool.end();

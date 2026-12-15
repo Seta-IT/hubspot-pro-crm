@@ -411,6 +411,7 @@ const MSG: Record<string, string> = {
   TARGET_REQUIRED: 'Escolha a empresa de destino.',
   REASON_REQUIRED: 'Informe o motivo (de 3 a 1.000 caracteres).',
   REASON_TOO_LONG: 'O motivo passou de 1.000 caracteres. Resuma o texto e tente de novo.',
+  HUBSPOT_PENDING_TABLE_MISSING: 'O painel de pendentes ainda não foi preparado no banco. Peça ao administrador para rodar a migração dedicada da fila de pendentes e tente de novo.',
   TARGET_COMPANY_NOT_FOUND: 'A empresa escolhida não foi encontrada no STI HUB CRM/ERP. Atualize e escolha de novo.',
   CONFLICTING_CNPJ_MERGE_BLOCKED: 'Merge recusado: as duas empresas têm CNPJs diferentes. Empresas com CNPJs diferentes não podem ser unidas.',
   OWN_COMPANY_MERGE_BLOCKED: 'Merge recusado: não é permitido unir nem criar empresas com o cadastro da própria Seta.',

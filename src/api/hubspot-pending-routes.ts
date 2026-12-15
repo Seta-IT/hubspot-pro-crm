@@ -4,6 +4,7 @@
 // (sessão 2FA + módulo CRM + escopo da carteira; ações exigem a alçada de mesclar).
 // ============================================================================
 import type { CrmRepository } from '../db/repository';
+import { isHubspotPendingTableMissing, HUBSPOT_PENDING_MIGRATE_SCRIPT } from '../modules/data-health/hubspot-pending-store';
 import {
   getDefaultHubspotPendingStore,
   isHubspotPendingKind,
@@ -208,6 +209,9 @@ export async function handleHubspotPendingRoute(
     return bad(404, 'NOT_FOUND', 'Rota não encontrada.');
   } catch (err) {
     if (err instanceof HubspotPendingError) return bad(err.status, err.code, err.message, err.extra);
+    if (isHubspotPendingTableMissing(err)) {
+      return bad(503, 'HUBSPOT_PENDING_TABLE_MISSING', 'A fila de pendentes ainda não foi preparada no banco (migração pendente).', { migrateScript: HUBSPOT_PENDING_MIGRATE_SCRIPT });
+    }
     const code = (err as { code?: string }).code;
     if (code === 'COMPANY_ID_CONFLICT') return bad(409, 'COMPANY_ID_CONFLICT', 'Já existe uma empresa com o id reservado para este pendente.');
     return bad(500, 'HUBSPOT_PENDING_ERROR', 'Não foi possível concluir a operação no painel de pendentes.');

@@ -5,7 +5,7 @@
 // A fila guarda o registro COMPLETO do HubSpot (id, nome, domínio, telefone, endereço,
 // propriedades), ids dos contatos/negócios associados, resumo do histórico e as sugestões.
 // ============================================================================
-import { ensurePostgresSchema, getPostgresPool, isPostgresEnabled, type PgQueryable } from '../../db/postgres';
+import { getPostgresPool, isPostgresEnabled, type PgQueryable } from '../../db/postgres';
 import { runGuardedDdl } from '../../db/schema-guard';
 import type { HubspotPendingSuggestion } from './hubspot-pending-matching';
 import { digitsOnly, foldText } from './hubspot-pending-matching';
@@ -100,6 +100,8 @@ export interface HubspotPendingCompany {
   bestScore: number;
   suggestionsComputedAt: string | null;
   resolution: HubspotPendingResolution | null;
+  /** Última carga do CLI (CISO M1): branch de backup do Neon confirmado e quando. */
+  lastLoad?: { loadId: string; backupBranchId: string; loadedAt: string };
   rowVersion: number;
   createdAt: string;
   updatedAt: string;
@@ -340,16 +342,56 @@ function escapeLike(s: string): string {
   return s.replace(/[\\%_]/g, (m) => '\\' + m);
 }
 
+export const HUBSPOT_PENDING_MIGRATE_SCRIPT = 'npm run db:migrate:hubspot-pending';
+
+/**
+ * CISO B3 (15/12/2026): a tabela nunca é criada no primeiro acesso nem pela carga.
+ * Sem a tabela, o painel responde 503 HUBSPOT_PENDING_TABLE_MISSING e o CLI pede a migração dedicada.
+ */
+export class HubspotPendingTableMissingError extends Error {
+  readonly status = 503;
+  readonly code = 'HUBSPOT_PENDING_TABLE_MISSING';
+  constructor() {
+    super('A tabela ' + HUBSPOT_PENDING_TABLE + ' ainda não existe. Rode ' + HUBSPOT_PENDING_MIGRATE_SCRIPT + ' antes de usar o painel ou a carga.');
+    this.name = 'HubspotPendingTableMissingError';
+  }
+}
+
+/** Postgres 42P01 (undefined_table) citando a tabela da fila. */
+export function isHubspotPendingTableMissing(err: unknown): boolean {
+  if (err instanceof HubspotPendingTableMissingError) return true;
+  const e = err as { code?: string; message?: string } | null;
+  return Boolean(e && e.code === '42P01' && (!e.message || e.message.includes(HUBSPOT_PENDING_TABLE)));
+}
+
+/** Verificação só de leitura (to_regclass); nunca cria nada. */
+export async function hubspotPendingTableExists(executor: PgQueryable): Promise<boolean> {
+  const r = await executor.query("SELECT to_regclass('public." + HUBSPOT_PENDING_TABLE + "') AS t", []);
+  return Boolean(r.rows[0] && r.rows[0].t);
+}
+
+function guardMissingTable(db: PgQueryable): PgQueryable {
+  return {
+    query: async (text: string, params?: unknown[]) => {
+      try {
+        return await db.query(text, params);
+      } catch (err) {
+        if (isHubspotPendingTableMissing(err)) throw new HubspotPendingTableMissingError();
+        throw err;
+      }
+    },
+  };
+}
+
 export class PostgresHubspotPendingStore implements HubspotPendingStore {
   constructor(private readonly dbOverride?: PgQueryable) {}
 
+  /** Sem DDL aqui: a tabela vem só de npm run db:migrate:hubspot-pending (CISO B3). */
   private async db(): Promise<PgQueryable> {
-    if (this.dbOverride) return this.dbOverride;
+    if (this.dbOverride) return guardMissingTable(this.dbOverride);
     const pool = getPostgresPool();
     if (!pool) throw new Error('Postgres indisponível para a fila de pendentes do HubSpot');
-    await ensurePostgresSchema(pool);
-    await ensureHubspotPendingSchema(pool);
-    return pool;
+    return guardMissingTable(pool);
   }
 
   async list(f: HubspotPendingListFilter) {

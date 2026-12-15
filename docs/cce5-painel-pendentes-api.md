@@ -318,11 +318,21 @@ Erros:
 
 ## Persistência e carga
 
-- Tabela própria `crm_hubspot_pending_companies`, criada por `npm run db:migrate` (`ensureHubspotPendingSchema`) ou na primeira requisição.
+- Tabela própria `crm_hubspot_pending_companies`.
   - Colunas: `id`, `hubspot_id` (único), `kind`, `status`, `name`, `search_text` (sem acento), `best_score`, `best_band`, `suggestions_count`, `data jsonb`, `row_version`.
   - Fica fora do `crm_state_v1` e do bootstrap. São cerca de 7,3 MB de JSON para 4.314 linhas.
-- Carga:
-  - Comando: `node dist/src/modules/data-health/cli-hubspot-pending-queue.js --dir <pasta da importação final> [--state-file …] [--out prévia.json] [--apply]`.
+- **Migração (caminho de produção): `npm run db:migrate:hubspot-pending`** (`src/db/cli-migrate-hubspot-pending.ts`).
+  - Chama só `ensureHubspotPendingSchema`: nada do esquema base, ERP, SetaDesk, listas auxiliares, seeds, assistente ou `crm_state_v1`. É idempotente.
+  - O `db:migrate` geral também cria a tabela, mas não é o caminho de produção para este PR.
+  - A tabela **nunca** é criada no primeiro acesso ao painel nem pela carga.
+- Sem a tabela:
+  - todas as rotas do painel respondem **503 `HUBSPOT_PENDING_TABLE_MISSING`** com `{ migrateScript: "npm run db:migrate:hubspot-pending" }`, e a tela mostra uma mensagem pedindo a migração;
+  - o CLI de carga falha pedindo `npm run db:migrate:hubspot-pending` e não grava nada.
+- Carga (escrita em produção, só depois do deploy e da migração):
+  - Comando: `node dist/src/modules/data-health/cli-hubspot-pending-queue.js --dir <pasta da importação final> [--state-file …] [--out prévia.json] [--apply --backup-confirmed <br-…>]`.
   - Sem `--apply` é só prévia.
+  - `--apply` exige **`--backup-confirmed <id do branch de backup no Neon>`**, que precisa começar com `br-`. Sem ele, ou com outro formato, a carga é recusada antes de ler dados ou abrir o banco.
+  - O id do backup vai para o log (`[AUDITORIA CARGA] HUBSPOT_PENDING_LOAD_START/DONE`) e para cada item gravado, em `data.lastLoad = { loadId, backupBranchId, loadedAt }`, que é a auditoria da carga.
   - Com `--apply`, faz upsert e nunca sobrescreve itens MESCLADO, CRIADO ou REJEITADO.
+  - `--out` grava o relatório com permissão **0600**, inclusive quando o arquivo já existe (`chmod`), porque ele traz dados de clientes.
 - Sem banco (dev e testes), a fila vive em memória (`MemoryHubspotPendingStore`).
