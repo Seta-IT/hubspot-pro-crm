@@ -2032,6 +2032,7 @@ export default function DealRecordDrawer({
           onSave={(ids) => saveDealAssociations(assocPicker, ids)}
           onClose={() => setAssocPicker(null)}
           onToast={onShowToast}
+          companies={companies}
         />
       )}
       {activityAssocPick && (
@@ -2044,6 +2045,7 @@ export default function DealRecordDrawer({
             if (ids[0]) activityAssocPick.apply(ids[0]);
           }}
           onClose={() => setActivityAssocPick(null)}
+          companies={companies}
           onToast={onShowToast}
         />
       )}

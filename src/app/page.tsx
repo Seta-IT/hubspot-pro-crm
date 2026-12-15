@@ -3047,6 +3047,7 @@ export default function HubSpotProCrmApp() {
                     key={companyRecordId}
                     companyId={companyRecordId}
                     contacts={contacts}
+                    companies={companies}
                     deals={deals}
                     currentUserName={activeRbacUser?.name || null}
                     ownerOptions={dealOwnerOptions.map((o) => o.name).filter(Boolean)}

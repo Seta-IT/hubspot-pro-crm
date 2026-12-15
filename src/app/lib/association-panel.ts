@@ -14,6 +14,9 @@ export interface AssociationRow {
   id: string;
   label: string;
   hint?: string;
+  /** Contato: empresa vinculada e telefone, para refazer a dica se as empresas chegarem depois. */
+  companyId?: string | null;
+  phone?: string | null;
 }
 
 export const ASSOCIATION_SORT_OPTIONS: Array<{ id: AssociationSort; label: string }> = [
@@ -66,9 +69,40 @@ export function contactRowLabel(c: { firstName?: string | null; lastName?: strin
 
 type AnyRec = Record<string, any>;
 
-export function toAssociationRow(kind: AssociationKind, r: AnyRec): AssociationRow {
+/**
+ * CCE-2: GET /api/contacts nao embute mais a empresa (so companyId). O nome da empresa da dica
+ * vem do mapa de empresas ja carregado no cliente; sem empresa resolvida, cai no telefone.
+ */
+export type AssociationCompanyLookup = ReadonlyMap<string, string> | Readonly<Record<string, string>> | null | undefined;
+
+export function buildAssociationCompanyLookup(
+  companies: ReadonlyArray<{ id: string; name?: string | null }> | null | undefined
+): Map<string, string> {
+  const map = new Map<string, string>();
+  for (const c of companies || []) {
+    const name = String(c?.name || '').trim();
+    if (c?.id && name) map.set(String(c.id), name);
+  }
+  return map;
+}
+
+function lookupCompanyName(lookup: AssociationCompanyLookup, companyId: unknown): string {
+  if (!lookup || !companyId) return '';
+  const id = String(companyId);
+  const name = lookup instanceof Map ? lookup.get(id) : (lookup as Record<string, string>)[id];
+  return String(name || '').trim();
+}
+
+export function toAssociationRow(kind: AssociationKind, r: AnyRec, companyNames?: AssociationCompanyLookup): AssociationRow {
   if (kind === 'contacts') {
-    return { id: String(r.id), label: contactRowLabel(r as any), hint: r.company?.name || r.phone || undefined };
+    const companyName = r.company?.name || lookupCompanyName(companyNames, r.companyId);
+    return {
+      id: String(r.id),
+      label: contactRowLabel(r as any),
+      hint: companyName || r.phone || undefined,
+      companyId: r.companyId ? String(r.companyId) : null,
+      phone: r.phone || null,
+    };
   }
   if (kind === 'companies') {
     return { id: String(r.id), label: String(r.name || r.id), hint: [r.domain, r.cnpj].filter(Boolean).join(' · ') || undefined };
@@ -79,11 +113,15 @@ export function toAssociationRow(kind: AssociationKind, r: AnyRec): AssociationR
   return { id: String(r.id), label: `${r.key ? `${r.key} · ` : ''}${r.subject || r.id}`, hint: [r.status, r.company?.name].filter(Boolean).join(' · ') || undefined };
 }
 
-export function parseAssociationSearchResponse(kind: AssociationKind, json: unknown): { rows: AssociationRow[]; total: number } {
+export function parseAssociationSearchResponse(
+  kind: AssociationKind,
+  json: unknown,
+  companyNames?: AssociationCompanyLookup
+): { rows: AssociationRow[]; total: number } {
   const j = (json || {}) as AnyRec;
   const data: AnyRec[] = Array.isArray(j.data) ? j.data : [];
   const total = typeof j.total === 'number' ? j.total : data.length;
-  return { rows: data.map((r) => toAssociationRow(kind, r)), total };
+  return { rows: data.map((r) => toAssociationRow(kind, r, companyNames)), total };
 }
 
 export function totalPages(total: number, pageSize: number): number {
