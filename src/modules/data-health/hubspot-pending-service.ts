@@ -42,12 +42,17 @@ export const HUBSPOT_PENDING_AUDIT_SOURCE = 'HUBSPOT_PENDING';
 export const HUBSPOT_TIMELINE_SOURCE = 'HUBSPOT';
 
 function requireReason(reason: unknown, required = true): string {
-  const r = String(reason ?? '').trim().slice(0, REASON_MAX_LEN);
+  const r = String(reason ?? '').trim();
+  if (r.length > REASON_MAX_LEN) {
+    throw new HubspotPendingError(400, 'REASON_TOO_LONG', 'O motivo pode ter no máximo ' + REASON_MAX_LEN + ' caracteres (enviado: ' + r.length + ').', { maxLength: REASON_MAX_LEN, length: r.length });
+  }
   if (required && r.length < REASON_MIN_LEN) {
     throw new HubspotPendingError(400, 'REASON_REQUIRED', 'Informe o motivo da decisão (mínimo de ' + REASON_MIN_LEN + ' caracteres).');
   }
   return r;
 }
+
+export { requireReason };
 
 const isBlank = (v: unknown) => v === null || v === undefined || String(v).trim() === '';
 

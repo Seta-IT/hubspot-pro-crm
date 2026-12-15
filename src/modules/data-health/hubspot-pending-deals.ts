@@ -10,7 +10,7 @@
 import type { CrmRepository } from '../../db/repository';
 import type { Deal } from '../../db/types';
 import { diffRecordFields } from '../crm-audit/record-audit';
-import { companyHoldingHubspotId, HubspotPendingError, type PendingActor, REASON_MIN_LEN, REASON_MAX_LEN, HUBSPOT_PENDING_AUDIT_SOURCE } from './hubspot-pending-service';
+import { companyHoldingHubspotId, HubspotPendingError, type PendingActor, requireReason, HUBSPOT_PENDING_AUDIT_SOURCE } from './hubspot-pending-service';
 import { pendingIdFor, type HubspotPendingStore } from './hubspot-pending-store';
 
 export type PendingDealReason = 'EMPRESAS_HUBSPOT_PENDENTES' | 'CONTATOS_EM_EMPRESAS_DIVERGENTES';
@@ -25,7 +25,18 @@ export interface PendingDealCandidate {
   pendingStatus?: string;
   pendingName?: string;
   pendingTopSuggestion?: { companyId: string; companyName: string; score: number; band: string } | null;
+  /**
+   * true: a empresa do HubSpot ainda está na fila (PENDENTE/PULADO ou fora da fila) — não existe no
+   * STI-hub; usar a sugestão dela no negócio NÃO resolve o pendente (decida a empresa no painel).
+   */
+  candidateStillPending: boolean;
   contactIds?: string[];
+}
+
+export interface PendingDealWarning {
+  code: 'CANDIDATE_STILL_PENDING';
+  message: string;
+  pendingIds: string[];
 }
 
 const cpOf = (d: Deal) => (d.customProperties || {}) as Record<string, unknown>;
@@ -60,7 +71,7 @@ export async function pendingDealView(repo: CrmRepository, store: HubspotPending
     if (holder) {
       if (!seen.has(holder.id)) {
         seen.add(holder.id);
-        candidates.push({ companyId: holder.id, companyName: holder.name, companyCnpj: holder.cnpj || null, source: 'EMPRESA_HUBSPOT_NO_STI', hubspotCompanyId: hs });
+        candidates.push({ companyId: holder.id, companyName: holder.name, companyCnpj: holder.cnpj || null, source: 'EMPRESA_HUBSPOT_NO_STI', hubspotCompanyId: hs, candidateStillPending: false });
       }
       continue;
     }
@@ -76,6 +87,7 @@ export async function pendingDealView(repo: CrmRepository, store: HubspotPending
       pendingStatus: p?.status,
       pendingName: p?.name,
       pendingTopSuggestion: top ? { companyId: top.companyId, companyName: top.companyName, score: top.score, band: top.band } : null,
+      candidateStillPending: !p || p.status === 'PENDENTE' || p.status === 'PULADO',
     });
   }
   const contactIds = [...new Set([d.contactId, ...((d as Deal & { contactIds?: string[] }).contactIds || [])].filter((x): x is string => Boolean(x)))];
@@ -90,7 +102,7 @@ export async function pendingDealView(repo: CrmRepository, store: HubspotPending
     const comp = repo.getCompanyById(cid);
     if (!comp || seen.has(cid)) continue;
     seen.add(cid);
-    candidates.push({ companyId: cid, companyName: comp.name, companyCnpj: comp.cnpj || null, source: 'EMPRESA_DO_CONTATO', contactIds: ids });
+    candidates.push({ companyId: cid, companyName: comp.name, companyCnpj: comp.cnpj || null, source: 'EMPRESA_DO_CONTATO', contactIds: ids, candidateStillPending: false });
   }
   return {
     dealId: d.id,
@@ -107,6 +119,7 @@ export async function pendingDealView(repo: CrmRepository, store: HubspotPending
     hubspotCompanyIdsPendentes: hsIds,
     contacts,
     candidates,
+    hasCandidatesStillPending: candidates.some((c) => c.candidateStillPending),
     resolution: cp.painelPendentesResolucao ?? null,
   };
 }
@@ -127,7 +140,7 @@ export async function assignCompanyToPendingDeal(repo: CrmRepository, store: Hub
   const cp = cpOf(deal);
   const resolved = cp.painelPendentesResolucao as { companyId?: string } | undefined;
   if (!isPendingPanelDeal(deal)) {
-    if (resolved && deal.companyId === companyId) return { alreadyApplied: true, deal: await pendingDealView(repo, store, deal) };
+    if (resolved && deal.companyId === companyId) return { alreadyApplied: true, candidateStillPending: false, warnings: [] as PendingDealWarning[], deal: await pendingDealView(repo, store, deal) };
     throw new HubspotPendingError(409, 'DEAL_NOT_PENDING', 'Este negócio não está aguardando decisão no painel.');
   }
   if (deal.companyId && deal.companyId !== companyId) {
@@ -138,11 +151,17 @@ export async function assignCompanyToPendingDeal(repo: CrmRepository, store: Hub
   if (input.confirm !== true) {
     throw new HubspotPendingError(422, 'CONFIRMATION_REQUIRED', 'Escolher a empresa do negócio exige confirmação explícita (confirm: true).', { requiresConfirmation: true });
   }
-  const reason = String(input.reason ?? '').trim().slice(0, REASON_MAX_LEN);
-  if (reason.length < REASON_MIN_LEN) throw new HubspotPendingError(400, 'REASON_REQUIRED', 'Informe o motivo da decisão (mínimo de ' + REASON_MIN_LEN + ' caracteres).');
+  const reason = requireReason(input.reason);
 
   const view = await pendingDealView(repo, store, deal);
   const wasCandidate = view.candidates.some((c) => c.companyId === companyId || c.pendingTopSuggestion?.companyId === companyId);
+  // Empresa escolhida pela sugestão de um pendente que continua na fila: avisa (não resolve o pendente).
+  const stillPendingIds = view.candidates
+    .filter((c) => c.candidateStillPending && c.pendingTopSuggestion?.companyId === companyId && c.companyId !== companyId)
+    .map((c) => c.pendingId || pendingIdFor(String(c.hubspotCompanyId)));
+  const warnings: PendingDealWarning[] = stillPendingIds.length
+    ? [{ code: 'CANDIDATE_STILL_PENDING', message: 'A empresa do CRM de origem ligada a esta sugestão continua na fila de pendentes; decida-a no painel (o vínculo do negócio não a resolve).', pendingIds: stillPendingIds }]
+    : [];
   const before = JSON.parse(JSON.stringify(deal)) as Record<string, unknown>;
   const now = new Date().toISOString();
   const nextCp: Record<string, unknown> = {
@@ -174,8 +193,8 @@ export async function assignCompanyToPendingDeal(repo: CrmRepository, store: Hub
     entityLabel: deal.title,
     changes: diffRecordFields(before, JSON.parse(JSON.stringify(updated))).filter((c) => c.field !== 'lastActivityAt'),
     details: 'Motivo: ' + reason + '. Painel de pendentes HubSpot (CCE-5): negócio sem empresa ligado a "' + company.name + '" (CNPJ ' + (company.cnpj || 'não cadastrado') + ').' + (wasCandidate ? '' : ' Empresa fora das sugestões.'),
-    metadata: { source: HUBSPOT_PENDING_AUDIT_SOURCE, kind: 'DEAL_COMPANY_ASSIGN', dealId: deal.id, companyId, reasons: view.reasons, wasCandidate, approvedBy: input.actor, reason },
+    metadata: { source: HUBSPOT_PENDING_AUDIT_SOURCE, kind: 'DEAL_COMPANY_ASSIGN', dealId: deal.id, companyId, reasons: view.reasons, wasCandidate, candidateStillPending: stillPendingIds.length > 0, stillPendingIds, approvedBy: input.actor, reason },
     source: 'API',
   });
-  return { alreadyApplied: false, deal: await pendingDealView(repo, store, updated) };
+  return { alreadyApplied: false, candidateStillPending: stillPendingIds.length > 0, warnings, deal: await pendingDealView(repo, store, updated) };
 }

@@ -17,6 +17,14 @@ Igual às outras rotas de CRM (cookie/sessão via bridge):
 | Carteira restrita (escopo PROPRIOS/EQUIPE e não é admin) | 403 `CRM_HUBSPOT_PENDING_FORBIDDEN`. A fila é da base inteira, como o auto-clean. |
 | `POST` sem a alçada de mesclar (`canMergeCrmRecords` / `canMergeRecords`) | 403 `CRM_MERGE_FORBIDDEN` |
 
+- **Todos** os `POST` do painel exigem a alçada de mesclar, inclusive `hubspot-pending-deals/:dealId/assign-company` (vincular empresa a negócio). Isso é intencional: vincular altera dados do CRM (empresa do negócio e marcadores), então fica com a mesma alçada do merge.
+- `viewer`: as listas (`GET /api/data-health/hubspot-pending` e `GET /api/data-health/hubspot-pending-deals`) devolvem `viewer: { canDecide: boolean }`.
+  - `canDecide: true` quando a sessão tem `canMergeCrmRecords` ou `canMergeRecords` (ou é chamada interna/conta de serviço).
+  - `canDecide: false`: a tela abre em modo somente leitura (sem botões de merge, criar, recusar, pular, reabrir ou vincular). O servidor continua recusando com 403 `CRM_MERGE_FORBIDDEN` de qualquer forma.
+- Motivo (`reason`), em todas as ações: obrigatório, de 3 a 1.000 caracteres, sem corte silencioso.
+  - Menos de 3: 400 `REASON_REQUIRED`.
+  - Mais de 1.000: 400 `REASON_TOO_LONG` com `{ maxLength: 1000, length }`. Nada é gravado.
+
 - Todas as respostas trazem `Cache-Control: no-store`.
 - Erros sempre vêm como `{ error: string, code: string, ...extras }`.
 
@@ -67,6 +75,7 @@ Resposta 200:
     "suggestionsCount": 1, "resolution": null, "rowVersion": 1, "updatedAt": "…"
   }],
   "total": 4314, "limit": 50, "offset": 0, "hasMore": true,
+  "viewer": { "canDecide": true },
   "counts": {
     "total": 4314,
     "byKind": { "SEM_CNPJ": 4250, "CNPJ_REPETIDO": 28, "CONFLITO": 28, "CNPJ_INVALIDO": 8 },
@@ -92,20 +101,41 @@ Resposta 200, `data` traz o registro completo:
 - Dados da empresa: `id`, `hubspotId`, `kind`, `kindReason`, `status`, `name`, `domain`, `phone`, `cnpj`.
 - `address`: `{ street, city, state, zip, country }`.
 - Dono no HubSpot: `hubspotOwnerId`, `hubspotOwnerName`.
-- `properties`: todas as propriedades do extrato.
+- `properties`: objeto `{ [nomeDaPropriedade]: valor }` com as propriedades brutas do extrato do HubSpot, sem tradução. Ex.: `hs_object_id`, `name`, `domain`, `cnpj`, `phone`, `city`, `state`, `hubspot_owner_id`, `createdate`, `hs_lastmodifieddate`. Valores vêm como string ou `null`; as chaves variam conforme o extrato. A tela só exibe (chave → valor).
 - `contacts`: lista de `{ hubspotId, email, name, phone }`. Também `contactHubspotIds` e `dealHubspotIds`.
 - `history`:
   - `hubspotCreatedAt`, `hubspotUpdatedAt`, `contactsCount`, `dealsCount`, `dealsAmountTotal`;
   - `deals`: lista de `{ hubspotDealId, name, amount, currency, pipeline, stage, closeDate, createdAt, ownerName }`;
-  - `engagements`, `summary`.
+  - `engagements`: lista de `{ id, type, title, body, createdAt, actor }`, com `type` = `NOTE` | `EMAIL` | `CALL` | `TASK` | `MEETING`, `body` e `actor` podendo ser `null`, `createdAt` em ISO 8601. No extrato atual a lista vem vazia (`[]`); a tela deve tratar a lista vazia.
+  - `summary`: texto pronto em português (o mesmo `historySummary` da lista).
 - `related`:
   - CNPJ repetido: `{ hubspotIds }` com os outros registros do mesmo CNPJ;
   - conflito: `{ stiCompanies: [{ id, name, cnpj }] }`.
 - `suggestions`: lista de `{ companyId, companyName, companyCnpj, companyDomain, companyCity, companyState, score, band, signals: [{ type, points, detail }], requiresMissingCnpjConfirmation, fillPreview }`.
-  - `fillPreview` lista os campos que o merge completaria na empresa: `domain`, `city`, `state`, `phone`, `hubspotId`.
+  - `fillPreview`: **objeto** `{ campo: valor }` só com os campos vazios na empresa destino que o merge vai completar. Campos possíveis: `domain`, `city`, `state`, `phone`, `hubspotId`. Ex.: `{ "domain": "arklok.com.br", "hubspotId": "16184612419" }`. Objeto vazio `{}` = nada a completar. Campos já preenchidos na empresa nunca são sobrescritos.
 - `stiContacts`: lista de `{ hubspotId, hubspotEmail, hubspotName, contactId, ownerName, companyId, companyName, inStiHub }`.
   - Contato com `companyId` de outra empresa não é movido no merge.
 - Controle: `resolution`, `rowVersion`, `suggestionsComputedAt`.
+- `resolution`: `null` enquanto PENDENTE (e depois de reabrir); senão:
+
+```jsonc
+{
+  "action": "MERGE",               // MERGE | CREATE | REJECT | SKIP
+  "targetCompanyId": "comp-gc-13342821", // null em REJECT/SKIP
+  "by": { "name": "Marcelo Lopes Mira", "email": "…" },
+  "reason": "mesma empresa, site igual",
+  "at": "2026-12-15T18:00:00.000Z",
+  "auditIds": ["…"],
+  "contactsLinked": ["…"],          // ids de contato do STI-hub
+  "contactsAlreadyLinked": ["…"],
+  "contactsLinkedElsewhere": ["…"],
+  "contactsNotFound": ["…"],        // ids do HubSpot sem contato no STI-hub
+  "timelineEventIds": ["…"],
+  "filledFields": ["domain", "hubspotId"]
+}
+```
+
+Os campos de contatos, `timelineEventIds` e `filledFields` só aparecem em MERGE e CREATE.
 
 Erros:
 
@@ -150,6 +180,7 @@ Erros:
 | Status | code | Quando |
 |---|---|---|
 | 400 | `TARGET_REQUIRED` / `REASON_REQUIRED` | falta destino ou motivo |
+| 400 | `REASON_TOO_LONG` | motivo com mais de 1.000 caracteres (`maxLength`, `length`) |
 | 404 | `PENDING_NOT_FOUND` / `TARGET_COMPANY_NOT_FOUND` | |
 | 422 | `CONFLICTING_CNPJ_MERGE_BLOCKED` | o pendente tem CNPJ e a empresa tem outro (inclui CNPJ inválido do HubSpot contra CNPJ cadastrado) |
 | 422 | `OWN_COMPANY_MERGE_BLOCKED` | o destino é a própria Seta |
@@ -181,6 +212,7 @@ Erros:
 | 422 | `OWN_COMPANY_MERGE_BLOCKED` | CNPJ da Seta |
 | 422 | `CONFIRMATION_REQUIRED` | falta `confirm: true` |
 | 400 | `REASON_REQUIRED` | falta o motivo |
+| 400 | `REASON_TOO_LONG` | motivo com mais de 1.000 caracteres |
 | 409 | `PENDING_ALREADY_RESOLVED` / `HUBSPOT_ALREADY_LINKED_ELSEWHERE` / `PENDING_VERSION_CONFLICT` / `COMPANY_ID_CONFLICT` | |
 
 ### POST `/api/data-health/hubspot-pending/:id/reject` · `/skip` · `/reopen`
@@ -203,7 +235,7 @@ Resposta 200: `{ data: { alreadyApplied, pending } }`.
 Erros:
 
 - 409 `PENDING_INVALID_TRANSITION` / `PENDING_VERSION_CONFLICT`.
-- 400 `REASON_REQUIRED`.
+- 400 `REASON_REQUIRED` / `REASON_TOO_LONG`.
 
 ## Negócios sem empresa (escopo extra)
 
@@ -212,7 +244,7 @@ Erros:
 - Lista os negócios com `customProperties.pendentePainel = true` ou `contatosEmpresasDivergentes = true`. Hoje são 13.
 - Com `?includeResolved=true`, a lista inclui também os já resolvidos.
 
-Resposta 200: `{ data: [view], total }`.
+Resposta 200: `{ data: [view], total, viewer: { canDecide } }`.
 
 Formato de `view`:
 
@@ -227,12 +259,18 @@ Formato de `view`:
   "candidates": [
     { "source": "EMPRESA_HUBSPOT_NO_STI", "companyId": "comp-hs-17046460052", "companyName": "Usina Alcool Verde", "companyCnpj": "…", "hubspotCompanyId": "17046460052" },
     { "source": "FILA_PENDENTES", "companyId": null, "hubspotCompanyId": "17046376870", "pendingId": "hsp-17046376870", "pendingStatus": "PENDENTE", "pendingName": "Grupo Farias",
-      "pendingTopSuggestion": { "companyId": "comp-hs-17046460052", "companyName": "Usina Alcool Verde", "score": 86, "band": "ALTA" } },
+      "pendingTopSuggestion": { "companyId": "comp-hs-17046460052", "companyName": "Usina Alcool Verde", "score": 86, "band": "ALTA" },
+      "candidateStillPending": true },
     { "source": "EMPRESA_DO_CONTATO", "companyId": "…", "companyName": "…", "contactIds": ["…"] }
   ],
+  "hasCandidatesStillPending": true,
   "resolution": null
 }
 ```
+
+- Toda candidata traz `candidateStillPending: boolean`. É `true` em `FILA_PENDENTES` quando o pendente está PENDENTE ou PULADO (ou não está na fila carregada); `false` nas demais.
+- `hasCandidatesStillPending`: alguma candidata ainda está na fila.
+- A tela mostra o aviso "Ainda na fila" nessas candidatas. Usar `pendingTopSuggestion` no negócio **não** resolve o pendente: ele continua na fila até alguém decidir o merge/criação.
 
 - `reasons`: `EMPRESAS_HUBSPOT_PENDENTES` | `CONTATOS_EM_EMPRESAS_DIVERGENTES`.
 - Candidata com `source: FILA_PENDENTES` ainda não existe no STI-hub. A tela pode:
@@ -253,12 +291,27 @@ Corpo: `{ companyId, confirm: true, reason }`.
 - Valor, MRR/TCV, etapa, status e dono não mudam.
 - Auditoria: `entityType: DEAL`, `action: UPDATE`.
 - Repetir com a mesma empresa devolve `alreadyApplied: true`.
+- Exige a alçada de mesclar (ver Autenticação), de propósito.
+
+Resposta 200:
+
+```json
+{ "data": {
+  "alreadyApplied": false,
+  "candidateStillPending": true,
+  "warnings": [{ "code": "CANDIDATE_STILL_PENDING", "message": "…", "pendingIds": ["hsp-17046376870"] }],
+  "deal": { }
+} }
+```
+
+- `candidateStillPending: true` quando a empresa escolhida é a sugestão de um pendente que continua PENDENTE/PULADO. O pendente **não** é resolvido automaticamente; a auditoria registra `candidateStillPending` e `stillPendingIds`.
+- `warnings` vem vazio (`[]`) quando não há aviso.
 
 Erros:
 
 | Status | code |
 |---|---|
-| 400 | `TARGET_REQUIRED` / `REASON_REQUIRED` / `DEAL_ID_INVALID` |
+| 400 | `TARGET_REQUIRED` / `REASON_REQUIRED` / `REASON_TOO_LONG` / `DEAL_ID_INVALID` |
 | 404 | `DEAL_NOT_FOUND` / `TARGET_COMPANY_NOT_FOUND` |
 | 422 | `CONFIRMATION_REQUIRED` |
 | 409 | `DEAL_NOT_PENDING` (negócio fora do painel) / `DEAL_ALREADY_HAS_COMPANY` |

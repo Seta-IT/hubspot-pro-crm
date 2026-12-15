@@ -99,7 +99,8 @@ export interface HpCounts {
   withSuggestion: number;
 }
 
-export interface HpListResponse { data: HpListItem[]; total: number; limit: number; offset: number; hasMore: boolean; counts?: HpCounts }
+export interface HpViewer { canDecide: boolean }
+export interface HpListResponse { data: HpListItem[]; total: number; limit: number; offset: number; hasMore: boolean; counts?: HpCounts; viewer?: HpViewer }
 
 export interface HpSignal { type: HpSignalType | string; points: number; detail?: string }
 export interface HpSuggestion {
@@ -151,6 +152,8 @@ export interface HpDealCandidate {
   pendingStatus?: HpStatus;
   pendingName?: string;
   pendingTopSuggestion?: HpTopSuggestion | null;
+  /** true: empresa de origem ainda na fila; usar a sugestão no negócio não resolve o pendente. */
+  candidateStillPending?: boolean;
   contactIds?: string[];
 }
 export interface HpDealView {
@@ -407,6 +410,7 @@ const MSG: Record<string, string> = {
   PENDING_NOT_FOUND: 'Este pendente não existe mais na fila. Atualize a lista.',
   TARGET_REQUIRED: 'Escolha a empresa de destino.',
   REASON_REQUIRED: 'Informe o motivo (de 3 a 1.000 caracteres).',
+  REASON_TOO_LONG: 'O motivo passou de 1.000 caracteres. Resuma o texto e tente de novo.',
   TARGET_COMPANY_NOT_FOUND: 'A empresa escolhida não foi encontrada no STI HUB CRM/ERP. Atualize e escolha de novo.',
   CONFLICTING_CNPJ_MERGE_BLOCKED: 'Merge recusado: as duas empresas têm CNPJs diferentes. Empresas com CNPJs diferentes não podem ser unidas.',
   OWN_COMPANY_MERGE_BLOCKED: 'Merge recusado: não é permitido unir nem criar empresas com o cadastro da própria Seta.',
@@ -423,6 +427,7 @@ const MSG: Record<string, string> = {
   DEAL_ID_INVALID: 'Identificador do negócio inválido.',
   DEAL_NOT_FOUND: 'Negócio não encontrado.',
   DEAL_NOT_PENDING: 'Este negócio não está mais no painel de pendentes.',
+  CANDIDATE_STILL_PENDING: 'A empresa sugerida ainda está na fila de pendentes; o vínculo do negócio não resolve o pendente.',
   DEAL_ALREADY_HAS_COMPANY: 'Este negócio já tem empresa vinculada.',
 };
 
@@ -576,4 +581,19 @@ export function companySearchUrl(q: string, limit = 10): string {
   qs.set('limit', String(Math.max(1, Math.min(25, Math.floor(limit) || 10))));
   qs.set('offset', '0');
   return '/api/companies?' + qs.toString();
+}
+
+/** CCE-5 (revisão): a lista informa se a sessão pode decidir; false => tela somente leitura. */
+export function viewerReadOnly(j: { viewer?: HpViewer } | null | undefined): boolean {
+  return Boolean(j && j.viewer && j.viewer.canDecide === false);
+}
+
+export const HP_CANDIDATE_STILL_PENDING_TEXT =
+  'Ainda na fila de pendentes: a empresa do CRM de origem não foi decidida. Usar a sugestão vincula só o negócio; o pendente continua aberto.';
+
+/** Aviso que a tela mostra depois de vincular (resposta do assign-company). */
+export function assignWarningText(data: { candidateStillPending?: boolean; warnings?: Array<{ code: string; message?: string }> } | null | undefined): string {
+  if (!data) return '';
+  if (data.candidateStillPending || (data.warnings || []).some((w) => w.code === 'CANDIDATE_STILL_PENDING')) return HP_CANDIDATE_STILL_PENDING_TEXT;
+  return '';
 }

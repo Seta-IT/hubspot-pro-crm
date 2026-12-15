@@ -5802,6 +5802,19 @@ export class CrmApiRouter {
     return { ok: true, body: out };
   }
 
+  /** CCE-5: a sessão tem a alçada de mesclar (mesma regra que o gate dos POSTs do painel). */
+  private hubspotPendingCanDecide(
+    query: Record<string, string | undefined>,
+    ctx: { trustedInternal: boolean; serviceAccount?: boolean }
+  ): boolean {
+    if (ctx.trustedInternal || ctx.serviceAccount) return true;
+    const token = query._sessionToken;
+    if (!token) return false;
+    const s = this.repo.resolveSessionFromToken(token);
+    if (!s.authenticated || !s.mfaVerified) return false;
+    return Boolean(s.crmPermissions?.canMergeCrmRecords || s.effectiveActionGuards?.canMergeRecords);
+  }
+
   private noStoreHeaders(): Record<string, string> {
     return { 'Cache-Control': 'no-store, no-cache, must-revalidate, max-age=0', Pragma: 'no-cache' };
   }
@@ -9652,7 +9665,8 @@ export class CrmApiRouter {
           cleanPath,
           query,
           (body && typeof body === 'object' ? body : {}) as Record<string, unknown>,
-          this.sessionAuditActor(query)
+          this.sessionAuditActor(query),
+          { canDecide: this.hubspotPendingCanDecide(query, ctx) }
         );
       }
 

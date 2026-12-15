@@ -4,7 +4,7 @@ import { describe, it, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { signStiHubSessionToken } from '../src/app/lib/auth';
 import { createInMemoryRepository } from '../src/db/repository';
-import { CrmApiRouter } from '../src/api/router';
+import { CrmApiRouter, TRUSTED_INTERNAL_CONTEXT } from '../src/api/router';
 import {
   MemoryHubspotPendingStore,
   PostgresHubspotPendingStore,
@@ -52,7 +52,7 @@ function setup() {
   setDefaultHubspotPendingStore(store);
   const call = (method: string, p: string, token?: string, body: Record<string, unknown> = {}, extra: Record<string, string> = {}): Promise<R> =>
     router.dispatch({ method, path: p, query: { ...HTTP, ...extra, ...(token ? { _sessionToken: token } : {}) }, body } as never) as Promise<R>;
-  return { repo, admin, vend, d1, d2, d3, call };
+  return { repo, router, admin, vend, d1, d2, d3, call };
 }
 
 afterEach(() => setDefaultHubspotPendingStore(null));
@@ -138,5 +138,92 @@ describe('CCE-5 fila em Postgres: placeholders e parâmetros batem', () => {
     }
     const listQ = seen.find((q) => /ORDER BY/.test(q.text))!;
     assert.ok(listQ.params.includes('%sao%') && listQ.params.includes('%paulo%'), 'busca sem acento no SQL');
+  });
+});
+
+
+describe('CCE-5 revisão da Nova (viewer, motivo longo, candidata ainda na fila)', () => {
+  function semMerge(s: ReturnType<typeof setup>) {
+    // Vendedor com carteira TODOS: vê a base inteira, mas o perfil não tem canMergeCrmRecords.
+    const email = 'deals.semmerge@setatelecom.com.br';
+    s.repo.upsertRbacUser({ email, name: email, roleId: 'VENDEDOR_SALES', scope: 'TODOS', enabledModules: ['CRM', 'ERP', 'CHAMADOS'], moduleAccess: ALL } as never);
+    for (const t0 = Date.now(); Date.now() === t0; );
+    const u = s.repo.findRbacUserRecord('', email)!;
+    return signStiHubSessionToken({ uid: u.id, email: u.email, name: 'Sem Merge', roleId: 'VENDEDOR_SALES', scope: 'TODOS', enabledModules: ['CRM', 'ERP', 'CHAMADOS'], moduleAccess: ALL, mfaVerified: true, mfaMethod: 'TOTP_AUTHENTICATOR', iat: Date.now() - 1000, exp: Date.now() + 3_600_000 } as Parameters<typeof signStiHubSessionToken>[0]);
+  }
+
+  it('item 1: listas trazem viewer.canDecide (admin true; sem alçada de mesclar false; interno true)', async () => {
+    const s = setup();
+    const a1 = await s.call('GET', '/api/data-health/hubspot-pending', s.admin);
+    assert.equal(a1.status, 200);
+    assert.deepEqual(a1.body.viewer, { canDecide: true });
+    const a2 = await s.call('GET', BASE, s.admin);
+    assert.deepEqual(a2.body.viewer, { canDecide: true });
+    const tok = semMerge(s);
+    const n1 = await s.call('GET', '/api/data-health/hubspot-pending', tok);
+    assert.equal(n1.status, 200);
+    assert.equal(n1.body.viewer.canDecide, false);
+    const n2 = await s.call('GET', BASE, tok);
+    assert.equal(n2.status, 200);
+    assert.equal(n2.body.viewer.canDecide, false);
+    // coerente com o servidor: a mesma sessão não consegue decidir
+    const deny = await s.call('POST', '/api/data-health/hubspot-pending/hsp-100/skip', tok, { reason: 'sem alçada', confirm: true });
+    assert.equal(deny.status, 403);
+    assert.equal(deny.body.code, 'CRM_MERGE_FORBIDDEN');
+    // chamada interna (sem a ponte HTTP), como os jobs do servidor
+    const internal = (await s.router.dispatch({ method: 'GET', path: '/api/data-health/hubspot-pending', query: {}, body: {}, context: TRUSTED_INTERNAL_CONTEXT } as never)) as R;
+    assert.equal(internal.status, 200);
+    assert.equal(internal.body.viewer.canDecide, true);
+  });
+
+  it('item 2: motivo com mais de 1.000 caracteres => 400 REASON_TOO_LONG, sem gravar nada', async () => {
+    const s = setup();
+    const longo = 'x'.repeat(1001);
+    const m = await s.call('POST', '/api/data-health/hubspot-pending/hsp-100/merge', s.admin, { targetCompanyId: 'comp-a', confirm: true, confirmMissingCnpj: true, reason: longo });
+    assert.equal(m.status, 400);
+    assert.equal(m.body.code, 'REASON_TOO_LONG');
+    assert.equal(m.body.maxLength, 1000);
+    assert.equal(m.body.length, 1001);
+    const det = await s.call('GET', '/api/data-health/hubspot-pending/hsp-100', s.admin);
+    assert.equal(det.body.data.status, 'PENDENTE');
+    const sk = await s.call('POST', '/api/data-health/hubspot-pending/hsp-100/skip', s.admin, { reason: longo });
+    assert.equal(sk.body.code, 'REASON_TOO_LONG');
+    const as = await s.call('POST', BASE + '/' + s.d1.id + '/assign-company', s.admin, { companyId: 'comp-b', confirm: true, reason: longo });
+    assert.equal(as.status, 400);
+    assert.equal(as.body.code, 'REASON_TOO_LONG');
+    assert.equal(s.repo.getDealById(s.d1.id)!.companyId ?? null, null);
+    // exatamente 1.000 continua aceito
+    const ok = await s.call('POST', BASE + '/' + s.d1.id + '/assign-company', s.admin, { companyId: 'comp-b', confirm: true, reason: 'y'.repeat(1000) });
+    assert.equal(ok.status, 200);
+    assert.equal(s.repo.getDealById(s.d1.id)!.customProperties?.painelPendentesResolucao && (s.repo.getDealById(s.d1.id)!.customProperties as any).painelPendentesResolucao.reason.length, 1000);
+  });
+
+  it('item 6: candidata da fila marcada candidateStillPending; assign avisa e não resolve o pendente', async () => {
+    const s = setup();
+    const v = await s.call('GET', BASE + '/' + s.d1.id, s.admin);
+    assert.equal(v.status, 200);
+    const fila = v.body.data.candidates.find((c: any) => c.source === 'FILA_PENDENTES');
+    assert.equal(fila.candidateStillPending, true);
+    assert.equal(v.body.data.hasCandidatesStillPending, true);
+    const noSti = v.body.data.candidates.find((c: any) => c.source === 'EMPRESA_HUBSPOT_NO_STI');
+    assert.equal(noSti.candidateStillPending, false);
+    const r = await s.call('POST', BASE + '/' + s.d1.id + '/assign-company', s.admin, { companyId: 'comp-a', confirm: true, reason: 'usar a sugestão da fila' });
+    assert.equal(r.status, 200);
+    assert.equal(r.body.data.candidateStillPending, true);
+    assert.equal(r.body.data.warnings[0].code, 'CANDIDATE_STILL_PENDING');
+    assert.deepEqual(r.body.data.warnings[0].pendingIds, ['hsp-100']);
+    const p = await s.call('GET', '/api/data-health/hubspot-pending/hsp-100', s.admin);
+    assert.equal(p.body.data.status, 'PENDENTE');
+    assert.equal(p.body.data.resolution, null);
+    const audit = s.repo.listCrmRecordAudit({ entityType: 'DEAL', limit: 100 }).data;
+    const e = audit.find((x: any) => x.metadata?.kind === 'DEAL_COMPANY_ASSIGN') as any;
+    assert.ok(e, 'auditoria do vínculo');
+    assert.equal(e.metadata.candidateStillPending, true);
+    assert.deepEqual(e.metadata.stillPendingIds, ['hsp-100']);
+    // empresa que não vem da fila => sem aviso
+    const s2 = setup();
+    const r2 = await s2.call('POST', BASE + '/' + s2.d1.id + '/assign-company', s2.admin, { companyId: 'comp-b', confirm: true, reason: 'empresa do HubSpot já no STI' });
+    assert.equal(r2.body.data.candidateStillPending, false);
+    assert.deepEqual(r2.body.data.warnings, []);
   });
 });

@@ -36,6 +36,12 @@ type ApiResponse = { status: number; body: unknown; headers?: Record<string, str
 const NO_STORE = { 'Cache-Control': 'no-store, max-age=0' };
 const ID_RE = /^hsp-[0-9A-Za-z_-]{1,64}$/;
 
+/** O que a sessão pode fazer no painel (a tela usa para ficar somente leitura). */
+export interface HubspotPendingViewer {
+  /** true: tem a alçada de mesclar registros (POSTs do painel). O servidor revalida em cada POST. */
+  canDecide: boolean;
+}
+
 export function isHubspotPendingRoute(cleanPath: string): boolean {
   return (
     cleanPath === HUBSPOT_PENDING_PATH ||
@@ -95,6 +101,7 @@ export async function handleHubspotPendingRoute(
   query: Query,
   body: Record<string, unknown>,
   actor: PendingActor,
+  viewer: HubspotPendingViewer = { canDecide: false },
   store: HubspotPendingStore = getDefaultHubspotPendingStore()
 ): Promise<ApiResponse> {
   try {
@@ -104,7 +111,7 @@ export async function handleHubspotPendingRoute(
       const list = listPendingPanelDeals(repo, { includeResolved });
       const views = [];
       for (const d of list) views.push(await pendingDealView(repo, store, d));
-      return { status: 200, headers: NO_STORE, body: { data: views, total: views.length } };
+      return { status: 200, headers: NO_STORE, body: { data: views, total: views.length, viewer } };
     }
     const dm = cleanPath.match(/^\/api\/data-health\/hubspot-pending-deals\/([^/]+)(?:\/([a-z-]+))?$/);
     if (dm) {
@@ -137,6 +144,7 @@ export async function handleHubspotPendingRoute(
           offset: filter.offset,
           hasMore: filter.offset + page.items.length < page.total,
           counts,
+          viewer,
         },
       };
     }

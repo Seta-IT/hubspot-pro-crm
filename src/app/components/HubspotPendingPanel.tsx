@@ -21,6 +21,9 @@ import {
   cnpjDigits,
   companySearchUrl,
   fillPreviewFields,
+  viewerReadOnly,
+  assignWarningText,
+  HP_CANDIDATE_STILL_PENDING_TEXT,
   formatCnpj,
   HP_BAND_LABEL,
   HP_BANDS,
@@ -153,7 +156,7 @@ function ReasonInput({ value, onChange, required, testId }: { value: string; onC
 // Seletor de empresa com busca sob demanda (GET /api/companies?search=&limit=10)
 // ---------------------------------------------------------------------------
 
-type PickedCompany = { id: string; name: string; cnpj?: string | null; domain?: string | null };
+type PickedCompany = { id: string; name: string; cnpj?: string | null; domain?: string | null; stillPending?: boolean };
 
 export function CompanySearchPicker({ onPick, fetcher, testId = 'hp-company-picker', placeholder = 'Buscar empresa por nome, CNPJ ou domínio' }: { onPick: (c: PickedCompany) => void; fetcher: Fetcher; testId?: string; placeholder?: string }) {
   const [q, setQ] = useState('');
@@ -586,15 +589,17 @@ function AssignModal({ deal, company, fromCandidates, onClose, onDone, fetcher }
     const built = buildAssignPayload(company.id, confirm, reason);
     if (!built.ok) { setError(built.message); return; }
     setBusy(true); setError(null);
-    const r = await hpRequest<{ alreadyApplied?: boolean }>(pendingDealUrl(deal.dealId, true), { method: 'POST', body: built.body }, fetcher);
+    const r = await hpRequest<{ alreadyApplied?: boolean; candidateStillPending?: boolean; warnings?: Array<{ code: string; message?: string }> }>(pendingDealUrl(deal.dealId, true), { method: 'POST', body: built.body }, fetcher);
     setBusy(false);
     if (!r.ok) { setError(r.error); if (isPermissionError(r.error)) onDone('', r.error); return; }
-    onDone(r.data?.alreadyApplied ? 'O negócio já estava com esta empresa.' : 'Negócio "' + deal.title + '" vinculado a "' + company.name + '".');
+    const warn = assignWarningText(r.data);
+    onDone(r.data?.alreadyApplied ? 'O negócio já estava com esta empresa.' : 'Negócio "' + deal.title + '" vinculado a "' + company.name + '".' + (warn ? ' ' + warn : ''));
   };
   return (
     <Modal title="Vincular empresa ao negócio" onClose={onClose} testId="hp-assign-modal">
       <p className="text-xs text-slate-700"><b>{deal.title}</b> → <b>{company.name}</b>{company.cnpj ? ' (CNPJ ' + formatCnpj(company.cnpj) + ')' : ''}</p>
       {!fromCandidates ? <p className="text-[11px] text-amber-700">Esta empresa não está entre as candidatas sugeridas para o negócio.</p> : null}
+      {company.stillPending ? <p data-testid="hp-assign-still-pending" className="text-[11px] text-amber-700">{HP_CANDIDATE_STILL_PENDING_TEXT}</p> : null}
       <p className="text-[11px] text-slate-500">Só a empresa do negócio muda. Valor, MRR/TCV, etapa, situação e dono continuam iguais.</p>
       <label className="flex items-start gap-2 text-xs text-slate-800">
         <input data-testid="hp-assign-confirm" type="checkbox" checked={confirm} onChange={(e) => setConfirm(e.target.checked)} className="mt-0.5" />
@@ -660,9 +665,10 @@ function PendingDealsSection({ fetcher, readOnly, onOpenPending, onPermissionDen
                         return (
                           <span key={i} className="inline-flex items-center gap-1 rounded-lg border border-dashed border-slate-300 px-2 py-1 text-[11px] text-slate-600">
                             {c.pendingName || c.hubspotCompanyId} <span className="text-slate-400">({HP_CANDIDATE_SOURCE_LABEL[c.source]})</span>
+                            {c.candidateStillPending ? <span data-testid="hp-candidate-still-pending" className="font-semibold text-amber-700" title={HP_CANDIDATE_STILL_PENDING_TEXT}>Ainda na fila: não será resolvida automaticamente</span> : null}
                             {c.pendingId ? <button type="button" onClick={() => onOpenPending(String(c.pendingId))} className="font-semibold text-[#1e3a6e] underline">Revisar</button> : null}
                             {!readOnly && c.pendingTopSuggestion?.companyId ? (
-                              <button type="button" onClick={() => setAssign({ deal, company: { id: c.pendingTopSuggestion!.companyId, name: c.pendingTopSuggestion!.companyName }, fromCandidates: true })} className="font-semibold text-[#1e3a6e] underline">Usar sugestão: {c.pendingTopSuggestion.companyName}</button>
+                              <button type="button" onClick={() => setAssign({ deal, company: { id: c.pendingTopSuggestion!.companyId, name: c.pendingTopSuggestion!.companyName, stillPending: c.candidateStillPending !== false }, fromCandidates: true })} className="font-semibold text-[#1e3a6e] underline">Usar sugestão: {c.pendingTopSuggestion.companyName}</button>
                             ) : null}
                           </span>
                         );
@@ -737,6 +743,7 @@ export default function HubspotPendingPanel({ access, fetcher: fetcherProp, init
       return;
     }
     const j = r.json as HpListResponse;
+    if (viewerReadOnly(j)) setDenied((d) => (d === 'view' ? d : 'act'));
     setList({ ...j, data: Array.isArray(j.data) ? j.data : [] });
     if (j.counts) setCounts(j.counts);
     setState('ready');
