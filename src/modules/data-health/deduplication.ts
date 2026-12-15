@@ -864,7 +864,46 @@ function commonCharCount(hist: Int16Array, i: number, j: number): number {
   return total;
 }
 
-/** max(Jaro-Winkler, Levenshtein) de dois nomes já normalizados (idêntico às funções públicas). */
+// Levenshtein com teto: distância exata quando <= maxDist; senão devolve maxDist + 1.
+// Uma linha só de memória e corte quando o mínimo da linha já passa do teto (limite inferior).
+let levPrev = new Int32Array(64);
+let levCur = new Int32Array(64);
+function levenshteinWithin(a: string, b: string, maxDist: number): number {
+  const m = a.length;
+  const k = b.length;
+  if (Math.abs(m - k) > maxDist) return maxDist + 1;
+  if (levPrev.length <= k) {
+    levPrev = new Int32Array((k + 1) * 2);
+    levCur = new Int32Array((k + 1) * 2);
+  }
+  let prev = levPrev;
+  let cur = levCur;
+  for (let j = 0; j <= k; j++) prev[j] = j;
+  for (let i = 1; i <= m; i++) {
+    cur[0] = i;
+    let rowMin = i;
+    const ca = a.charCodeAt(i - 1);
+    for (let j = 1; j <= k; j++) {
+      const cost = ca === b.charCodeAt(j - 1) ? 0 : 1;
+      let v = prev[j - 1] + cost;
+      if (prev[j] + 1 < v) v = prev[j] + 1;
+      if (cur[j - 1] + 1 < v) v = cur[j - 1] + 1;
+      cur[j] = v;
+      if (v < rowMin) rowMin = v;
+    }
+    if (rowMin > maxDist) return maxDist + 1;
+    const t = prev;
+    prev = cur;
+    cur = t;
+  }
+  return prev[k] <= maxDist ? prev[k] : maxDist + 1;
+}
+
+/**
+ * max(Jaro-Winkler, Levenshtein) de dois nomes já normalizados, como as funções públicas.
+ * O valor é exato sempre que o resultado for >= 0,85 (o único caso em que a nota é usada);
+ * abaixo disso garante só que fica abaixo de 0,85.
+ */
 export function normalizedNameSimilarity(a: string, b: string): number {
   let jw = 0;
   if (a && b) {
@@ -877,15 +916,15 @@ export function normalizedNameSimilarity(a: string, b: string): number {
     }
     jw = jaro + prefix * 0.1 * (1 - jaro);
   }
-  let lev: number;
-  if (!a && !b) lev = 1;
-  else if (!a || !b) lev = 0;
-  else {
-    const maxLen = Math.max(a.length, b.length);
-    // Levenshtein não passa de minLen/maxLen: se isso não supera o Jaro-Winkler, não muda o máximo.
-    lev = Math.min(a.length, b.length) / maxLen < jw - 1e-12 ? 0 : 1 - levenshteinDistance(a, b) / maxLen;
-  }
-  return Math.max(jw, lev);
+  if (!a && !b) return Math.max(jw, 1);
+  if (!a || !b) return jw;
+  const maxLen = Math.max(a.length, b.length);
+  // Levenshtein só importa se puder superar o Jaro-Winkler e chegar a 0,85.
+  const floor = Math.max(jw, NAME_SIM_THRESHOLD);
+  const maxDist = Math.floor((1 - floor) * maxLen + 1e-9) + 1;
+  const d = levenshteinWithin(a, b, maxDist);
+  if (d > maxDist) return jw;
+  return Math.max(jw, 1 - d / maxLen);
 }
 
 export function detectDuplicateCompanies(

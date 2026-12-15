@@ -64,13 +64,21 @@ describe('Empresas duplicadas: versão rápida = versão anterior', () => {
     assert.deepEqual(detectDuplicateCompanies(comps), detectDuplicateCompaniesNaive(comps));
   });
 
-  it('normalizedNameSimilarity = max(Jaro-Winkler, Levenshtein) das funções públicas', () => {
+  it('normalizedNameSimilarity = max(Jaro-Winkler, Levenshtein) das funções públicas quando >= 0,85', () => {
     const r = rng(9);
-    for (let t = 0; t < 3000; t++) {
-      const mk = () => Array.from({ length: 1 + Math.floor(r() * 3) }, () => WORDS[Math.floor(r() * WORDS.length)]).join(' ');
+    for (let t = 0; t < 6000; t++) {
+      const mk = () => {
+        const w = Array.from({ length: 1 + Math.floor(r() * 3) }, () => WORDS[Math.floor(r() * WORDS.length)]).join(' ');
+        // erros de digitação: troca/remoção de uma letra
+        if (r() < 0.4 && w.length > 3) { const p = Math.floor(r() * w.length); return w.slice(0, p) + (r() < 0.5 ? '' : 'x') + w.slice(p + 1); }
+        return w;
+      };
       const a = normalizeTextForComparison(normalizeCompanyNameForComparison(mk()));
       const b = normalizeTextForComparison(normalizeCompanyNameForComparison(mk()));
-      assert.equal(normalizedNameSimilarity(a, b), Math.max(jaroWinklerSimilarity(a, b), levenshteinSimilarity(a, b)), a + ' x ' + b);
+      const expected = Math.max(jaroWinklerSimilarity(a, b), levenshteinSimilarity(a, b));
+      const got = normalizedNameSimilarity(a, b);
+      if (expected >= 0.85) assert.equal(got, expected, a + ' x ' + b);
+      else assert.ok(got < 0.85, a + ' x ' + b);
     }
   });
 
