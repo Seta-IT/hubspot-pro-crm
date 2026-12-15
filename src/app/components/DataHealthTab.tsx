@@ -15,6 +15,7 @@ import {
   Users,
   Building2,
   X,
+  Inbox,
 } from 'lucide-react';
 import { Company, Contact, ServiceTicket } from '../../db/types';
 import { ErpOverviewPayload } from './ErpGestaoClickTab';
@@ -26,6 +27,8 @@ import {
 } from '../../modules/data-health/deduplication';
 import { AutoCleanResult, DataHealthSummaryReport } from '../../modules/data-health/health-service';
 import { formatBRL } from './ui-helpers';
+import HubspotPendingPanel from './HubspotPendingPanel';
+import type { HpAccessHint } from '../lib/hubspot-pending-ui';
 
 import { formatPhoneForDisplay } from '../lib/phone-format';
 export interface DuplicatesPayload {
@@ -56,6 +59,8 @@ interface DataHealthTabProps {
   systemScope?: 'crm' | 'erp' | 'chamados' | 'CRM' | 'ERP' | 'CHAMADOS';
   initialScope?: 'CRM' | 'ERP' | 'CHAMADOS';
   onNavigateToErpSection?: (section: string, subId?: string) => void;
+  /** CCE-5: dica de RBAC do painel de pendentes de importação (o servidor sempre decide). */
+  hubspotPendingAccess?: HpAccessHint;
 }
 
 export default function DataHealthTab({
@@ -74,6 +79,7 @@ export default function DataHealthTab({
   systemScope,
   initialScope = 'CRM',
   onNavigateToErpSection,
+  hubspotPendingAccess,
 }: DataHealthTabProps) {
   const resolvedScope = String(systemScope || initialScope || 'CRM').toUpperCase() as
     | 'CRM'
@@ -168,7 +174,7 @@ export default function DataHealthTab({
   };
 
   const [activeIssueTab, setActiveIssueTab] = useState<
-    'DUPLICATES' | 'INCOMPLETE' | 'INVALID' | 'STALE'
+    'DUPLICATES' | 'INCOMPLETE' | 'INVALID' | 'STALE' | 'HUBSPOT_PENDING'
   >('DUPLICATES');
 
   const handleRunAutoClean = async () => {
@@ -904,6 +910,21 @@ export default function DataHealthTab({
           <Clock className="w-4 h-4 text-indigo-500" />
           Obsoletos &gt;90d &amp; Deal Rotting ({summary.staleRecords.length + summary.rottingDeals.length})
         </button>
+
+        {/* CCE-5: fila de empresas do CRM de origem que não entraram sozinhas (carregada sob demanda) */}
+        <button
+          type="button"
+          data-testid="data-health-tab-hubspot-pending"
+          onClick={() => setActiveIssueTab('HUBSPOT_PENDING')}
+          className={`inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-semibold transition ${
+            activeIssueTab === 'HUBSPOT_PENDING'
+              ? 'bg-[#1e293b] text-white shadow-xs'
+              : 'bg-white text-slate-600 border border-slate-200 hover:bg-slate-50'
+          }`}
+        >
+          <Inbox className="w-4 h-4 text-sky-600" />
+          Pendentes de importação
+        </button>
       </div>
 
       {/* TAB 1: DUPLICATES SIDE-BY-SIDE COMPARISON & MERGE */}
@@ -1402,6 +1423,8 @@ export default function DataHealthTab({
       )}
 
       {/* TAB 4: STALE RECORDS (>90 DAYS) & ROTTING DEALS */}
+      {activeIssueTab === 'HUBSPOT_PENDING' && <HubspotPendingPanel access={hubspotPendingAccess} />}
+
       {activeIssueTab === 'STALE' && (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
           <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm space-y-4">
