@@ -194,6 +194,8 @@ import { useErpConfigAccess } from './useErpConfigAccess';
 import GestaoClickCompanyModal from './GestaoClickCompanyModal';
 import { planOpenErpCustomer } from '../lib/open-erp-customer';
 import DataHealthTab from './DataHealthTab';
+import CompanySuggestionModal from './CompanySuggestionModal';
+import type { CompanyChoicePayload, CompanySuggestionItem, CompanySuggestionMode, CompanySummaryItem } from '../lib/company-suggestion-ui';
 import { CrmEmailTemplate, StiHubRbacState, StiHubUserRecord } from '../../db/types';
 import {
   CATALOG_ITEM_EDITOR_FIELDS,
@@ -715,6 +717,66 @@ export default function ErpGestaoClickTab({
   const [selectedProposalId, setSelectedProposalId] = useState<string | null>(null);
   const [openProposalMenuId, setOpenProposalMenuId] = useState<string | null>(null);
   const [creatingCrmDealProposalId, setCreatingCrmDealProposalId] = useState<string | null>(null);
+  // Base principal (15/12): sugestão de empresa do CRM para o negócio do orçamento (nunca automática).
+  const [proposalCompanyChoice, setProposalCompanyChoice] = useState<null | {
+    proposalId: string;
+    code: string;
+    mode: CompanySuggestionMode;
+    current: CompanySummaryItem | null;
+    suggestions: CompanySuggestionItem[];
+    busy: boolean;
+    error: string | null;
+  }>(null);
+
+  /** Depois de salvar/gerar o negócio: sem empresa => sugere; orçamento novo => sugere unificar. */
+  const offerProposalCompanyChoice = async (saved: ErpCommercialProposal, isNew: boolean) => {
+    if (!saved || !saved.id || !saved.dealId) return;
+    if (saved.companyId && !isNew) return;
+    try {
+      const res = await fetch(`/api/erp/proposals/${encodeURIComponent(saved.id)}/company-suggestions`, { cache: 'no-store' });
+      if (!res.ok) return;
+      const j = await res.json().catch(() => null);
+      const data = j?.data;
+      if (!data) return;
+      const suggestions = (data.suggestions || []) as CompanySuggestionItem[];
+      const mode = (data.mode === 'UNIFY' ? 'UNIFY' : 'LINK') as CompanySuggestionMode;
+      if (mode === 'UNIFY' && !suggestions.length) return;
+      setProposalCompanyChoice({
+        proposalId: saved.id,
+        code: showCode(saved),
+        mode,
+        current: (data.company || null) as CompanySummaryItem | null,
+        suggestions,
+        busy: false,
+        error: null,
+      });
+    } catch {
+      // sugestão é opcional: o orçamento e o negócio já foram salvos
+    }
+  };
+
+  const submitProposalCompanyChoice = async (choice: CompanyChoicePayload) => {
+    const cur = proposalCompanyChoice;
+    if (!cur) return;
+    setProposalCompanyChoice({ ...cur, busy: true, error: null });
+    const res = await fetch(`/api/erp/proposals/${encodeURIComponent(cur.proposalId)}/resolve-company`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(choice),
+    }).catch(() => null);
+    const j = res ? await res.json().catch(() => null) : null;
+    if (!res || !res.ok) {
+      const msg = (j && typeof j.error === 'string' && j.error) || (!res ? 'Falha de conexão.' : `Erro ${res.status}.`);
+      setProposalCompanyChoice({ ...cur, busy: false, error: msg });
+      return;
+    }
+    if (j?.data?.proposal) recordUpsertedProposal(j.data.proposal as ErpCommercialProposal);
+    setProposalCompanyChoice(null);
+    const label =
+      choice.action === 'MERGE' ? 'Empresas unificadas' : choice.action === 'USE' ? 'Empresa vinculada' : choice.action === 'CREATE' ? 'Empresa criada' : 'Empresa mantida';
+    onShowToast(`${label} no negócio do orçamento ${cur.code}.`);
+    await onRefresh();
+  };
   const [expandedProposalSubmenu, setExpandedProposalSubmenu] = useState<"IMPRIMIR" | "COMPARTILHAR" | "GERAR" | null>(null);
   const [statusModalProposal, setStatusModalProposal] = useState<ErpCommercialProposal | null>(null);
   const [statusModalSelectedStatus, setStatusModalSelectedStatus] = useState<ErpCommercialProposal["status"]>("RASCUNHO");
@@ -1776,6 +1838,7 @@ export default function ErpGestaoClickTab({
     // A lista em modo tabela não lê o journal: sem isto o POST só aparece depois do refresh.
     rememberProposalOnList(saved, isNew);
     if (crmDeal) recordUpsertedDeal(crmDeal);
+    void offerProposalCompanyChoice(saved, isNew);
     const publicUrl = buildInternalProposalUrl(saved);
     const printUrl = buildInternalProposalUrl(saved, { autoPrint: true });
     setCreatedProposalBanner({
@@ -2082,6 +2145,7 @@ export default function ErpGestaoClickTab({
           ? `Negócio gerado no CRM para o orçamento ${showCode(saved)}. ${warning}`
           : `Negócio gerado no CRM para o orçamento ${showCode(saved)}.`
       );
+      void offerProposalCompanyChoice(saved, true);
     } finally {
       setCreatingCrmDealProposalId(null);
     }
@@ -5742,7 +5806,19 @@ export default function ErpGestaoClickTab({
         <div className="flex-1 p-4 sm:p-6 space-y-5 overflow-x-hidden">
 
           {/* BANNER DE PROPOSTA RECÉM-CRIADA (visualização interna + link assinado p/ o cliente) */}
-          {createdProposalBanner && (
+          {proposalCompanyChoice && (
+        <CompanySuggestionModal
+          mode={proposalCompanyChoice.mode}
+          title={`Empresa do CRM para o negócio do orçamento ${proposalCompanyChoice.code}`}
+          current={proposalCompanyChoice.current}
+          suggestions={proposalCompanyChoice.suggestions}
+          busy={proposalCompanyChoice.busy}
+          error={proposalCompanyChoice.error}
+          onChoose={(choice) => void submitProposalCompanyChoice(choice)}
+          onClose={() => setProposalCompanyChoice(null)}
+        />
+      )}
+      {createdProposalBanner && (
             <div
               role="status"
               className="font-semibold bg-white text-slate-700 rounded-md px-3 py-2 border border-slate-200 flex flex-wrap items-center justify-between gap-2 text-xs"

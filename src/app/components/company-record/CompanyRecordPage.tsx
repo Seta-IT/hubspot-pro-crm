@@ -31,6 +31,7 @@ import AssociationSidePanel from '../AssociationSidePanel';
 import AssociatedRecordsListPanel from '../AssociatedRecordsListPanel';
 import DealInlineProperty from '../DealInlineProperty';
 import CrmRecordAuditHistory from '../CrmRecordAuditHistory';
+import CompanyMergesPanel from './CompanyMergesPanel';
 import { HubSpotCardEmailComposer, HubSpotRecordTasksSection } from '../HubSpotEmailAndTasksPanel';
 import { CrmEmailComposerModal } from '../email/CrmEmailComposerModal';
 import { mailboxApi, type TimelineEmailView } from '../email/mailbox-client';
@@ -619,6 +620,7 @@ export default function CompanyRecordPage(props: CompanyRecordPageProps) {
               </div>
             ) : null}
           </div>
+          <CompanyMergesPanel companyId={data.id} fetcher={f} onShowToast={onShowToast} onChanged={() => void reload()} />
         </aside>
 
         {/* CENTRO */}

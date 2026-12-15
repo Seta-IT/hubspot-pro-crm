@@ -598,6 +598,7 @@ export default function HubSpotProCrmApp() {
     contactId?: string | null;
     companyId?: string | null;
     expectedCloseDate?: string | null;
+    companyResolution?: { action: string; companyId?: string; withCompanyId?: string; confirmMissingCnpj?: boolean };
   }) => {
     const res = await fetch('/api/deals', {
       method: 'POST',
