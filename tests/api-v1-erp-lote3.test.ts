@@ -1396,3 +1396,83 @@ describe('CISO 14/12 (ressalva a): so SUPER_ADMIN confirma/concede escopo perigo
     assert.deepEqual([...(await effectiveDangerousScopes(store, { clientId, userId: ADMIN.uid, requested: ['crm:delete'], isActiveSuperAdmin: inativo }))], []);
   });
 });
+
+describe('CISO 14/12c (medio): chave de API com escopo perigoso conferida no USO (criador SUPER_ADMIN ativo e != dono)', () => {
+  const taskPath = (env: Env) => `/api/v1/crm/tasks/${env.ids.tAna}/delete`;
+  const toolNames = async (env: Env, key: string) =>
+    ((body(await handleMcp(rpc(key, { jsonrpc: '2.0', id: 1, method: 'tools/list' }), env.deps)).result.tools as Array<{ name: string }>) || []).map((t) => t.name);
+  const expectSuspended = (res: Awaited<ReturnType<typeof handleRestV1>>) => {
+    assert.equal(res.status, 403, JSON.stringify(res.body));
+    assert.equal(body(res).code, 'DANGEROUS_KEY_GRANTOR_INVALID');
+  };
+
+  it('criador REBAIXADO: perigosos suspensos na hora (REST, MCP e commit de prepare ja feito); leitura segue; volta se o papel voltar', async () => {
+    const env = makeEnv();
+    const key = await dangerAdminKey(env); // criada por SEC (SUPER_ADMIN), dono ADMIN
+    const p = await prepare(env, key, taskPath(env));
+    assert.equal(p.status, 200, JSON.stringify(p.body));
+    assert.ok((await toolNames(env, key)).includes('crm_tasks_delete_prepare'));
+
+    userRec(env, SEC.uid).roleId = 'GERENTE_COMERCIAL' as never;
+    expectSuspended(await prepare(env, key, taskPath(env)));
+    const c = await commit(env, key, taskPath(env), {}, body(p).data.confirmationToken);
+    assert.notEqual(c.status, 200, 'commit de prepare anterior tambem para');
+    assert.ok(env.repo.listTasks().some((t: any) => t.id === env.ids.tAna), 'nada excluido');
+    const names = await toolNames(env, key);
+    assert.ok(!names.some((n) => n.endsWith('_prepare') || n.endsWith('_commit')), 'perigosos fora do tools/list');
+    const mc = await handleMcp(rpc(key, { jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'crm_tasks_delete_prepare', arguments: { id: env.ids.tAna } } }), env.deps);
+    const r = body(mc);
+    const status = r.result?.content ? JSON.parse(r.result.content[0].text).status : r.error ? 403 : 200;
+    assert.notEqual(status, 200, JSON.stringify(r).slice(0, 300));
+    // escopo nao perigoso da mesma chave continua valendo
+    assert.equal((await get(env, key, '/api/v1/tasks')).status, 200);
+
+    userRec(env, SEC.uid).roleId = 'SUPER_ADMIN' as never;
+    assert.equal((await prepare(env, key, taskPath(env))).status, 200, 'papel restaurado => volta a valer');
+  });
+
+  it('criador DESATIVADO (ou removido do cadastro): perigosos suspensos', async () => {
+    const env = makeEnv();
+    const key = await dangerAdminKey(env);
+    userRec(env, SEC.uid).active = false;
+    expectSuspended(await prepare(env, key, taskPath(env)));
+    assert.equal((await get(env, key, '/api/v1/tasks')).status, 200);
+    userRec(env, SEC.uid).active = true;
+    assert.equal((await prepare(env, key, taskPath(env))).status, 200);
+    // removido do cadastro
+    const rec = userRec(env, SEC.uid);
+    rec.id = 'usr-removido';
+    expectSuspended(await prepare(env, key, taskPath(env)));
+    rec.id = SEC.uid;
+  });
+
+  it('criador IGUAL ao dono (chave legada gravada direto, sem passar pelo IAM): perigosos nunca valem', async () => {
+    const env = makeEnv();
+    const key = await dangerAdminKey(env);
+    for (const k of env.store.keys.values()) if (k.ownerUserId === ADMIN.uid) k.createdByUserId = ADMIN.uid; // ADMIN e SUPER_ADMIN ativo
+    expectSuspended(await prepare(env, key, taskPath(env)));
+    assert.ok(!(await toolNames(env, key)).some((n) => n.endsWith('_prepare')));
+    for (const k of env.store.keys.values()) if (k.ownerUserId === ADMIN.uid) k.createdByUserId = '';
+    expectSuspended(await prepare(env, key, taskPath(env)));
+  });
+
+  it('autenticacao sem cadastro (ou com falha ao ler) => perigosos suspensos (fail-closed); OAuth nao e afetado por esta regra', async () => {
+    const env = makeEnv();
+    const key = await dangerAdminKey(env);
+    const { authenticateBearer, applyApiKeyDangerousGrantor } = await import('../src/modules/integration/auth-context');
+    const base = { channel: 'rest_v1' as const, requestId: 'r', ip: '127.0.0.1', now: new Date() };
+    const noUsers = await authenticateBearer(env.store, `Bearer ${key}`, base);
+    assert.ok(noUsers.ok);
+    if (noUsers.ok) {
+      assert.ok(![...noUsers.ctx.scopes].some((s) => LOTE3_DANGEROUS_SCOPES.has(s)));
+      assert.ok(noUsers.ctx.suspendedDangerousScopes?.has('crm:delete' as never));
+    }
+    const failing = await authenticateBearer(env.store, `Bearer ${key}`, { ...base, listUsers: async () => { throw new Error('banco fora'); } });
+    assert.ok(failing.ok && ![...failing.ctx.scopes].some((s) => LOTE3_DANGEROUS_SCOPES.has(s)));
+    const live = await authenticateBearer(env.store, `Bearer ${key}`, { ...base, listUsers: () => env.deps.createDataPort().listUsers() });
+    assert.ok(live.ok && live.ctx.scopes.has('crm:delete' as never));
+    const oauthCtx = { authType: 'oauth', actorUserId: ADMIN.uid, keyCreatedByUserId: null, scopes: new Set(['crm:delete']) } as never as Parameters<typeof applyApiKeyDangerousGrantor>[0];
+    applyApiKeyDangerousGrantor(oauthCtx, []);
+    assert.ok(oauthCtx.scopes.has('crm:delete' as never));
+  });
+});

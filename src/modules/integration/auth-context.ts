@@ -16,6 +16,8 @@ import {
   type PortfolioScope,
 } from './scopes';
 import type { IntegrationStore } from './store';
+import { LOTE3_DANGEROUS_SCOPES } from './scopes';
+import { apiKeyDangerousGrantorOk, superAdminResolver } from './dangerous-grants';
 import { classifyBearer, sha256Hex } from './tokens';
 
 export type IntegrationChannel = 'rest_v1' | 'mcp';
@@ -34,6 +36,13 @@ export interface AuthContext {
   teamMemberIds: string[];
   /** Rotulo do autor nos registros (timeline, comentarios). */
   actorLabel: string;
+  /** CISO 14/12c: quem criou a chave de API (null no OAuth). */
+  keyCreatedByUserId?: string | null;
+  /**
+   * CISO 14/12c: escopos perigosos da chave SUSPENSOS nesta requisicao porque o criador nao e (mais)
+   * SUPER_ADMIN ativo ou e o proprio dono. Ja foram removidos de `scopes`; ficam aqui so para o erro claro.
+   */
+  suspendedDangerousScopes?: Set<IntegrationScope>;
   requestId: string;
   ip: string;
 }
@@ -45,7 +54,14 @@ export type AuthSuccess = { ok: true; ctx: AuthContext };
 export async function authenticateBearer(
   store: IntegrationStore,
   authorization: string | null | undefined,
-  opts: { channel: IntegrationChannel; requestId: string; ip: string; now: Date }
+  opts: {
+    channel: IntegrationChannel;
+    requestId: string;
+    ip: string;
+    now: Date;
+    /** CISO 14/12c: cadastro vivo para conferir o criador de chave com escopo perigoso (so e lido nesse caso). */
+    listUsers?: () => Promise<IntegrationUser[]>;
+  }
 ): Promise<AuthSuccess | AuthFailure> {
   const bearer = classifyBearer(authorization);
   if (bearer.kind === 'none') {
@@ -62,9 +78,7 @@ export async function authenticateBearer(
     if (key.revokedAt) return { ok: false, status: 401, code: 'TOKEN_REVOKED', title: 'Chave de integracao revogada.' };
     if (key.expiresAt && key.expiresAt <= nowIso) return { ok: false, status: 401, code: 'TOKEN_EXPIRED', title: 'Chave de integracao expirada.' };
     await store.touchApiKey(key.id, nowIso).catch(() => undefined);
-    return {
-      ok: true,
-      ctx: {
+    const ctx: AuthContext = {
         channel: opts.channel,
         authType: 'api_key',
         keyId: key.id,
@@ -76,10 +90,21 @@ export async function authenticateBearer(
         moduleAccess: normalizeModuleAccess(key.moduleAccess),
         teamMemberIds: key.teamMemberIds.slice(0, 200),
         actorLabel: `Integracao API: ${key.name}`.slice(0, 120),
+        keyCreatedByUserId: key.createdByUserId || null,
         requestId: opts.requestId,
         ip: opts.ip,
-      },
     };
+    if ([...ctx.scopes].some((sc) => LOTE3_DANGEROUS_SCOPES.has(sc))) {
+      // Em CADA requisicao: sem cadastro (ou falha ao ler) => suspende os perigosos (fail-closed).
+      let users: IntegrationUser[] = [];
+      try {
+        users = opts.listUsers ? await opts.listUsers() : [];
+      } catch {
+        users = [];
+      }
+      applyApiKeyDangerousGrantor(ctx, users);
+    }
+    return { ok: true, ctx };
   }
   const tok = await store.getTokenByAccessHash(hash);
   if (!tok) return { ok: false, status: 401, code: 'TOKEN_INVALID', title: 'Credencial invalida.' };
@@ -113,7 +138,26 @@ export async function authenticateBearer(
  *  - carteira efetiva = a mais restritiva entre credencial e usuario;
  *  - moduleAccess efetivo = intersecao credencial x usuario.
  */
+/**
+ * CISO 14/12c (medio): chave de API com escopo perigoso so vale se o criador e SUPER_ADMIN ativo no
+ * cadastro ATUAL e diferente do dono. Senao remove os escopos perigosos de ctx.scopes (fail-closed).
+ * Idempotente; OAuth nao passa por aqui (tem a propria reconferencia no IAM).
+ */
+export function applyApiKeyDangerousGrantor(ctx: AuthContext, users: IntegrationUser[]): void {
+  if (ctx.authType !== 'api_key') return;
+  const dangerous = [...ctx.scopes].filter((sc) => LOTE3_DANGEROUS_SCOPES.has(sc));
+  if (!dangerous.length) return;
+  if (apiKeyDangerousGrantorOk({ createdByUserId: ctx.keyCreatedByUserId, ownerUserId: ctx.actorUserId }, superAdminResolver(users))) return;
+  const suspended = ctx.suspendedDangerousScopes ?? new Set<IntegrationScope>();
+  for (const sc of dangerous) {
+    ctx.scopes.delete(sc);
+    suspended.add(sc);
+  }
+  ctx.suspendedDangerousScopes = suspended;
+}
+
 export function applyOwnerCeiling(ctx: AuthContext, users: IntegrationUser[]): AuthFailure | { ok: true; owner: IntegrationUser } {
+  applyApiKeyDangerousGrantor(ctx, users);
   const owner = users.find((u) => u.id === ctx.actorUserId);
   if (!owner || !owner.active) {
     return { ok: false, status: 401, code: 'CREDENTIAL_OWNER_INACTIVE', title: 'O usuario dono desta credencial nao existe ou esta inativo.' };

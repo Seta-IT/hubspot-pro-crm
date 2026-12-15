@@ -3,6 +3,18 @@
 // + guardas transversais: rate-limit distribuido, idempotencia e auditoria.
 // ============================================================================
 import { applyOwnerCeiling, hasScope, type AuthContext } from './auth-context';
+
+/** CISO 14/12c: erro claro quando o escopo perigoso da chave foi suspenso (criador invalido). */
+function suspendedKeyGrant(def: UseCaseDefinition, auth: AuthContext): ExecResult | null {
+  if (auth.authType !== 'api_key' || !auth.suspendedDangerousScopes?.has(def.requiredScope)) return null;
+  return {
+    ok: false,
+    status: 403,
+    code: 'DANGEROUS_KEY_GRANTOR_INVALID',
+    title: 'Escopo perigoso desta chave suspenso: quem a criou nao e mais SUPER_ADMIN ativo ou e o proprio dono. Peca a outro SUPER_ADMIN uma chave nova.',
+    extra: { requiredScope: def.requiredScope },
+  };
+}
 import { buildPortfolioView } from './portfolio';
 import type { IntegrationDeps } from './runtime';
 import type { AuditChannel, AuditAuthType, IntegrationStore } from './store';
@@ -53,6 +65,8 @@ export async function executeUseCase(def: UseCaseDefinition, rawInput: unknown, 
   if (!isUseCaseEnabled(def)) {
     return { ok: false, status: 404, code: 'OPERATION_DISABLED', title: 'Operacao desligada nesta instalacao.' };
   }
+  const suspendedStart = suspendedKeyGrant(def, auth);
+  if (suspendedStart) return suspendedStart;
   if (!hasScope(auth, def.requiredScope)) {
     return { ok: false, status: 403, code: 'SCOPE_INSUFFICIENT', title: `Escopo insuficiente: exige ${def.requiredScope}.`, extra: { requiredScope: def.requiredScope } };
   }
@@ -75,6 +89,8 @@ export async function executeUseCase(def: UseCaseDefinition, rawInput: unknown, 
     const snap = await data.snapshot(def.domain);
     const ceiling = applyOwnerCeiling(auth, snap.users);
     if (!ceiling.ok) return { ok: false, status: ceiling.status, code: ceiling.code, title: ceiling.title };
+    const suspendedExec = suspendedKeyGrant(def, auth);
+    if (suspendedExec) return suspendedExec;
     if (!hasScope(auth, def.requiredScope)) {
       return { ok: false, status: 403, code: 'MODULE_FORBIDDEN', title: `Modulo ${def.requiredModule} nao habilitado para esta credencial ou para o usuario dono.` };
     }
@@ -153,6 +169,8 @@ export async function executeUseCase(def: UseCaseDefinition, rawInput: unknown, 
  * replay poderia devolver resposta apos revogacao de escopo/modulo ou com dono inativo.
  */
 export async function preauthorizeUseCase(def: UseCaseDefinition, auth: AuthContext, deps: IntegrationDeps): Promise<ExecResult | null> {
+  const suspendedEarly = suspendedKeyGrant(def, auth);
+  if (suspendedEarly) return suspendedEarly;
   if (!hasScope(auth, def.requiredScope)) {
     return { ok: false, status: 403, code: 'SCOPE_INSUFFICIENT', title: `Escopo insuficiente: exige ${def.requiredScope}.`, extra: { requiredScope: def.requiredScope } };
   }
@@ -160,6 +178,8 @@ export async function preauthorizeUseCase(def: UseCaseDefinition, auth: AuthCont
     const users = await deps.createDataPort().listUsers();
     const ceiling = applyOwnerCeiling(auth, users);
     if (!ceiling.ok) return { ok: false, status: ceiling.status, code: ceiling.code, title: ceiling.title };
+    const suspendedPre = suspendedKeyGrant(def, auth);
+    if (suspendedPre) return suspendedPre;
     if (!hasScope(auth, def.requiredScope)) {
       return { ok: false, status: 403, code: 'MODULE_FORBIDDEN', title: `Modulo ${def.requiredModule} nao habilitado para esta credencial ou para o usuario dono.` };
     }

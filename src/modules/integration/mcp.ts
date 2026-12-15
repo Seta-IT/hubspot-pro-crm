@@ -196,7 +196,7 @@ export async function handleMcp(req: IntegrationHttpRequest, depsIn?: Integratio
     return problem(405, 'METHOD_NOT_ALLOWED', 'Servidor MCP stateless: use POST com JSON-RPC 2.0.', {}, { Allow: 'POST' });
   }
 
-  const authResult = await authenticateBearer(store, req.headers['authorization'], { channel: 'mcp', requestId, ip: req.ip, now: deps.now() });
+  const authResult = await authenticateBearer(store, req.headers['authorization'], { channel: 'mcp', requestId, ip: req.ip, now: deps.now(), listUsers: () => deps.createDataPort().listUsers() });
   if (!authResult.ok) {
     await audit(store, { requestId, channel: 'mcp', authType: 'none', action: 'mcp:auth', path: req.path, statusCode: authResult.status, ip: req.ip, startedAt, errorCode: authResult.code, now: deps.now() });
     return problem(authResult.status, authResult.code, authResult.title, {}, wwwAuth);

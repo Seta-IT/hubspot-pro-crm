@@ -72,3 +72,22 @@ export async function iamConfirmedDangerousScopes(
 export function superAdminResolver(users: ReadonlyArray<{ id: string; roleId?: string | null; active?: boolean }>): (userId: string) => boolean {
   return (id) => users.some((u) => u.id === id && u.active !== false && u.roleId === 'SUPER_ADMIN');
 }
+
+/**
+ * CISO 14/12c (medio): chave de API com escopo perigoso conferida NO USO (executor e cada requisicao),
+ * como o OAuth confere quem confirmou. Vale so se quem criou a chave e SUPER_ADMIN ativo no cadastro
+ * ATUAL e diferente do dono da chave. Criador rebaixado/desativado/removido ou igual ao dono => os
+ * escopos perigosos da chave deixam de valer (fail-closed); os demais escopos seguem.
+ */
+export function apiKeyDangerousGrantorOk(
+  key: { createdByUserId: string | null | undefined; ownerUserId: string },
+  isActiveSuperAdmin: ((userId: string) => boolean) | null | undefined
+): boolean {
+  const by = String(key.createdByUserId || '');
+  if (!by || by === key.ownerUserId || !isActiveSuperAdmin) return false;
+  try {
+    return isActiveSuperAdmin(by) === true;
+  } catch {
+    return false;
+  }
+}

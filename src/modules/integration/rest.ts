@@ -84,7 +84,7 @@ export async function handleRestV1(req: IntegrationHttpRequest, depsIn?: Integra
     const authz = req.headers['authorization'];
     let auth: AuthContext | null = null;
     if (authz) {
-      const r = await authenticateBearer(store, authz, { channel: 'rest_v1', requestId, ip: req.ip, now: deps.now() });
+      const r = await authenticateBearer(store, authz, { channel: 'rest_v1', requestId, ip: req.ip, now: deps.now(), listUsers: () => deps.createDataPort().listUsers() });
       if (!r.ok) {
         await audit(store, { requestId, channel: 'rest_v1', authType: 'none', action: 'openapi.get', path, statusCode: r.status, ip: req.ip, startedAt, errorCode: r.code, now: deps.now() });
         return withReq(problem(r.status, r.code, r.title, {}, { 'WWW-Authenticate': 'Bearer realm="stihub-api-v1"' }), requestId);
@@ -115,7 +115,7 @@ export async function handleRestV1(req: IntegrationHttpRequest, depsIn?: Integra
   const { route, params } = matched;
   const uc = route.uc;
 
-  const authResult = await authenticateBearer(store, req.headers['authorization'], { channel: 'rest_v1', requestId, ip: req.ip, now: deps.now() });
+  const authResult = await authenticateBearer(store, req.headers['authorization'], { channel: 'rest_v1', requestId, ip: req.ip, now: deps.now(), listUsers: () => deps.createDataPort().listUsers() });
   if (!authResult.ok) {
     await audit(store, { requestId, channel: 'rest_v1', authType: 'none', action: uc.operationId, path, statusCode: authResult.status, ip: req.ip, startedAt, errorCode: authResult.code, now: deps.now() });
     return withReq(problem(authResult.status, authResult.code, authResult.title, {}, { 'WWW-Authenticate': 'Bearer realm="stihub-api-v1"' }), requestId);
