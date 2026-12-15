@@ -29,6 +29,7 @@ export {
   funnelLabelForBudgetType,
 } from './proposal-deal-link';
 import { dealTitleFromProposal } from '../../app/lib/proposal-title';
+import { suggestCompaniesForDeal, type CompanyUnificationSuggestion } from '../crm-base/company-unification';
 
 export type LinkProposalToCrmDealResult = {
   proposal: ErpCommercialProposal;
@@ -39,7 +40,17 @@ export type LinkProposalToCrmDealResult = {
   companyCreated: boolean;
   contactCreated: boolean;
   warnings: string[];
+  /**
+   * Decisão 15/12 (3): sem empresa por id/CNPJ, nada é criado nem casado por nome sozinho.
+   * O negócio nasce sem empresa e estas são as sugestões (nota de confiança) para quem cria
+   * o negócio escolher: usar, unificar ou criar uma nova (POST /api/erp/proposals/:id/resolve-company).
+   */
+  companySuggestions: CompanyUnificationSuggestion[];
+  companyResolutionPending: boolean;
 };
+
+export const CRM_DEAL_COMPANY_PENDING_WARNING =
+  'Empresa do CRM não definida: escolha uma sugestão ou crie uma nova empresa para este negócio.';
 
 export const CRM_DEAL_COMPANY_HIDDEN_WARNING =
   'Empresa já cadastrada para outro responsável; negócio criado sem vínculo de empresa.';
@@ -97,6 +108,9 @@ type ResolveCompanyForProposalResult = {
   company: Company | null;
   created: boolean;
   warning?: string;
+  /** Sem empresa por id/CNPJ: sugestões (nunca aplicadas sozinhas). */
+  suggestions?: CompanyUnificationSuggestion[];
+  pending?: boolean;
   /** Só para detectar contato correspondente; nunca vai para a resposta nem para o deal. */
   matchedHiddenId?: string;
 };
@@ -224,6 +238,8 @@ function bindExistingDealToProposal(
     companyCreated: companyRes.created,
     contactCreated: contactRes.created,
     warnings: nextWarnings,
+    companySuggestions: companyRes.suggestions || [],
+    companyResolutionPending: Boolean(companyRes.pending && !deal.companyId),
   };
 }
 
@@ -244,8 +260,10 @@ export function resolveOrCreateCompanyForProposal(
 ): ResolveCompanyForProposalResult {
   const placeholderCnpj = documentDigits('18.236.120/0001-58');
   const providedDigits = documentDigits(proposal.companyCnpj);
+  // Id de empresa arquivada num merge (alias) resolve para a principal.
+  const byIdOrAlias = proposal.companyId ? repo.getCompanyById(String(proposal.companyId)) : undefined;
   const existing = findCompanyForProposal(repo.listCompanies(), {
-    companyId: proposal.companyId,
+    companyId: byIdOrAlias?.id || proposal.companyId,
     companyCnpj: providedDigits && providedDigits !== placeholderCnpj ? proposal.companyCnpj : undefined,
     companyName: proposal.companyName,
   });
@@ -260,12 +278,34 @@ export function resolveOrCreateCompanyForProposal(
       matchedHiddenId: existing.id,
     };
   }
-  const name = String(proposal.companyName || '').trim() || 'Empresa Cliente B2B';
-  const company = repo.createCompany({
+  // Decisão 15/12 (3): sem id/CNPJ idêntico, nem cria empresa nem casa por nome. Devolve sugestões
+  // (só empresas que a sessão enxerga) e o negócio nasce sem empresa até a confirmação humana.
+  const name = String(proposal.companyName || '').trim();
+  const cnpjForMatch = providedDigits && providedDigits !== placeholderCnpj ? proposal.companyCnpj : null;
+  if (!name && !cnpjForMatch) return { company: null, created: false };
+  const suggestions = suggestCompaniesForDeal({
+    companies: repo.listCompanies(),
+    contacts: repo.listContacts(),
     name,
-    cnpj: proposal.companyCnpj || null,
+    cnpj: cnpjForMatch,
+    contactEmails: proposal.contactEmail ? [String(proposal.contactEmail)] : [],
+    canSee: visibility?.canSeeCompany,
   });
-  return { company, created: true };
+  return { company: null, created: false, suggestions, pending: true };
+}
+
+/**
+ * "Nenhuma (criar uma nova)": cria a empresa da proposta depois da confirmação de quem cria o
+ * negócio. Nasce na base secundária (sem vínculo com o ERP), como manda a regra da base.
+ */
+export function createCompanyForProposalConfirmed(repo: CrmRepository, proposal: ErpCommercialProposal): Company {
+  const placeholderCnpj = documentDigits('18.236.120/0001-58');
+  const digits = documentDigits(proposal.companyCnpj);
+  const name = String(proposal.companyName || '').trim() || 'Empresa Cliente B2B';
+  return repo.createCompany({
+    name,
+    cnpj: digits && digits !== placeholderCnpj ? proposal.companyCnpj || null : null,
+  });
 }
 
 export function resolveOrCreateContactForProposal(
@@ -337,7 +377,11 @@ export function linkProposalToCrmDeal(
     visibility,
     companyRes.matchedHiddenId
   );
-  const warnings = [companyRes.warning, contactRes.warning].filter((w): w is string => Boolean(w));
+  const warnings = [
+    companyRes.warning,
+    contactRes.warning,
+    companyRes.pending ? CRM_DEAL_COMPANY_PENDING_WARNING : undefined,
+  ].filter((w): w is string => Boolean(w));
   const proposalForLink = stripPiiMatchingHiddenRecords(
     proposal,
     repo,
@@ -432,5 +476,7 @@ export function linkProposalToCrmDeal(
     companyCreated: companyRes.created,
     contactCreated: contactRes.created,
     warnings,
+    companySuggestions: companyRes.suggestions || [],
+    companyResolutionPending: Boolean(companyRes.pending),
   };
 }

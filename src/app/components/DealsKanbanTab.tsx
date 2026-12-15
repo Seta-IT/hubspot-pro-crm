@@ -53,6 +53,9 @@ import { SalesHubProToolsStrip } from './MarketingAndSalesHubSuites';
 import PipelineSelect from './PipelineSelect';
 import DealsListView from './DealsListView';
 import ListRefreshButton from './ListRefreshButton';
+import CompanySuggestionModal from './CompanySuggestionModal';
+import { getCompanyBase } from '../../modules/crm-base/company-base';
+import type { CompanyChoicePayload, CompanySuggestionItem, CompanySummaryItem } from '../lib/company-suggestion-ui';
 import { formatPipelineDisplayName } from '../lib/pipeline-display';
 import { displayContactEmail } from '../../modules/data-health/invented-contact-email';
 import {
@@ -148,6 +151,8 @@ interface DealsKanbanTabProps {
     contactId?: string | null;
     companyId?: string | null;
     expectedCloseDate?: string | null;
+    /** Base principal (15/12): escolha de quem cria o negócio (Unificar / Usar sem unificar / Nenhuma). */
+    companyResolution?: CompanyChoicePayload;
   }) => Promise<void>;
   onAddDealNote: (dealId: string, title: string, body: string, activityType?: 'NOTE' | 'CALL' | 'MEETING' | 'EMAIL' | 'TASK') => Promise<void>;
   selectedPipelineId?: string;
@@ -452,6 +457,15 @@ export default function DealsKanbanTab({
   const [newCompanyId, setNewCompanyId] = useState('');
   const [newCloseDate, setNewCloseDate] = useState('');
   const [creating, setCreating] = useState(false);
+  // Base principal (15/12): empresa secundária escolhida => sugere a principal antes de criar.
+  const [companyChoice, setCompanyChoice] = useState<null | {
+    payload: Parameters<DealsKanbanTabProps['onCreateDeal']>[0];
+    current: CompanySummaryItem;
+    suggestions: CompanySuggestionItem[];
+    canMerge: boolean;
+    canCreate: boolean;
+    error: string | null;
+  }>(null);
 
   const openCreateDealModal = (initialStageId?: string) => {
     const targetStageId = initialStageId || stages[0]?.id || 'stage-discovery';
@@ -556,6 +570,55 @@ export default function DealsKanbanTab({
     await handleStageChange(dealId, targetStageId);
   };
 
+  const resetCreateForm = () => {
+    setNewTitle('');
+    setNewValue('150000');
+    setNewMrr('6250');
+    setNewContractMonths('24');
+    setNewContactId('');
+    setNewCompanyId('');
+    setNewCloseDate('');
+    setShowCreateModal(false);
+  };
+
+  /** Empresa secundária: busca a principal correspondente (sugestão nunca é merge). */
+  const findCompanyCounterparts = async (
+    companyId: string
+  ): Promise<{ current: CompanySummaryItem; suggestions: CompanySuggestionItem[]; canMerge: boolean; canCreate: boolean } | null> => {
+    const company = companies.find((c) => c.id === companyId);
+    if (!company || getCompanyBase(company) !== 'SECUNDARIA') return null;
+    try {
+      const res = await fetch('/api/companies/suggestions?companyId=' + encodeURIComponent(companyId), { cache: 'no-store' });
+      if (!res.ok) return null;
+      const json = await res.json().catch(() => null);
+      const suggestions = (json?.data?.suggestions || []) as CompanySuggestionItem[];
+      if (!suggestions.length) return null;
+      return {
+        current: json.data.company as CompanySummaryItem,
+        suggestions,
+        canMerge: json.data.canMerge !== false,
+        canCreate: json.data.canCreate !== false,
+      };
+    } catch {
+      return null; // sem sugestão: segue a criação normal
+    }
+  };
+
+  const submitCompanyChoice = async (choice: CompanyChoicePayload) => {
+    if (!companyChoice) return;
+    setCreating(true);
+    try {
+      await onCreateDeal({ ...companyChoice.payload, companyResolution: choice });
+      setCompanyChoice(null);
+      resetCreateForm();
+    } catch (err) {
+      // O erro aparece só no modal (a página não repete em toast quando há companyResolution).
+      setCompanyChoice((c) => (c ? { ...c, error: err instanceof Error ? err.message : 'Não foi possível criar o negócio.' } : c));
+    } finally {
+      setCreating(false);
+    }
+  };
+
   const handleCreateSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newTitle.trim()) return;
@@ -564,7 +627,7 @@ export default function DealsKanbanTab({
       const months = Math.max(1, Number(newContractMonths) || 24);
       const tcvValue = Number(newValue) || (Number(newMrr) || 0) * months;
       const mrrValue = Number(newMrr) || Math.round(tcvValue / months);
-      await onCreateDeal({
+      const payload: Parameters<DealsKanbanTabProps['onCreateDeal']>[0] = {
         title: newTitle.trim(),
         value: tcvValue,
         mrr: mrrValue,
@@ -577,15 +640,14 @@ export default function DealsKanbanTab({
         contactId: newContactId || null,
         companyId: newCompanyId || null,
         expectedCloseDate: newCloseDate ? new Date(newCloseDate).toISOString() : null,
-      });
-      setNewTitle('');
-      setNewValue('150000');
-      setNewMrr('6250');
-      setNewContractMonths('24');
-      setNewContactId('');
-      setNewCompanyId('');
-      setNewCloseDate('');
-      setShowCreateModal(false);
+      };
+      const counterparts = newCompanyId ? await findCompanyCounterparts(newCompanyId) : null;
+      if (counterparts) {
+        setCompanyChoice({ payload, ...counterparts, error: null });
+        return;
+      }
+      await onCreateDeal(payload);
+      resetCreateForm();
     } finally {
       setCreating(false);
     }
@@ -1822,6 +1884,21 @@ export default function DealsKanbanTab({
         </div>
       )}
 
+      {companyChoice && (
+        <CompanySuggestionModal
+          mode="UNIFY"
+          title="Empresa do novo negócio"
+          current={companyChoice.current}
+          suggestions={companyChoice.suggestions}
+          busy={creating}
+          error={companyChoice.error}
+          canMerge={companyChoice.canMerge}
+          canCreate={companyChoice.canCreate}
+          closeLabel="Voltar ao formulário"
+          onChoose={(choice) => void submitCompanyChoice(choice)}
+          onClose={() => setCompanyChoice(null)}
+        />
+      )}
       {showCreateModal && (
 
         <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">

@@ -49,6 +49,7 @@ export const AUDIT_ACTION_LABEL: Record<CrmRecordAuditAction | string, string> =
   MERGED_INTO: 'Mesclado em outro registro',
   REASSIGN_OWNER: 'Reatribuiu o dono',
   CLEANUP: 'Higienizou',
+  UNMERGE: 'Desfez a mescla',
 };
 
 export function auditActionLabel(action: string): string {

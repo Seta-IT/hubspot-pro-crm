@@ -89,10 +89,11 @@ describe('t226u proposta cria negócio no CRM', () => {
     });
     assert.equal(foundCompany?.id, company.id);
 
+    // Base principal (15/12/2026): casar só pelo nome virou sugestão com confirmação.
     const foundByName = findCompanyForProposal(repo.listCompanies(), {
       companyName: 'acme vinculo ltda',
     });
-    assert.equal(foundByName?.id, company.id);
+    assert.equal(foundByName, undefined);
 
     const foundContact = findContactForProposal(repo.listContacts(), {
       contactEmail: 'ANA.SOUZA.VINCULO@acme-teste.example',
@@ -468,6 +469,16 @@ describe('t226u funil do negócio conforme o tipo da proposta', () => {
       assert.equal(res.status, 201, JSON.stringify(res.body));
       const created = res.body as { data: ErpCommercialProposal; crmDeal: { id: string } };
       assert.equal(repo.getActiveProposalFollowup(created.crmDeal.id) || null, null);
+      // Base principal: empresa nova só com confirmação de quem criou o negócio ("criar uma nova").
+      const resolved = await router.dispatch({
+        method: 'POST',
+        path: `/api/erp/proposals/${created.data.id}/resolve-company`,
+        query: session(repo),
+        body: { action: 'CREATE' },
+      });
+      assert.equal(resolved.status, 200, JSON.stringify(resolved.body));
+      created.data = (resolved.body as { data: { proposal: ErpCommercialProposal } }).data.proposal;
+      assert.ok(created.data.companyId && created.data.contactId);
 
       const send = await router.dispatch({
         method: 'POST',
@@ -661,6 +672,14 @@ describe('t226u CISO B1-B4 escopo e validação no vínculo proposta-negócio', 
       assert.equal(own.status, 201, JSON.stringify(own.body));
       const ownBody = own.body as { data: ErpCommercialProposal; crmDeal: { id: string } };
       assert.ok(ownBody.crmDeal.id);
+      // Base principal: a empresa nova é confirmada por quem criou o negócio.
+      const ownResolved = await router.dispatch({
+        method: 'POST',
+        path: `/api/erp/proposals/${ownBody.data.id}/resolve-company`,
+        query: commercial(repo),
+        body: { action: 'CREATE' },
+      });
+      assert.equal(ownResolved.status, 200, JSON.stringify(ownResolved.body));
       assert.equal(repo.getActiveProposalFollowup(ownBody.crmDeal.id) || null, null);
 
       const outsiderDeal = repo.createDeal({
@@ -854,8 +873,17 @@ describe('t226u CISO B1-B4 escopo e validação no vínculo proposta-negócio', 
     assert.equal((body as { contact?: { email?: string } }).contact, undefined);
 
     assert.ok(body.warning);
-    assert.match(String(body.warning), /Empresa já cadastrada para outro responsável/);
-    assert.match(String(body.warning), /Contato já cadastrado para outro responsável/);
+    // Base principal: sem CNPJ não há casamento por nome; a empresa alheia nem aparece como sugestão.
+    assert.match(String(body.warning), /Empresa do CRM não definida/);
+    assert.equal(raw.includes(hiddenCompany.id), false, raw);
+    const sugg = await router.dispatch({
+      method: 'GET',
+      path: `/api/erp/proposals/${body.data.id}/company-suggestions`,
+      query: commercial(repo),
+    });
+    assert.equal(sugg.status, 200, JSON.stringify(sugg.body));
+    assert.equal(JSON.stringify(sugg.body).includes(hiddenCompany.id), false);
+    assert.equal(JSON.stringify(sugg.body).includes(secretCnpj.replace(/\D+/g, '')), false);
     assert.equal(body.warning?.includes(secretCnpj), false);
     assert.equal(String(body.warning || '').toLowerCase().includes(secretEmail), false);
 
@@ -904,11 +932,29 @@ describe('t226u CISO B1-B4 escopo e validação no vínculo proposta-negócio', 
       warning?: string;
     };
     assert.equal(body.crmDealCreated, true);
-    assert.equal(body.crmDeal.companyId, hiddenCompany.id);
-    assert.equal(body.crmDeal.contactId, hiddenContact.id);
-    assert.equal(body.data.companyId, hiddenCompany.id);
-    assert.equal(body.data.contactId, hiddenContact.id);
-    assert.equal(body.warning || '', '');
+    // Base principal: o nome vira sugestão; quem cria o negócio confirma ("usar sem unificar").
+    assert.equal(body.crmDeal.companyId || null, null);
+    const sugg = await router.dispatch({
+      method: 'GET',
+      path: `/api/erp/proposals/${body.data.id}/company-suggestions`,
+      query: session(repo),
+    });
+    assert.equal(sugg.status, 200, JSON.stringify(sugg.body));
+    const suggestions = (sugg.body as { data: { suggestions: Array<{ companyId: string; note: string }> } }).data.suggestions;
+    assert.equal(suggestions[0]?.companyId, hiddenCompany.id);
+    assert.ok(suggestions[0]?.note);
+    const use = await router.dispatch({
+      method: 'POST',
+      path: `/api/erp/proposals/${body.data.id}/resolve-company`,
+      query: session(repo),
+      body: { action: 'USE', companyId: hiddenCompany.id },
+    });
+    assert.equal(use.status, 200, JSON.stringify(use.body));
+    const after = (use.body as { data: { proposal: ErpCommercialProposal } }).data.proposal;
+    assert.equal(after.companyId, hiddenCompany.id);
+    assert.equal(after.contactId, hiddenContact.id);
+    assert.equal(repo.getDealById(body.crmDeal.id)?.companyId, hiddenCompany.id);
+    assert.equal(repo.getDealById(body.crmDeal.id)?.contactId, hiddenContact.id);
     assert.equal(repo.listCompanies().length, companiesBefore);
     assert.equal(repo.listContacts().length, contactsBefore);
   });

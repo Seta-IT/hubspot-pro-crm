@@ -177,6 +177,7 @@ import { cleanTrashReason, isTicketTrashed } from './setadesk-trash';
 import { assertUniquePipelineMailbox } from '../api/setadesk-pipeline-guards';
 import { omitMaskedTicketOverwrite } from '../app/lib/setadesk-ticket-search';
 import type { SetaDeskPipeline } from './types';
+import type { CrmCompanyAlias, CrmCompanyMergeSnapshot } from './types';
 import {
   CLOSED_CARD_ID_PREFIX,
   applyUnifiedPipelinesMigration,
@@ -1043,6 +1044,8 @@ function snapshotTombstoneIds(
 
 /** Teto do log de auditoria de registros do CRM (mais recentes primeiro). */
 export const CRM_RECORD_AUDIT_MAX = 5000;
+/** Fotos de merge de empresas guardadas para o desfazer (as mais antigas saem primeiro). */
+export const COMPANY_MERGE_SNAPSHOT_MAX = 2000;
 
 export class CrmRepository {
   private state: CrmDatabaseState;
@@ -2384,7 +2387,107 @@ export class CrmRepository {
   }
 
   getCompanyById(id: string): Company | undefined {
+    const direct = this.state.companies.find((c) => c.id === id);
+    if (direct) return direct;
+    // Base principal (15/12): empresa arquivada num merge => alias que aponta para a principal.
+    const primaryId = this.resolveCompanyAliasId(id);
+    return primaryId ? this.state.companies.find((c) => c.id === primaryId) : undefined;
+  }
+
+  /** Empresa só pelo id exato (sem resolver alias). */
+  getCompanyByExactId(id: string): Company | undefined {
     return this.state.companies.find((c) => c.id === id);
+  }
+
+  /** Id da principal para um alias de empresa arquivada (segue a cadeia; null se não for alias). */
+  resolveCompanyAliasId(id: string): string | null {
+    const aliases = this.state.companyAliases;
+    if (!id || !aliases || !aliases.length) return null;
+    let current = id;
+    let resolved: string | null = null;
+    for (let hop = 0; hop < 10; hop++) {
+      const a = aliases.find((x) => x.aliasId === current);
+      if (!a) break;
+      resolved = a.primaryId;
+      current = a.primaryId;
+    }
+    return resolved;
+  }
+
+  listCompanyAliases(): CrmCompanyAlias[] {
+    return [...(this.state.companyAliases || [])];
+  }
+
+  /**
+   * Arquiva a empresa duplicada de um merge como alias da principal (não apaga referências:
+   * o merge já reapontou tudo). Tombstone impede que o journal antigo do navegador a recrie.
+   */
+  archiveCompanyAsAlias(duplicateId: string, primaryId: string, mergeId: string): CrmCompanyAlias | null {
+    const dup = this.state.companies.find((c) => c.id === duplicateId);
+    if (!dup || duplicateId === primaryId) return null;
+    const tombBefore = this.tombstoneIdsOf('companies');
+    this.state.companies = this.state.companies.filter((c) => c.id !== duplicateId);
+    this.recordDeletedSince('companies', tombBefore);
+    const alias: CrmCompanyAlias = {
+      aliasId: dup.id,
+      primaryId,
+      mergeId,
+      archivedAt: new Date().toISOString(),
+      name: dup.name,
+      cnpj: dup.cnpj || null,
+    };
+    const list = (this.state.companyAliases ||= []);
+    const prev = list.findIndex((a) => a.aliasId === dup.id);
+    if (prev >= 0) list.splice(prev, 1);
+    list.push(alias);
+    this.save();
+    return alias;
+  }
+
+  /** Desfazer do merge: devolve a empresa arquivada para a lista e remove o alias/tombstone. */
+  restoreArchivedCompany(company: Company): Company {
+    if (this.state.companies.some((c) => c.id === company.id)) {
+      throw new Error(`Empresa ${company.id} já existe na base.`);
+    }
+    this.state.companyAliases = (this.state.companyAliases || []).filter((a) => a.aliasId !== company.id);
+    const bucket = this.state.recordTombstones?.companies;
+    if (bucket && Object.prototype.hasOwnProperty.call(bucket, company.id)) delete bucket[company.id];
+    const restored: Company = { ...company, updatedAt: new Date().toISOString() };
+    this.state.companies.unshift(restored);
+    this.save();
+    return restored;
+  }
+
+  /** Fotos de merge de empresas, mais recentes primeiro (filtro opcional por empresa). */
+  listCompanyMergeSnapshots(filter: { companyId?: string; status?: 'ACTIVE' | 'UNDONE' } = {}): CrmCompanyMergeSnapshot[] {
+    const all = this.state.companyMergeSnapshots || [];
+    return all.filter(
+      (s) =>
+        (!filter.companyId || s.keptId === filter.companyId || s.mergedId === filter.companyId) &&
+        (!filter.status || s.status === filter.status)
+    );
+  }
+
+  getCompanyMergeSnapshot(id: string): CrmCompanyMergeSnapshot | undefined {
+    return (this.state.companyMergeSnapshots || []).find((s) => s.id === id);
+  }
+
+  appendCompanyMergeSnapshot(snapshot: CrmCompanyMergeSnapshot): CrmCompanyMergeSnapshot {
+    const list = (this.state.companyMergeSnapshots ||= []);
+    list.unshift(snapshot);
+    if (list.length > COMPANY_MERGE_SNAPSHOT_MAX) list.length = COMPANY_MERGE_SNAPSHOT_MAX;
+    this.save();
+    return snapshot;
+  }
+
+  markCompanyMergeUndone(id: string, by: string): CrmCompanyMergeSnapshot | undefined {
+    const s = (this.state.companyMergeSnapshots || []).find((x) => x.id === id);
+    if (!s) return undefined;
+    s.status = 'UNDONE';
+    s.undoneAt = new Date().toISOString();
+    s.undoneBy = by;
+    this.save();
+    return s;
   }
 
   createCompany(input: Partial<Company> & { name: string }): Company {

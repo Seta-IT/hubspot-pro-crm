@@ -4661,7 +4661,7 @@ describe('17. Regra Fiscal de CNPJ (sem merge entre CNPJs distintos) ', () => {
       String(cb!.cnpj).replace(/\D/g, '')
     );
     // Seed TOTVS (mesmo CNPJ) continua sendo unificada normalmente
-    assert.ok(!repo.getCompanyById('comp-totvs-dup'));
+    assert.ok(!repo.getCompanyByExactId('comp-totvs-dup'));
   });
 });
 
@@ -4722,7 +4722,9 @@ describe('18. Merge de empresas sem CNPJ (manual com confirmação) e auditoria 
       entityType: 'COMPANY', primaryId: a.data.id, duplicateId: b.data.id, confirmMissingCnpj: true,
     });
     assert.equal(ok.status, 200);
-    assert.equal(repo.getCompanyById(b.data.id), undefined);
+    // Base principal: a duplicada vira apelido (alias) da principal, para o desfazer.
+    assert.equal(repo.getCompanyByExactId(b.data.id), undefined);
+    assert.equal(repo.getCompanyById(b.data.id)?.id, a.data.id);
     const audit = await dispatch(router, 'GET', '/api/data-health/audit', undefined, { entityType: 'COMPANY', entityId: b.data.id, action: 'MERGE' });
     const entry = (audit.body as { data: Array<{ metadata: Record<string, unknown> }> }).data[0];
     assert.ok(entry);
