@@ -2357,9 +2357,10 @@ export default function HubSpotProCrmApp() {
           STI-HUB CLEAN CONTEXTUAL SUB-HEADER (ISOLADO POR SISTEMA: CRM | ERP | CHAMADOS)
       ==================================================================== */}
       <div className="bg-white border-b border-[#cbd6e2] px-3 sm:px-6 py-2 shadow-2xs">
-        <div className="max-w-[1680px] mx-auto flex flex-col lg:flex-row lg:items-center justify-between gap-2">
-          {/* Left Breadcrumb & Strictly Scoped Clickable Badges */}
-          <div className="flex flex-wrap items-center gap-2">
+        <div className="max-w-[1680px] mx-auto flex flex-col lg:flex-row lg:items-center justify-between gap-2 xl:min-h-[32px]">
+          {/* Left Breadcrumb & Strictly Scoped Clickable Badges.
+              A partir de 1280px fica numa linha só: a altura do cabeçalho não muda entre as telas. */}
+          <div className="flex flex-wrap xl:flex-nowrap items-center gap-2 min-w-0 xl:overflow-hidden [&>*]:shrink-0 [&>*]:whitespace-nowrap">
             <div className="flex items-center gap-1.5 text-xs text-[#516f90] font-semibold mr-1">
               <button
                 type="button"
@@ -2421,7 +2422,8 @@ export default function HubSpotProCrmApp() {
                     setLastCrmSubModule("DATA_HEALTH");
                     setActiveModule("DATA_HEALTH");
                   }}
-                  className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-[4px] bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 text-[11px] font-semibold cursor-pointer transition"
+                  title="Data Health do CRM (também no botão Saúde CRM do topo)"
+                  className="inline-flex xl:hidden min-[1400px]:inline-flex items-center gap-1 px-2.5 py-0.5 rounded-[4px] bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 text-[11px] font-semibold cursor-pointer transition"
                 >
                   Data Health CRM: {healthSummary?.globalHealthScore ?? 92}%
                 </button>
@@ -2498,7 +2500,7 @@ export default function HubSpotProCrmApp() {
           </div>
 
           {/* Right Action Bar Strictly Scoped to the Active System */}
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap xl:flex-nowrap items-center gap-2 xl:shrink-0 [&>*]:whitespace-nowrap">
             {isCrmActive && (
               <>
                 {activeModule !== "DEALS_KANBAN" && (
@@ -2511,7 +2513,7 @@ export default function HubSpotProCrmApp() {
                       setSelectedPipelineId(e.target.value);
                       setActiveModule("DEALS_KANBAN");
                     }}
-                    className="bg-transparent text-xs text-slate-800 focus:outline-none cursor-pointer"
+                    className="bg-transparent text-xs text-slate-800 focus:outline-none cursor-pointer max-w-[190px] truncate"
                   >
                     {pipelines.map((p) => (
                       <option key={p.id} value={p.id} className="text-[#33475b]">
