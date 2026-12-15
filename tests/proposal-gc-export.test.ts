@@ -11,6 +11,7 @@ import {
   buildGcOrcamentoPayload,
   avisosPagamentoDoPayload,
   validarValoresGc,
+  gcHojeSaoPaulo,
   flushProposalGcExportQueue,
   gcExportBackoffMs,
   mapProposalStatusToGcSituacao,
@@ -118,7 +119,9 @@ function proposal(partial: Partial<ErpCommercialProposal> & { id: string }): Erp
       { number: 1, dueDate: '2026-12-28', amount: 227.5, paymentMethod: 'Boleto' },
       { number: 2, dueDate: '2027-01-27', amount: 227.5, paymentMethod: 'Boleto', notes: 'segunda' },
     ],
-    monthlyRecurringTotal: 0,
+    monthlyRecurringTotal: partial.monthlyRecurringTotal ?? 0,
+    budgetType: partial.budgetType,
+    setupFee: partial.setupFee,
     oneTimeSetupTotal: 375,
     totalContractValue: 455,
     createdAt: partial.createdAt || '2026-12-10T12:00:00.000Z',
@@ -1124,6 +1127,8 @@ test('GC: condição a_vista/parcelado, situacao_id e parcelas a partir do 1º v
     code: '4731',
     status: 'ENVIADA',
     contractMonths: 24,
+    budgetType: 'LOCACAO',
+    monthlyRecurringTotal: 45,
     paymentCondition: 'Boleto • 24 mensalidades • 1º vencimento 12/12/2026',
     billingFirstDueDate: '2026-12-12',
     shippingCost: 80,
@@ -1151,13 +1156,13 @@ test('GC: condição a_vista/parcelado, situacao_id e parcelas a partir do 1º v
   assert.equal(pags[1].pagamento.data_vencimento, '2027-01-12');
   assert.equal(pags[0].pagamento.forma_pagamento_id, '6321209');
   const soma = pags.reduce((acc, x) => acc + Number(x.pagamento.valor), 0);
-  assert.equal(Math.round(soma * 100) / 100, 125);
+  assert.equal(Math.round(soma * 100) / 100, 45 * 24 + 80);
   assert.match(String(payload.observacoes), /Condição de pagamento: Boleto • 24 mensalidades/);
   assert.equal(String(payload.observacoes).includes('STI-hub ref'), false);
   assert.equal(payload.observacoes_interna, '[STI-hub ref: prop-1795808074691-0035da]');
 });
 
-test('GC: à vista com vencimento no texto vira uma parcela; sem data não inventa parcela', () => {
+test('GC: à vista com vencimento no texto vira uma parcela; sem data vence 30 dias após a gravação', () => {
   const a = buildGcOrcamentoPayload(
     proposal({ id: 'prop-4747', code: '4747', status: 'ENVIADA', contractMonths: 1, paymentCondition: 'À Vista (Boleto) — Vencimento 2026-12-25', installments: [] }),
     { clienteId: '55' }
@@ -1167,11 +1172,11 @@ test('GC: à vista com vencimento no texto vira uma parcela; sem data não inven
   assert.equal((a.pagamentos as Array<{ pagamento: Record<string, unknown> }>)[0].pagamento.data_vencimento, '2026-12-25');
   const b = buildGcOrcamentoPayload(
     proposal({ id: 'prop-4705', code: '4705', status: 'ENVIADA', contractMonths: 1, paymentCondition: '30 dias — PIX ou Boleto', installments: [] }),
-    { clienteId: '55' }
+    { clienteId: '55', dataGravacao: '2026-12-15' }
   );
   assert.equal(b.condicao_pagamento, 'a_vista');
-  assert.equal(b.numero_parcelas, 0);
-  assert.deepEqual(b.pagamentos, []);
+  assert.equal(b.numero_parcelas, 1);
+  assert.equal((b.pagamentos as Array<{ pagamento: Record<string, unknown> }>)[0].pagamento.data_vencimento, '2027-01-14');
   assert.equal(b.forma_pagamento_id, '6321209');
   const c = buildGcOrcamentoPayload(proposal({ id: 'prop-r', status: 'RASCUNHO' }), { clienteId: '55' });
   assert.equal(c.situacao_id, '1406913');
@@ -1214,6 +1219,8 @@ function proposta4731(extra: Partial<ErpCommercialProposal> = {}): ErpCommercial
     code: '4731',
     status: 'ENVIADA',
     contractMonths: 24,
+    budgetType: 'LOCACAO',
+    monthlyRecurringTotal: 45,
     paymentCondition: 'Boleto • 24 mensalidades • 1º vencimento 12/12/2026',
     billingFirstDueDate: '2026-12-12',
     shippingCost: 80,
@@ -1427,7 +1434,59 @@ test('CISO rev2: datas inexistentes caem para à vista sem pagamentos, com aviso
 
   const semData = buildGcOrcamentoPayload(
     proposta4731({ billingFirstDueDate: undefined, paymentCondition: 'Mensalidade via boleto bancário' }),
-    { clienteId: '41979068' }
+    { clienteId: '41979068', dataGravacao: '2026-12-15' }
   );
-  assert.deepEqual(avisosPagamentoDoPayload(semData), []);
+  assert.match(avisosPagamentoDoPayload(semData).join(' '), /sem_vencimento_na_proposta/);
+  assert.equal(semData.data_primeira_parcela, '2027-01-14');
+});
+
+test('Marcéllo: locação tem contractMonths parcelas iguais à mensalidade, com frete e setup na 1ª', () => {
+  const p = proposta4731({ setupFee: 10 });
+  const payload = buildGcOrcamentoPayload(p, { clienteId: '41979068', dataGravacao: '2026-12-15' });
+  const pags = payload.pagamentos as Array<{ pagamento: Record<string, unknown> }>;
+  assert.equal(payload.condicao_pagamento, 'parcelado');
+  assert.equal(pags.length, 24);
+  assert.equal(payload.numero_parcelas, 24);
+  assert.equal(pags[0].pagamento.data_vencimento, '2026-12-12');
+  assert.equal(pags[0].pagamento.valor, 45 + 80 + 10);
+  assert.equal(pags[1].pagamento.valor, 45);
+  assert.equal(pags[23].pagamento.valor, 45);
+  assert.equal(pags[23].pagamento.data_vencimento, '2028-11-12');
+  const soma = Math.round(pags.reduce((acc, x) => acc + Number(x.pagamento.valor), 0) * 100) / 100;
+  assert.equal(soma, 45 * 24 + 80 + 10);
+  assert.deepEqual(avisosPagamentoDoPayload(payload), []);
+});
+
+test('Marcéllo: sem vencimento, locação gera parcelas mensais a partir da gravação + 30 dias', () => {
+  const payload = buildGcOrcamentoPayload(
+    proposta4731({ billingFirstDueDate: undefined, paymentCondition: 'Mensalidade via boleto bancário' }),
+    { clienteId: '41979068', dataGravacao: '2026-12-15' }
+  );
+  const pags = payload.pagamentos as Array<{ pagamento: Record<string, unknown> }>;
+  assert.equal(pags.length, 24);
+  assert.equal(pags[0].pagamento.data_vencimento, '2027-01-14');
+  assert.equal(pags[1].pagamento.data_vencimento, '2027-02-14');
+  assert.equal(pags[0].pagamento.valor, 125);
+  assert.equal(pags[1].pagamento.valor, 45);
+  assert.match(avisosPagamentoDoPayload(payload).join(' '), /sem_vencimento_na_proposta/);
+});
+
+test('Marcéllo: sem vencimento e sem forma de pagamento inferida, gera a parcela e avisa', () => {
+  const payload = buildGcOrcamentoPayload(
+    proposal({ id: 'prop-semforma', code: '4790', status: 'ENVIADA', contractMonths: 1, paymentCondition: 'a_vista • Validade 7 dias', installments: [] }),
+    { clienteId: '55', dataGravacao: '2026-12-15' }
+  );
+  const pags = payload.pagamentos as Array<{ pagamento: Record<string, unknown> }>;
+  assert.equal(pags.length, 1);
+  assert.equal(pags[0].pagamento.data_vencimento, '2027-01-14');
+  assert.equal(pags[0].pagamento.forma_pagamento_id, undefined);
+  assert.match(avisosPagamentoDoPayload(payload).join(' '), /forma_pagamento_nao_inferida/);
+});
+
+test('Marcéllo: locação sem mensalidade válida cai para à vista com aviso; gcHojeSaoPaulo usa o fuso de São Paulo', () => {
+  const payload = buildGcOrcamentoPayload(proposta4731({ monthlyRecurringTotal: 0 }), { clienteId: '41979068' });
+  assert.equal(payload.condicao_pagamento, 'a_vista');
+  assert.deepEqual(payload.pagamentos, []);
+  assert.match(avisosPagamentoDoPayload(payload).join(' '), /mensalidade_invalida/);
+  assert.equal(gcHojeSaoPaulo(new Date('2026-12-16T01:30:00Z')), '2026-12-15');
 });
