@@ -1645,3 +1645,27 @@ test('Aviso quando a mensalidade difere da soma dos itens recorrentes', () => {
   const payload = buildGcOrcamentoPayload(proposta4731({ monthlyRecurringTotal: 50 }), { clienteId: '41979068' });
   assert.match(avisosPagamentoDoPayload(payload).join(' '), /mensalidade_diferente_dos_itens_recorrentes/);
 });
+
+test('--sem-texto-recebimento: omite a frase do recebimento e mantém o aviso de vencimento pendente', () => {
+  const args = parseGcExportCliArgs(['--dry-run', '--sem-texto-recebimento', '4738,4739']);
+  assert.equal(args.error, null);
+  assert.deepEqual([...args.semTextoRecebimento].sort(), ['4738', '4739']);
+  assert.ok(parseGcExportCliArgs(['--sem-texto-recebimento']).error);
+  const licenca = proposal({
+    id: 'prop-4738', code: '4738', status: 'ENVIADA', contractMonths: 1,
+    paymentCondition: 'Boleto / PIX Corporativo — Vencimento dia 10', installments: [],
+    commercialNotes: 'Licenças', technicalClauses: '',
+  });
+  const com = buildGcOrcamentoPayload(licenca, { clienteId: '55' });
+  assert.match(String(com.observacoes), /1ª parcela 30 dias após o recebimento do equipamento/);
+  const sem = buildGcOrcamentoPayload(licenca, { clienteId: '55', omitirTextoRecebimento: true });
+  assert.deepEqual(sem.pagamentos, []);
+  assert.equal(String(sem.observacoes).includes('recebimento do equipamento'), false);
+  assert.match(String(sem.observacoes), /Condição de pagamento: Boleto \/ PIX Corporativo — Vencimento dia 10/);
+  assert.match(avisosPagamentoDoPayload(sem).join(' '), /vencimento_pendente_recebimento/);
+  assert.match(avisosPagamentoDoPayload(sem).join(' '), /texto_recebimento_omitido/);
+  // Com vencimento explícito a opção não muda nada.
+  const comData = buildGcOrcamentoPayload(proposta4731(), { clienteId: '41979068', omitirTextoRecebimento: true });
+  assert.equal(pagsDe(comData).length, 24);
+  assert.deepEqual(avisosPagamentoDoPayload(comData), []);
+});
