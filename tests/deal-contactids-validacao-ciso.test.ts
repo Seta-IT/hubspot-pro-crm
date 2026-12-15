@@ -116,13 +116,14 @@ describe('contactIds de negócio: validação, visibilidade e auditoria (POST/PA
     assert.equal(s.repo.getDealById(d.id)!.contactIds, undefined);
   });
 
-  it('403: contato fora da carteira ou sem permissão de ver contatos', async () => {
+  it('404: contato fora da carteira (igual a inexistente); 403: sem permissão de ver contatos', async () => {
     const s = setup();
     const r = await s.call('POST', '/api/deals', s.A.token, { title: 'X', value: 1, contactIds: [s.cA1.id, s.cB.id] });
-    assert.equal(r.status, 403, JSON.stringify(r.body));
+    assert.equal(r.status, 404, JSON.stringify(r.body));
     const d = s.repo.createDeal({ title: 'Base', value: 1, ownerId: s.A.u.id, ownerName: 'Vend A CID' });
     const r2 = await s.call('PATCH', `/api/deals/${d.id}`, s.A.token, { contactIds: [s.cB.id] });
-    assert.equal(r2.status, 403);
+    assert.equal(r2.status, 404);
+    assert.equal((r2.body as any).code, 'DEAL_CONTACT_NOT_FOUND');
     const r3 = await s.call('POST', '/api/deals', s.NoContacts.token, { title: 'X', value: 1, contactIds: [s.cA1.id] });
     assert.equal(r3.status, 403, JSON.stringify(r3.body));
     const ok = await s.call('POST', '/api/deals', s.Adm.token, { title: 'Admin', value: 1, contactIds: [s.cB.id] });

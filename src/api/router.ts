@@ -4397,12 +4397,13 @@ export class CrmApiRouter {
     const toCheck = Array.from(new Set([...(primary ? [primary] : []), ...list]));
     if (toCheck.length) {
       const perm = this.sessionCrmItemPermission(query, ctx, 'crm.contacts');
+      if (!perm.view) {
+        return { ok: false, status: 403, body: { error: 'Seu perfil não tem permissão para ver contatos.', code: 'DEAL_CONTACT_FORBIDDEN' } };
+      }
       for (const cid of toCheck) {
-        if (!this.repo.getContactById(cid)) {
+        // Fora da carteira responde igual a inexistente (404), como no GET de contato.
+        if (!this.repo.getContactById(cid) || !this.sessionCanSeeCrmRecord(query, ctx, { contactId: cid })) {
           return { ok: false, status: 404, body: { error: 'Contato não encontrado.', code: 'DEAL_CONTACT_NOT_FOUND' } };
-        }
-        if (!perm.view || !this.sessionCanSeeCrmRecord(query, ctx, { contactId: cid })) {
-          return { ok: false, status: 403, body: { error: 'Contato fora do seu acesso.', code: 'DEAL_CONTACT_FORBIDDEN' } };
         }
       }
     }
