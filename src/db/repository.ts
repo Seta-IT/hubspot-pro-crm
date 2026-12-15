@@ -1748,6 +1748,12 @@ export class CrmRepository {
       ? dealsIncomingRaw.flatMap((d) => {
           if (!d || typeof d !== 'object' || typeof d.id !== 'string') return [];
           const current = this.state.deals.find((x) => x.id === d.id);
+          // CISO PR #115: o journal do navegador nunca grava contactIds/contactId. Existente mantém os
+          // valores do servidor (a chave sai do item, o merge preserva o gravado); novo nasce sem eles.
+          // Só POST/PATCH /api/deals alteram esses campos, com validação e visibilidade.
+          d = { ...d };
+          delete (d as unknown as Record<string, unknown>).contactIds;
+          delete (d as unknown as Record<string, unknown>).contactId;
           if (!current) {
             if (d.id.trim().toLowerCase().startsWith(CLOSED_CARD_ID_PREFIX)) return [];
             // Negócio novo pelo journal não nasce no funil Negócios Fechados (só o servidor abre card).
