@@ -16,6 +16,7 @@ import { getRepository } from './repository';
 import { applySetaDeskMigrations } from './setadesk-schema';
 import { applyAssistenteMigrations } from '../modules/assistente/conversas-store';
 import { ensureErpAuxListsSchema } from '../modules/erp/aux-lists-store';
+import { ensureHubspotPendingSchema } from '../modules/data-health/hubspot-pending-store';
 import { ensureProposalNoteDefaultsSchema } from '../modules/erp/proposal-note-defaults-store';
 import { ensureErpTablesSchema } from './erp-tables-registry';
 
@@ -65,6 +66,8 @@ async function main() {
   console.log(`      SetaDesk: ${setaDeskApplied.length ? setaDeskApplied.join(', ') : 'esquema ja atualizado'}`);
   await ensureErpAuxListsSchema(pool);
   console.log('      Listas auxiliares (centro de custo e plano de contas): tabela e seed prontos');
+  await ensureHubspotPendingSchema(pool);
+  console.log('      Fila de pendentes do HubSpot (crm_hubspot_pending_companies, CCE-5): tabela pronta (vazia até a carga)');
   await ensureProposalNoteDefaultsSchema(pool);
   console.log('      Observações padrão da proposta: tabela e seed prontos');
   await ensureCrmDealProposalUniqueIndex(pool);

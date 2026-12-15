@@ -286,6 +286,7 @@ import { diffGestaoClickConfig, parseGestaoClickConfigPatch, toGestaoClickConfig
 import { pickRentalContractPatch } from './contract-patch-guard';
 import { handleAuxListsRoute, isAuxListsRoute } from './aux-lists-routes';
 import { handleContactFieldListsRoute, isContactFieldListsRoute } from './contact-field-lists-routes';
+import { handleHubspotPendingRoute, isHubspotPendingMutation, isHubspotPendingRoute } from './hubspot-pending-routes';
 import { handleProposalNoteDefaultsRoute, isProposalNoteDefaultsRoute } from './proposal-note-defaults-routes';
 import { applyProposalCommercialNotesDefault, proposalNoteDefaultTypeKey } from '../app/lib/proposal-note-defaults';
 import { loadProposalNoteDefaults } from '../modules/erp/proposal-note-defaults-store';
@@ -8344,10 +8345,12 @@ export class CrmApiRouter {
         }
 
         if (
-          (cleanPath === "/api/data-health/merge" ||
+          (((cleanPath === "/api/data-health/merge" ||
             cleanPath === "/api/companies/merge" ||
             cleanPath === "/api/data-health/auto-clean") &&
-          method === "POST"
+          method === "POST") ||
+            // CCE-5: aprovar/criar/rejeitar/pular no painel de pendentes do HubSpot = alçada de mesclar
+            isHubspotPendingMutation(method, cleanPath))
         ) {
           if (
             !resolvedSession.crmPermissions.canMergeCrmRecords &&
@@ -9631,6 +9634,28 @@ export class CrmApiRouter {
       // ======================================================================
       // DATA HEALTH (/api/data-health/summary, /duplicates, /merge, /auto-clean)
       // ======================================================================
+      // CCE-5: painel de empresas pendentes do HubSpot (sem CNPJ, CNPJ repetido, conflito, inválido).
+      // Sessão 2FA + módulo CRM; a fila é da base inteira => só admin ou escopo TODOS (como o auto-clean).
+      if (isHubspotPendingRoute(cleanPath)) {
+        const hspGuard = this.crmActivityRowGuard(query, ctx, {});
+        if (!hspGuard.ok) return { status: hspGuard.status, body: hspGuard.body, headers: this.noStoreHeaders() };
+        if (hspGuard.restricted) {
+          return {
+            status: 403,
+            headers: this.noStoreHeaders(),
+            body: { error: 'Seu perfil não pode revisar as empresas pendentes do HubSpot (base inteira).', code: 'CRM_HUBSPOT_PENDING_FORBIDDEN' },
+          };
+        }
+        return handleHubspotPendingRoute(
+          this.repo,
+          method,
+          cleanPath,
+          query,
+          (body && typeof body === 'object' ? body : {}) as Record<string, unknown>,
+          this.sessionAuditActor(query)
+        );
+      }
+
       if (cleanPath === '/api/data-health/summary' && method === 'GET') {
         const summary = this.healthService.generateHealthSummary(this.repo);
         return { status: 200, body: { data: summary } };
