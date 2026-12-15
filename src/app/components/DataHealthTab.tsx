@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   ShieldCheck,
   Sparkles,
@@ -79,6 +79,39 @@ export default function DataHealthTab({
     | 'CRM'
     | 'ERP'
     | 'CHAMADOS';
+  // CCE-2: o bootstrap traz só os totais de duplicados (deferred). Os pares são buscados aqui,
+  // em páginas de GET /api/data-health/duplicates, quando a tela abre.
+  const [loadedDuplicates, setLoadedDuplicates] = useState<DuplicatesPayload | null>(null);
+  const deferredDuplicates = Boolean((duplicates as (DuplicatesPayload & { deferred?: boolean }) | null | undefined)?.deferred);
+  useEffect(() => {
+    if (!deferredDuplicates) return;
+    let cancelled = false;
+    (async () => {
+      const contactDuplicates: DuplicatesPayload['contactDuplicates'] = [];
+      const companyDuplicates: DuplicatesPayload['companyDuplicates'] = [];
+      let totalDuplicates = 0;
+      const pageSize = 200;
+      for (let offset = 0, pages = 0; pages < 500; pages += 1, offset += pageSize) {
+        const res = await fetch(`/api/data-health/duplicates?limit=${pageSize}&offset=${offset}`, { cache: 'no-store' });
+        if (!res.ok) return;
+        const json = await res.json();
+        const d = (json?.data || {}) as DuplicatesPayload & { contactDuplicatesTotal?: number; companyDuplicatesTotal?: number };
+        contactDuplicates.push(...(d.contactDuplicates || []));
+        companyDuplicates.push(...(d.companyDuplicates || []));
+        totalDuplicates = d.totalDuplicates ?? contactDuplicates.length + companyDuplicates.length;
+        const cTotal = d.contactDuplicatesTotal ?? contactDuplicates.length;
+        const kTotal = d.companyDuplicatesTotal ?? companyDuplicates.length;
+        if (contactDuplicates.length >= cTotal && companyDuplicates.length >= kTotal) break;
+        if ((d.contactDuplicates || []).length === 0 && (d.companyDuplicates || []).length === 0) break;
+      }
+      if (!cancelled) setLoadedDuplicates({ contactDuplicates, companyDuplicates, totalDuplicates });
+    })().catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [deferredDuplicates, duplicates]);
+  if (deferredDuplicates) duplicates = loadedDuplicates;
+
   const [mergingKey, setMergingKey] = useState<string | null>(null);
   const [cleaning, setCleaning] = useState(false);
   const [autoCleanReport, setAutoCleanReport] = useState<AutoCleanResult | null>(null);

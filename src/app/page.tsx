@@ -111,6 +111,7 @@ import {
   recordUpsertedTicket,
   recordUpsertedWorkflow,
 } from './lib/durable-storage';
+import { attachCompaniesToContacts, fetchAllContactPages } from './lib/contacts-pages';
 import { TICKET_TRASH_TOAST } from './lib/setadesk-trash-copy';
 
 import {
@@ -291,12 +292,19 @@ export default function HubSpotProCrmApp() {
           if (d.aiReport) setAiReport(d.aiReport);
           if (d.pipelines) setPipelines(d.pipelines);
           const mergedCompanies = mergeCompaniesWithJournal(d.companies || []);
-          const mergedContacts = mergeContactsWithJournal(d.contacts || [], mergedCompanies);
+          // CCE-2: o bootstrap não traz mais contatos; carrega em páginas de GET /api/contacts.
+          const contactsLoaded = await fetchAllContactPages();
+          const mergedContacts = contactsLoaded.ok
+            ? mergeContactsWithJournal(
+                attachCompaniesToContacts(contactsLoaded.data, mergedCompanies) as EnrichedContactItem[],
+                mergedCompanies
+              )
+            : null;
           const mergedDeals = mergeDealsWithJournal(d.deals || []);
           const mergedTickets = mergeTicketsWithJournal(d.tickets || []);
 
           setCompanies(mergedCompanies);
-          setContacts(mergedContacts);
+          if (mergedContacts) setContacts(mergedContacts);
           setDeals(mergedDeals);
           if (d.dealsForecast) setDealsForecast(d.dealsForecast);
           if (d.healthSummary) setHealthSummary(d.healthSummary);
@@ -363,17 +371,21 @@ export default function HubSpotProCrmApp() {
       }
       return true;
     }
+    if (key === 'contacts') {
+      const pages = await fetchAllContactPages();
+      if (!pages.ok) return false;
+      setContacts(
+        mergeContactsWithJournal(
+          attachCompaniesToContacts(pages.data, companiesRef.current) as EnrichedContactItem[],
+          companiesRef.current
+        )
+      );
+      return true;
+    }
     const result = await fetchListingData(CRM_LISTING_URL[key]);
     if (!result.ok) return false;
     if (key === 'companies') {
       setCompanies(mergeCompaniesWithJournal(result.data as EnrichedCompanyItem[]));
-      return true;
-    }
-    if (key === 'contacts') {
-      setContacts((prev) => {
-        // A lista nova vem do endpoint da tela; o journal e as empresas atuais preenchem o restante.
-        return mergeContactsWithJournal(result.data as EnrichedContactItem[], companiesRef.current);
-      });
       return true;
     }
     if (key === 'deals') {
@@ -1105,23 +1117,12 @@ export default function HubSpotProCrmApp() {
     await fetchAllCrmData();
   };
 
-  const handleRunHubSpotMigration = async (payload: {
+  const handleRunHubSpotMigration = async (_payload: {
     accessToken?: string;
     autoClean?: boolean;
   }): Promise<HubSpotMigrationReport | null> => {
-    const res = await fetch('/api/migration/hubspot', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
-    });
-    if (res.ok) {
-      const json = await res.json();
-      showToast(
-        `Migração do CRM de origem concluída! +${json.data?.companiesImported} empresas, +${json.data?.contactsImported} contatos e +${json.data?.dealsImported} deals!`
-      );
-      await fetchAllCrmData();
-      return json.data as HubSpotMigrationReport;
-    }
+    // CCE-2 (14/12/2026): rota antiga POST /api/migration/hubspot travada no servidor (410). Não chama mais.
+    showToast('A migração antiga do CRM de origem foi desativada. Nada foi gravado.');
     return null;
   };
 

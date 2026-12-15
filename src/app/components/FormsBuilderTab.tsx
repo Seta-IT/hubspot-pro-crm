@@ -567,10 +567,15 @@ export default function FormsBuilderTab({
                 Executar Motor de Data Health &amp; Deduplicação Automática após importar
               </label>
 
+              {/* CCE-2 (14/12/2026): rota antiga POST /api/migration/hubspot travada (410). Botão desativado. */}
+              <p className="text-xs font-semibold text-amber-700" data-testid="hubspot-migration-disabled">
+                A migração antiga do CRM de origem foi desativada. A importação final do HubSpot é feita pelo processo revisado.
+              </p>
               <button
                 type="button"
-                disabled={migratingHs}
-                onClick={handleRunMigration}
+                disabled
+                aria-disabled="true"
+                title="Rota antiga de migração desativada"
                 className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-accent hover:bg-accent-hover text-white text-xs font-semibold shadow-sm transition disabled:opacity-50"
               >
                 <RefreshCw className={`w-4 h-4 ${migratingHs ? 'animate-spin' : ''}`} />

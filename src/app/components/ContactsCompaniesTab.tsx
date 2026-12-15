@@ -4,7 +4,8 @@ import { CannotDeleteModal } from './CannotDeleteModal';
 import ContactFieldSelect from './ContactFieldSelect';
 import { CONTACT_DEPARTMENT_KIND, CONTACT_POSITION_KIND } from '../lib/contact-field-lists';
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
+import { attachCompaniesToContacts } from '../lib/contacts-pages';
 import {
   Users,
   Building2,
@@ -283,6 +284,43 @@ export default function ContactsCompaniesTab({
   const [cCompanyName, setCCompanyName] = useState('');
   const [savingContact, setSavingContact] = useState(false);
   const [newlySavedContactIds, setNewlySavedContactIds] = useState<string[]>([]);
+
+  // CCE-2: a lista de Contatos vem paginada de GET /api/contacts (busca, filtros, ordenação e
+  // contagem no servidor). A empresa é resolvida pelo mapa de empresas (não vem mais embutida).
+  const CONTACTS_LIST_PAGE_SIZE = 50;
+  const [contactsPage, setContactsPage] = useState(1);
+  const [serverContacts, setServerContacts] = useState<{ rows: EnrichedContactItem[]; total: number; allTotal: number } | null>(null);
+  const [contactsListTick, setContactsListTick] = useState(0);
+  const loadContactsPage = useCallback(async () => {
+    const q = new URLSearchParams();
+    q.set('limit', String(CONTACTS_LIST_PAGE_SIZE));
+    q.set('offset', String((contactsPage - 1) * CONTACTS_LIST_PAGE_SIZE));
+    if (searchQuery.trim()) q.set('search', searchQuery.trim());
+    if (stageFilter !== 'ALL') q.set('lifecycleStage', stageFilter);
+    if (buyingRoleFilter !== 'ALL') q.set('buyingRole', buyingRoleFilter);
+    if (minScoreFilter > 0) q.set('minScore', String(minScoreFilter));
+    if (activeSegment !== 'ALL') q.set('segment', activeSegment);
+    try {
+      const [res, allRes] = await Promise.all([
+        fetch(`/api/contacts?${q.toString()}`, { cache: 'no-store' }),
+        fetch('/api/contacts?limit=1&offset=0', { cache: 'no-store' }),
+      ]);
+      if (!res.ok) return;
+      const json = await res.json();
+      const allJson = allRes.ok ? await allRes.json() : null;
+      const rows = attachCompaniesToContacts((json.data || []) as EnrichedContactItem[], companies) as EnrichedContactItem[];
+      setServerContacts({ rows, total: typeof json.total === 'number' ? json.total : rows.length, allTotal: typeof allJson?.total === 'number' ? allJson.total : contacts.length });
+    } catch {
+      // mantém a última página carregada
+    }
+  }, [contactsPage, searchQuery, stageFilter, buyingRoleFilter, minScoreFilter, activeSegment, companies, contacts.length]);
+  useEffect(() => {
+    const t = setTimeout(() => void loadContactsPage(), 250);
+    return () => clearTimeout(t);
+  }, [loadContactsPage, contactsListTick, contacts]);
+  useEffect(() => {
+    setContactsPage(1);
+  }, [searchQuery, stageFilter, buyingRoleFilter, minScoreFilter, activeSegment]);
 
   const [showNewCompanyModal, setShowNewCompanyModal] = useState(false);
   const [gestaoClickModalCompany, setGestaoClickModalCompany] = useState<EnrichedCompanyItem | null>(null);
@@ -652,6 +690,19 @@ export default function ContactsCompaniesTab({
       return 0;
     });
 
+  // Linhas exibidas: página do servidor quando carregada; senão, filtro local (compatibilidade).
+  const displayedContacts = (serverContacts ? serverContacts.rows : filteredContacts).slice().sort((a, b) => {
+    const aNewIdx = newlySavedContactIds.indexOf(a.id);
+    const bNewIdx = newlySavedContactIds.indexOf(b.id);
+    if (aNewIdx !== -1 && bNewIdx === -1) return -1;
+    if (bNewIdx !== -1 && aNewIdx === -1) return 1;
+    if (aNewIdx !== -1 && bNewIdx !== -1) return aNewIdx - bNewIdx;
+    return 0;
+  });
+  const displayedContactsTotal = serverContacts ? serverContacts.total : filteredContacts.length;
+  const allContactsTotal = serverContacts ? serverContacts.allTotal : contacts.length;
+  const contactsPageCount = Math.max(1, Math.ceil(displayedContactsTotal / CONTACTS_LIST_PAGE_SIZE));
+
   const filteredCompanies = companies.filter((comp) => {
     if (activeSegment === 'MARCELO') {
       const ow = normalizeSearch(comp.ownerName || (comp.customProperties?.accountExecutive as string));
@@ -724,7 +775,7 @@ export default function ContactsCompaniesTab({
                 }`}
               >
                 <Users className="w-3.5 h-3.5 text-[#0091ae]" />
-                Contatos ({contacts.length})
+                Contatos ({allContactsTotal})
               </button>
               <button
                 type="button"
@@ -755,11 +806,11 @@ export default function ContactsCompaniesTab({
             <span className="text-xs text-[#516f90]">
               Exibindo{" "}
               <strong className="text-[#33475b]">
-                {subView === "CONTACTS" ? filteredContacts.length : filteredCompanies.length}
+                {subView === "CONTACTS" ? displayedContactsTotal : filteredCompanies.length}
               </strong>{" "}
               de{" "}
               <strong className="text-[#33475b]">
-                {subView === "CONTACTS" ? contacts.length : companies.length}
+                {subView === "CONTACTS" ? allContactsTotal : companies.length}
               </strong>{" "}
               registros sincronizados (STI HUB CRM + STI HUB ERP)
             </span>
@@ -821,7 +872,7 @@ export default function ContactsCompaniesTab({
         {subView === "CONTACTS" && (
           <div className="px-5 bg-white border-b border-[#cbd6e2] flex flex-wrap items-center gap-1">
             {[
-              { id: "ALL", label: subView === "CONTACTS" ? `Todos os Contatos (${contacts.length})` : `Todas as Empresas (${companies.length})` },
+              { id: "ALL", label: subView === "CONTACTS" ? `Todos os Contatos (${allContactsTotal})` : `Todas as Empresas (${companies.length})` },
               { id: "MARCELO", label: "Minha Carteira — Marcelo Mira" },
               { id: "EVELYN", label: "Carteira — Evelyn Ternero" },
               { id: "GESTAOCLICK", label: "Sincronizados STI HUB ERP" },
@@ -871,7 +922,7 @@ export default function ContactsCompaniesTab({
       {subView === 'CONTACTS' && (
         <>
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5 lg:hidden">
-            {filteredContacts.map((contact) => {
+            {displayedContacts.map((contact) => {
               const scoreStyle = getScoreColorClasses(contact.leadScore);
               const isEnriching = enrichingId === contact.id;
               return (
@@ -959,7 +1010,7 @@ export default function ContactsCompaniesTab({
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200/80 text-xs">
-                {filteredContacts.map((contact) => {
+                {displayedContacts.map((contact) => {
                   const scoreStyle = getScoreColorClasses(contact.leadScore);
                   const isEnriching = enrichingId === contact.id;
 
@@ -1144,6 +1195,24 @@ export default function ContactsCompaniesTab({
             </table>
           </div>
         </div>
+        {serverContacts && (
+          <div className="flex items-center justify-between gap-3 px-1 text-xs text-[#516f90]" data-testid="contacts-pagination">
+            <span>
+              {displayedContactsTotal === 0
+                ? '0 contatos'
+                : `${(contactsPage - 1) * CONTACTS_LIST_PAGE_SIZE + 1}–${Math.min(contactsPage * CONTACTS_LIST_PAGE_SIZE, displayedContactsTotal)} de ${displayedContactsTotal} contatos`}
+            </span>
+            <div className="flex items-center gap-2">
+              <button type="button" disabled={contactsPage <= 1} onClick={() => setContactsPage((p) => Math.max(1, p - 1))} className="px-2.5 py-1 rounded-md border border-[#cbd6e2] bg-white font-semibold disabled:opacity-40 cursor-pointer">
+                Anterior
+              </button>
+              <span>Página {contactsPage} de {contactsPageCount}</span>
+              <button type="button" disabled={contactsPage >= contactsPageCount} onClick={() => setContactsPage((p) => Math.min(contactsPageCount, p + 1))} className="px-2.5 py-1 rounded-md border border-[#cbd6e2] bg-white font-semibold disabled:opacity-40 cursor-pointer">
+                Próxima
+              </button>
+            </div>
+          </div>
+        )}
         </>
       )}
 

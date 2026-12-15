@@ -1730,6 +1730,37 @@ export class CrmApiRouter {
     return Boolean(sess.authenticated && sess.mfaVerified && sess.moduleAccess?.chamados);
   }
 
+  /**
+   * CCE-2: filtros da tela de Contatos aplicados no servidor (segmento, buying role, empresa),
+   * para a lista paginada não depender da lista completa no navegador.
+   */
+  private contactMatchesListFilters(
+    c: { id: string; ownerId?: string | null; ownerName?: string | null; companyId?: string | null; buyingRole?: string | null; enrichmentSource?: string | null; customProperties?: Record<string, unknown> | null },
+    query: Record<string, string | undefined>
+  ): boolean {
+    const norm = (v: unknown) =>
+      String(v ?? '')
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .toLowerCase();
+    const cp = (c.customProperties || {}) as Record<string, unknown>;
+    const buyingRole = query.buyingRole;
+    if (buyingRole && buyingRole !== 'ALL' && String(c.buyingRole || cp.buyingRole || '') !== buyingRole) return false;
+    const segment = String(query.segment || 'ALL').toUpperCase();
+    if (segment === 'MARCELO' || segment === 'EVELYN') {
+      const ow = norm(c.ownerName || cp.ownerName || c.ownerId);
+      if (segment === 'MARCELO' && !ow.includes('marcelo') && !ow.includes('marcello')) return false;
+      if (segment === 'EVELYN' && !ow.includes('evelyn')) return false;
+    } else if (segment === 'GESTAOCLICK') {
+      const src = String(c.enrichmentSource || '');
+      if (!c.id.startsWith('cont-gc-') && !cp.gestaoClickClientId && !src.includes('GestãoClick') && !src.includes('STI HUB ERP')) return false;
+    } else if (segment === 'ABM') {
+      const comp = c.companyId ? this.repo.getCompanyById(c.companyId) : null;
+      if (!comp?.isTargetAccount && (c.buyingRole || cp.buyingRole) !== 'DECISOR') return false;
+    }
+    return true;
+  }
+
   buildBootstrapPayload(
     customAiQuestion?: string,
     gcPrivileged = false,
@@ -1745,10 +1776,9 @@ export class CrmApiRouter {
     const contactsMap = new Map(rawContacts.map((c) => [c.id, c]));
     const dealsMap = new Map(rawDeals.map((d) => [d.id, d]));
 
-    const enrichedContacts = rawContacts.map((c) => ({
-      ...c,
-      company: c.companyId ? companiesMap.get(c.companyId) || null : null,
-    }));
+    // CCE-2 (14/12/2026): os contatos NÃO vão mais no bootstrap. Com ~8,1 mil contatos importados do
+    // HubSpot o payload passava de 32 MiB (limite de resposta do Cloud Run). A UI carrega contatos
+    // sob demanda em GET /api/contacts (paginado). Só o total é informado.
 
     // Contagens por empresa em um passe (antes: filter por empresa, O(empresas x contatos)).
     const contactsCountByCompany = new Map<string, number>();
@@ -1837,10 +1867,15 @@ export class CrmApiRouter {
     const timeline = this.repo.listTimelineEvents();
     const contactDuplicates = detectDuplicateContacts(rawContacts, rawDeals, timeline);
     const companyDuplicates = detectDuplicateCompanies(rawCompanies, rawContacts, rawDeals, timeline);
+    // CCE-2: a lista completa de pares duplicados chegou a 38 MB com a base importada; o bootstrap
+    // leva só os totais e a tela Data Health busca os pares em GET /api/data-health/duplicates.
     const duplicates = {
-      contactDuplicates,
-      companyDuplicates,
+      contactDuplicates: [],
+      companyDuplicates: [],
       totalDuplicates: contactDuplicates.length + companyDuplicates.length,
+      contactDuplicatesTotal: contactDuplicates.length,
+      companyDuplicatesTotal: companyDuplicates.length,
+      deferred: true,
     };
 
     const workflows = this.repo.listWorkflows();
@@ -1924,7 +1959,9 @@ export class CrmApiRouter {
       pipelines: enrichedPipelines,
       deals: enrichedDeals,
       dealsForecast,
-      contacts: enrichedContacts,
+      contacts: [] as typeof rawContacts,
+      contactsIncluded: false,
+      contactsTotal: rawContacts.length,
       companies: enrichedCompanies,
       healthSummary: healthSummaryLean,
       duplicates,
@@ -2389,6 +2426,7 @@ export class CrmApiRouter {
     let journalReconciled = false;
     if (
       httpSessionValid &&
+      cleanPath !== '/api/migration/hubspot' && // rota travada (CCE-2): nada é gravado, nem o journal
       body &&
       typeof body._reconcileJournal === "object" &&
       body._reconcileJournal !== null
@@ -8448,8 +8486,9 @@ export class CrmApiRouter {
               companyId: query.companyId,
               minScore: query.minScore ? Number(query.minScore) : undefined,
             })
-            .filter((c) => listGuard.canSeeOwned(c.ownerId));
-          const companies = new Map(this.repo.listCompanies().map((c) => [c.id, c]));
+            .filter((c) => listGuard.canSeeOwned(c.ownerId))
+            .filter((c) => this.contactMatchesListFilters(c, query));
+          // CCE-2: sem a empresa embutida em cada contato (só companyId); o nome vem do mapa de empresas.
           // Painel de associacao: ?sort= e ?limit=&offset= opcionais (sem eles, lista inteira).
           const sortedContacts = sortForAssociation(
             contacts,
@@ -8459,7 +8498,6 @@ export class CrmApiRouter {
           const contactsPage = paginate(sortedContacts, query.limit, query.offset);
           const enrichedList = contactsPage.page.map((c) => ({
             ...this.presentContactForSession(c, ctx),
-            company: c.companyId ? companies.get(c.companyId) || null : null,
           }));
           return {
             status: 200,
@@ -9569,14 +9607,22 @@ export class CrmApiRouter {
 
         const contactDuplicates = detectDuplicateContacts(contacts, deals, timeline);
         const companyDuplicates = detectDuplicateCompanies(companies, contacts, deals, timeline);
+        // CCE-2: ?limit=&offset= opcionais paginam os pares (9,6 mil pares = 38 MB sem paginação).
+        // Sem limit, resposta igual à anterior.
+        const cPage = paginate(contactDuplicates, query.limit, query.offset);
+        const kPage = paginate(companyDuplicates, query.limit, query.offset);
 
         return {
           status: 200,
           body: {
             data: {
-              contactDuplicates,
-              companyDuplicates,
+              contactDuplicates: cPage.page,
+              companyDuplicates: kPage.page,
               totalDuplicates: contactDuplicates.length + companyDuplicates.length,
+              contactDuplicatesTotal: contactDuplicates.length,
+              companyDuplicatesTotal: companyDuplicates.length,
+              limit: cPage.limit,
+              offset: cPage.offset,
             },
           },
         };
@@ -11293,304 +11339,17 @@ export class CrmApiRouter {
       // ======================================================================
       // NATIVE HUBSPOT MIGRATION IMPORTER (/api/migration/hubspot)
       // ======================================================================
-      if (cleanPath === '/api/migration/hubspot' && method === 'POST') {
-        const autoCleanAfterImport = body.autoClean !== false;
-        const rawCompanies = Array.isArray(body.companies) ? body.companies : [];
-        const rawContacts = Array.isArray(body.contacts) ? body.contacts : [];
-        const rawDeals = Array.isArray(body.deals) ? body.deals : [];
-        const rawTickets = Array.isArray(body.tickets) ? body.tickets : [];
-
-        // If user clicked "Simular Migração Completa HubSpot API (Private App Token)" without custom arrays, use realistic HubSpot CRM v3 payload
-        const useDemoPayload =
-          rawCompanies.length === 0 &&
-          rawContacts.length === 0 &&
-          rawDeals.length === 0 &&
-          rawTickets.length === 0;
-
-        const hsCompanies = useDemoPayload
-          ? [
-              {
-                properties: {
-                  name: 'iFood.com Agência de Restaurantes Online S.A.',
-                  domain: 'ifood.com.br',
-                  cnpj: '14.380.200/0001-21',
-                  industry: 'Foodtech & Delivery Marketplace',
-                  numberofemployees: '5000+',
-                  annualrevenue: '8500000000',
-                  city: 'Osasco',
-                  state: 'SP',
-                },
-              },
-              {
-                properties: {
-                  name: 'WEG Equipamentos Elétricos S.A.',
-                  domain: 'weg.net',
-                  cnpj: '84.429.695/0001-11',
-                  industry: 'Indústria & Automação Industrial',
-                  numberofemployees: '10000+',
-                  annualrevenue: '32500000000',
-                  city: 'Jaraguá do Sul',
-                  state: 'SC',
-                },
-              },
-            ]
-          : rawCompanies;
-
-        const hsContacts = useDemoPayload
-          ? [
-              {
-                properties: {
-                  email: 'diego.barreto@ifood.com.br',
-                  firstname: 'Diego',
-                  lastname: 'Barreto',
-                  phone: '(11) 99112-3344',
-                  jobtitle: 'VP de Estratégia & Finanças',
-                  lifecyclestage: 'opportunity',
-                  company: 'iFood.com Agência de Restaurantes Online S.A.',
-                },
-              },
-              {
-                properties: {
-                  email: 'helena.zimmermann@weg.net',
-                  firstname: 'Helena',
-                  lastname: 'Zimmermann',
-                  phone: '(47) 98811-2233',
-                  jobtitle: 'Diretora Global de TI',
-                  lifecyclestage: 'sql',
-                  company: 'WEG Equipamentos Elétricos S.A.',
-                },
-              },
-            ]
-          : rawContacts;
-
-        const hsDeals = useDemoPayload
-          ? [
-              {
-                properties: {
-                  dealname: 'iFood - Suite Enterprise CRM & Service Hub',
-                  amount: '420000',
-                  dealstage: 'stage-proposal',
-                  associatedCompanyDomain: 'ifood.com.br',
-                  associatedContactEmail: 'diego.barreto@ifood.com.br',
-                },
-              },
-              {
-                properties: {
-                  dealname: 'WEG - Governança Global de Dados B2B',
-                  amount: '390000',
-                  dealstage: 'stage-demo',
-                  associatedCompanyDomain: 'weg.net',
-                  associatedContactEmail: 'helena.zimmermann@weg.net',
-                },
-              },
-            ]
-          : rawDeals;
-
-        const hsTickets = useDemoPayload
-          ? [
-              {
-                properties: {
-                  subject: 'Migração de Webhooks legados para o STI HUB CRM (iFood)',
-                  content: 'Validar chaves de API e fila de eventos em produção após importação.',
-                  hs_ticket_priority: 'HIGH',
-                  hs_pipeline_stage: 'OPEN',
-                  associatedContactEmail: 'diego.barreto@ifood.com.br',
-                },
-              },
-            ]
-          : rawTickets;
-
-        let companiesImported = 0;
-        let contactsImported = 0;
-        let dealsImported = 0;
-        let ticketsImported = 0;
-        let enrichedRecords = 0;
-
-        for (const item of hsCompanies) {
-          const p = (item.properties || item) as Record<string, unknown>;
-          const name = String(p.name || p.company || '').trim();
-          if (!name) continue;
-          const domain = p.domain ? String(p.domain).trim().toLowerCase() : null;
-
-          const existing = this.repo
-            .listCompanies()
-            .find(
-              (c) =>
-                (domain && c.domain?.toLowerCase() === domain) ||
-                c.name.toLowerCase() === name.toLowerCase()
-            );
-
-          if (existing) {
-            this.repo.updateCompany(existing.id, {
-              cnpj: (p.cnpj as string) || existing.cnpj,
-              industry: (p.industry as string) || existing.industry,
-              size: (p.numberofemployees as string) || (p.size as string) || existing.size,
-              annualRevenue: p.annualrevenue ? Number(p.annualrevenue) : existing.annualRevenue,
-              city: (p.city as string) || existing.city,
-              state: (p.state as string) || existing.state,
-            });
-          } else {
-            this.repo.createCompany({
-              name,
-              domain,
-              cnpj: p.cnpj ? String(p.cnpj) : null,
-              industry: p.industry ? String(p.industry) : null,
-              size: p.numberofemployees ? String(p.numberofemployees) : p.size ? String(p.size) : null,
-              annualRevenue: p.annualrevenue ? Number(p.annualrevenue) : null,
-              city: p.city ? String(p.city) : null,
-              state: p.state ? String(p.state) : null,
-              enrichmentSource: 'HubSpot-Native-Migrator',
-            });
-            companiesImported++;
-          }
-        }
-
-        const stageMap: Record<string, LifecycleStage> = {
-          subscriber: 'SUBSCRIBER',
-          lead: 'LEAD',
-          marketingqualifiedlead: 'MQL',
-          mql: 'MQL',
-          salesqualifiedlead: 'SQL',
-          sql: 'SQL',
-          opportunity: 'OPPORTUNITY',
-          customer: 'CUSTOMER',
-        };
-
-        for (const item of hsContacts) {
-          const p = (item.properties || item) as Record<string, unknown>;
-          const email = String(p.email || '').trim().toLowerCase();
-          const firstName = String(p.firstname || p.firstName || 'Contato').trim();
-          const lastName = String(p.lastname || p.lastName || '').trim();
-          if (!email) continue;
-
-          const rawStage = String(p.lifecyclestage || p.lifecycleStage || 'lead').toLowerCase();
-          const lifecycleStage = stageMap[rawStage] || 'LEAD';
-
-          const domain = email.includes('@') ? email.split('@')[1] : null;
-          const matchedCompany = this.repo
-            .listCompanies()
-            .find(
-              (c) =>
-                (domain && c.domain?.toLowerCase() === domain) ||
-                (p.company && c.name.toLowerCase() === String(p.company).toLowerCase())
-            );
-
-          const existing = this.repo.listContacts().find((c) => c.email.toLowerCase() === email);
-          let targetContact;
-          if (existing) {
-            targetContact = this.repo.updateContact(existing.id, {
-              firstName,
-              lastName: lastName || existing.lastName,
-              phone: p.phone ? String(p.phone) : existing.phone,
-              jobTitle: p.jobtitle ? String(p.jobtitle) : (p.jobTitle as string) || existing.jobTitle,
-              companyId: matchedCompany?.id || existing.companyId,
-              lifecycleStage,
-            });
-          } else {
-            targetContact = this.repo.createContact({
-              email,
-              firstName,
-              lastName,
-              phone: p.phone ? String(p.phone) : null,
-              jobTitle: p.jobtitle ? String(p.jobtitle) : p.jobTitle ? String(p.jobTitle) : null,
-              companyId: matchedCompany?.id || null,
-              lifecycleStage,
-              enrichmentSource: 'HubSpot-Native-Migrator',
-            });
-            contactsImported++;
-          }
-
-          if (targetContact) {
-            const enrich = this.enrichmentService.enrichContactRecord(
-              targetContact,
-              this.repo.listCompanies(),
-              this.repo.listDeals(),
-              this.repo.listTimelineEvents(),
-              { overwrite: false }
-            );
-            if (enrich.fieldsUpdated.length > 0) {
-              this.repo.updateContact(targetContact.id, enrich.contact);
-              enrichedRecords++;
-            }
-          }
-        }
-
-        for (const item of hsDeals) {
-          const p = (item.properties || item) as Record<string, unknown>;
-          const title = String(p.dealname || p.title || '').trim();
-          if (!title) continue;
-          const value = Number(p.amount ?? p.value ?? 0);
-          const stageId = String(p.dealstage || p.stageId || 'stage-discovery');
-
-          const contactEmail = p.associatedContactEmail
-            ? String(p.associatedContactEmail).toLowerCase()
-            : null;
-          const companyDomain = p.associatedCompanyDomain
-            ? String(p.associatedCompanyDomain).toLowerCase()
-            : null;
-
-          const contact = contactEmail
-            ? this.repo.listContacts().find((c) => c.email.toLowerCase() === contactEmail)
-            : null;
-          const company = companyDomain
-            ? this.repo.listCompanies().find((c) => c.domain?.toLowerCase() === companyDomain)
-            : null;
-
-          this.repo.createDeal({
-            title,
-            value,
-            stageId,
-            contactId: contact?.id || null,
-            companyId: company?.id || contact?.companyId || null,
-          });
-          dealsImported++;
-        }
-
-        for (const item of hsTickets) {
-          const p = (item.properties || item) as Record<string, unknown>;
-          const subject = String(p.subject || '').trim();
-          if (!subject) continue;
-          const contactEmail = p.associatedContactEmail
-            ? String(p.associatedContactEmail).toLowerCase()
-            : null;
-          const contact = contactEmail
-            ? this.repo.listContacts().find((c) => c.email.toLowerCase() === contactEmail)
-            : null;
-
-          this.repo.createServiceTicket({
-            subject,
-            description: String(p.content || p.description || 'Importado do Desk Service de origem.'),
-            // Pacote J (4): valores do HubSpot fora do enum do STI-hub => padrao (nunca grava cru).
-            priority: (TICKET_CREATE_ENUMS.priority.includes(String(p.hs_ticket_priority || '')) ? p.hs_ticket_priority : 'HIGH') as TicketPriority,
-            status: (TICKET_CREATE_ENUMS.status.includes(String(p.hs_pipeline_stage || '')) ? p.hs_pipeline_stage : 'OPEN') as TicketStatus,
-            contactId: contact?.id || null,
-            companyId: contact?.companyId || null,
-            tags: ['HubSpot-Import'],
-          });
-          ticketsImported++;
-        }
-
-        let cleanResult = null;
-        if (autoCleanAfterImport) {
-          cleanResult = this.healthService.autoCleanDatabase(this.repo, {
-            minConfidence: 85,
-            autoEnrich: true,
-          });
-        }
-
+      // TRAVADA (CCE-2, aprovado por Marcéllo em 14/12/2026): a rota antiga casava empresas por
+      // domínio/nome, sobrescrevia CNPJ, gravava dados demo com corpo vazio, duplicava negócios e
+      // não auditava. Qualquer método responde 410 e nada é gravado. A importação final do HubSpot
+      // é feita pelo importador auditado e revisado (fora desta rota).
+      if (cleanPath === '/api/migration/hubspot') {
         return {
-          status: 200,
+          status: 410,
+          headers: this.noStoreHeaders(),
           body: {
-            data: {
-              success: true,
-              source: body.accessToken ? 'API do CRM de origem (v3)' : 'Importador de payload do CRM de origem',
-              companiesImported,
-              contactsImported,
-              dealsImported,
-              ticketsImported,
-              enrichedRecords,
-              autoCleanReport: cleanResult,
-            },
+            error: 'A rota antiga de migração do HubSpot foi desativada. Nada foi gravado.',
+            code: 'HUBSPOT_MIGRATION_ROUTE_DISABLED',
           },
         };
       }

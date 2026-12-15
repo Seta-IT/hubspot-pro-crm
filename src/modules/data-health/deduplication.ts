@@ -161,7 +161,8 @@ export function buildContactMergePlan(
   matchReasons: string[],
   confidenceScore: number,
   deals: Deal[] = [],
-  timelineEvents: TimelineEvent[] = []
+  timelineEvents: TimelineEvent[] = [],
+  counts?: MergePlanCounts
 ): SuggestedMergePlan {
   const fieldResolution: SuggestedMergePlan['fieldResolution'] = {};
   const mergedFields: Record<string, unknown> = {};
@@ -287,8 +288,12 @@ export function buildContactMergePlan(
   // Preserve highest leadScore
   mergedFields.leadScore = Math.max(primary.leadScore || 0, duplicate.leadScore || 0);
 
-  const timelineEventsToMove = timelineEvents.filter((e) => e.contactId === duplicate.id).length;
-  const dealsToMove = deals.filter((d) => d.contactId === duplicate.id).length;
+  const timelineEventsToMove = counts
+    ? counts.timelineByContact.get(duplicate.id) || 0
+    : timelineEvents.filter((e) => e.contactId === duplicate.id).length;
+  const dealsToMove = counts
+    ? counts.dealsByContact.get(duplicate.id) || 0
+    : deals.filter((d) => d.contactId === duplicate.id).length;
 
   return {
     entityType: 'CONTACT',
@@ -310,7 +315,8 @@ export function buildCompanyMergePlan(
   confidenceScore: number,
   contacts: Contact[] = [],
   deals: Deal[] = [],
-  timelineEvents: TimelineEvent[] = []
+  timelineEvents: TimelineEvent[] = [],
+  counts?: MergePlanCounts
 ): SuggestedMergePlan {
   const fieldResolution: SuggestedMergePlan['fieldResolution'] = {};
   const mergedFields: Record<string, unknown> = {};
@@ -359,9 +365,15 @@ export function buildCompanyMergePlan(
     duplicateValue: duplicate.customProperties,
   };
 
-  const timelineEventsToMove = timelineEvents.filter((e) => e.companyId === duplicate.id).length;
-  const dealsToMove = deals.filter((d) => d.companyId === duplicate.id).length;
-  const contactsToMove = contacts.filter((c) => c.companyId === duplicate.id).length;
+  const timelineEventsToMove = counts
+    ? counts.timelineByCompany.get(duplicate.id) || 0
+    : timelineEvents.filter((e) => e.companyId === duplicate.id).length;
+  const dealsToMove = counts
+    ? counts.dealsByCompany.get(duplicate.id) || 0
+    : deals.filter((d) => d.companyId === duplicate.id).length;
+  const contactsToMove = counts
+    ? counts.contactsByCompany.get(duplicate.id) || 0
+    : contacts.filter((c) => c.companyId === duplicate.id).length;
 
   return {
     entityType: 'COMPANY',
@@ -377,54 +389,148 @@ export function buildCompanyMergePlan(
   };
 }
 
+
+// ============================================================================
+// Busca de duplicados indexada (CCE-2, 14/12/2026)
+// Antes: todo par (i, j) era comparado — O(n^2) com validação de e-mail/telefone e
+// Jaro-Winkler/Levenshtein por par (8,1 mil contatos => ~4,8 min e 9,6 mil pares = 38 MB).
+// Agora: índices por chave (e-mail normalizado, telefone E.164, empresa, domínio corporativo,
+// prefixo do e-mail; CNPJ só dígitos, domínio, tokens do nome) geram só os pares candidatos.
+// As regras de cada par são as mesmas de antes, aplicadas na mesma ordem (i < j), então o
+// resultado é idêntico ao da varredura completa.
+// ============================================================================
+
+export interface MergePlanCounts {
+  timelineByContact: Map<string, number>;
+  dealsByContact: Map<string, number>;
+  timelineByCompany: Map<string, number>;
+  dealsByCompany: Map<string, number>;
+  contactsByCompany: Map<string, number>;
+}
+
+function countBy<T>(items: T[], key: (item: T) => string | null | undefined): Map<string, number> {
+  const m = new Map<string, number>();
+  for (const it of items) {
+    const k = key(it);
+    if (k) m.set(k, (m.get(k) || 0) + 1);
+  }
+  return m;
+}
+
+export function buildMergePlanCounts(
+  contacts: Contact[],
+  deals: Deal[],
+  timelineEvents: TimelineEvent[]
+): MergePlanCounts {
+  return {
+    timelineByContact: countBy(timelineEvents, (e) => e.contactId),
+    dealsByContact: countBy(deals, (d) => d.contactId),
+    timelineByCompany: countBy(timelineEvents, (e) => e.companyId),
+    dealsByCompany: countBy(deals, (d) => d.companyId),
+    contactsByCompany: countBy(contacts, (c) => c.companyId),
+  };
+}
+
+class PairBuckets {
+  private buckets = new Map<string, number[]>();
+  add(key: string | null | undefined, idx: number): void {
+    if (!key) return;
+    const b = this.buckets.get(key);
+    if (b) b.push(idx);
+    else this.buckets.set(key, [idx]);
+  }
+  /** Chaves de par i*n+j (i<j), sem repetição entre baldes. Baldes enormes (chave pouco seletiva) são ignorados quando skipLargerThan é dado. */
+  pairs(n: number, skipLargerThan = Infinity): Set<number> {
+    const out = new Set<number>();
+    for (const b of this.buckets.values()) {
+      if (b.length < 2 || b.length > skipLargerThan) continue;
+      for (let x = 0; x < b.length; x++) {
+        for (let y = x + 1; y < b.length; y++) {
+          const i = Math.min(b[x], b[y]);
+          const j = Math.max(b[x], b[y]);
+          out.add(i * n + j);
+        }
+      }
+    }
+    return out;
+  }
+  groups(): number[][] {
+    return [...this.buckets.values()];
+  }
+}
+
+function sortedPairKeys(keys: Iterable<number>, n: number): Array<[number, number]> {
+  const arr = [...keys].sort((a, b) => a - b);
+  return arr.map((k) => [Math.floor(k / n), k % n] as [number, number]);
+}
+
 export function detectDuplicateContacts(
   contacts: Contact[],
   deals: Deal[] = [],
   timelineEvents: TimelineEvent[] = []
 ): DuplicateCandidatePair<Contact>[] {
   const results: DuplicateCandidatePair<Contact>[] = [];
+  const n = contacts.length;
+  if (n < 2) return results;
+  const counts = buildMergePlanCounts(contacts, deals, timelineEvents);
 
-  for (let i = 0; i < contacts.length; i++) {
-    for (let j = i + 1; j < contacts.length; j++) {
-      const c1 = contacts[i];
-      const c2 = contacts[j];
+  // Pré-cálculo por contato (antes era refeito em cada par).
+  const emails = contacts.map((c) => validateEmail(c.email));
+  const phones = contacts.map((c) => normalizeAndValidatePhone(c.phone));
+  const fullNames = contacts.map((c) => `${c.firstName || ''} ${c.lastName || ''}`.trim());
+  const localPrefix = emails.map((e) =>
+    e.normalizedEmail ? e.normalizedEmail.split('@')[0].replace(/[._-]/g, '') : ''
+  );
 
-      const matchReasons: string[] = [];
-      let maxConfidence = 0;
+  // Índices: um par só pode casar se compartilha e-mail, telefone E.164, empresa, domínio
+  // corporativo ou prefixo de e-mail (únicas condições das regras 1–3).
+  const buckets = new PairBuckets();
+  for (let i = 0; i < n; i++) {
+    const e = emails[i];
+    const p = phones[i];
+    if (e.normalizedEmail) buckets.add(`e:${e.normalizedEmail}`, i);
+    if (p.isValid && p.e164) buckets.add(`p:${p.e164}`, i);
+    if (contacts[i].companyId) buckets.add(`c:${contacts[i].companyId}`, i);
+    if (e.isCorporate && e.domain) buckets.add(`d:${e.domain}`, i);
+    if (localPrefix[i]) buckets.add(`l:${localPrefix[i]}`, i);
+  }
 
-      // 1. Exact Email Match
-      const e1 = validateEmail(c1.email);
-      const e2 = validateEmail(c2.email);
-      if (e1.normalizedEmail && e1.normalizedEmail === e2.normalizedEmail) {
-        matchReasons.push(`E-mail idêntico (${e1.normalizedEmail})`);
-        maxConfidence = Math.max(maxConfidence, 99);
-      }
+  for (const [i, j] of sortedPairKeys(buckets.pairs(n), n)) {
+    const c1 = contacts[i];
+    const c2 = contacts[j];
 
-      // 2. Exact E.164 Phone Match
-      const p1 = normalizeAndValidatePhone(c1.phone);
-      const p2 = normalizeAndValidatePhone(c2.phone);
-      if (p1.isValid && p2.isValid && p1.e164 && p1.e164 === p2.e164) {
-        matchReasons.push(`Telefone E.164 idêntico (${p1.e164})`);
-        maxConfidence = Math.max(maxConfidence, 94);
-      }
+    const matchReasons: string[] = [];
+    let maxConfidence = 0;
 
-      // 3. Fuzzy Full Name + Same Company or Same Corporate Domain
-      const fullName1 = `${c1.firstName || ''} ${c1.lastName || ''}`.trim();
-      const fullName2 = `${c2.firstName || ''} ${c2.lastName || ''}`.trim();
-      const jwName = jaroWinklerSimilarity(fullName1, fullName2);
-      const levName = levenshteinSimilarity(fullName1, fullName2);
+    // 1. Exact Email Match
+    const e1 = emails[i];
+    const e2 = emails[j];
+    if (e1.normalizedEmail && e1.normalizedEmail === e2.normalizedEmail) {
+      matchReasons.push(`E-mail idêntico (${e1.normalizedEmail})`);
+      maxConfidence = Math.max(maxConfidence, 99);
+    }
+
+    // 2. Exact E.164 Phone Match
+    const p1 = phones[i];
+    const p2 = phones[j];
+    if (p1.isValid && p2.isValid && p1.e164 && p1.e164 === p2.e164) {
+      matchReasons.push(`Telefone E.164 idêntico (${p1.e164})`);
+      maxConfidence = Math.max(maxConfidence, 94);
+    }
+
+    // 3. Fuzzy Full Name + Same Company or Same Corporate Domain
+    const sameCompany = Boolean(c1.companyId && c2.companyId && c1.companyId === c2.companyId);
+    const sameCorpDomain = Boolean(
+      e1.isCorporate && e2.isCorporate && e1.domain && e1.domain === e2.domain
+    );
+    const sameEmailLocalPrefix = Boolean(
+      e1.normalizedEmail && e2.normalizedEmail && localPrefix[i] === localPrefix[j]
+    );
+    // Sem nenhuma dessas condições o par não entra pela regra 3 (evita similaridade cara).
+    if (sameCompany || sameCorpDomain || sameEmailLocalPrefix) {
+      const jwName = jaroWinklerSimilarity(fullNames[i], fullNames[j]);
+      const levName = levenshteinSimilarity(fullNames[i], fullNames[j]);
       const bestNameSim = Math.max(jwName, levName);
-
-      const sameCompany = Boolean(c1.companyId && c2.companyId && c1.companyId === c2.companyId);
-      const sameCorpDomain = Boolean(
-        e1.isCorporate && e2.isCorporate && e1.domain && e1.domain === e2.domain
-      );
-      const sameEmailLocalPrefix = Boolean(
-        e1.normalizedEmail &&
-          e2.normalizedEmail &&
-          e1.normalizedEmail.split('@')[0].replace(/[._-]/g, '') ===
-            e2.normalizedEmail.split('@')[0].replace(/[._-]/g, '')
-      );
 
       if (bestNameSim >= 0.84 && (sameCompany || sameCorpDomain)) {
         const fuzzyScore = Math.min(93, Math.round(bestNameSim * 95));
@@ -441,30 +547,31 @@ export function detectDuplicateContacts(
         );
         maxConfidence = Math.max(maxConfidence, fuzzyScore);
       }
+    }
 
-      if (matchReasons.length > 0 && maxConfidence >= 75) {
-        if (matchReasons.length >= 2) {
-          maxConfidence = Math.min(100, maxConfidence + 3);
-        }
-        const { primary, duplicate } = choosePrimaryRecord(c1, c2);
-        const suggestedMerge = buildContactMergePlan(
-          primary,
-          duplicate,
-          matchReasons,
-          maxConfidence,
-          deals,
-          timelineEvents
-        );
-
-        results.push({
-          entityType: 'CONTACT',
-          primary,
-          duplicate,
-          confidenceScore: maxConfidence,
-          matchReasons,
-          suggestedMerge,
-        });
+    if (matchReasons.length > 0 && maxConfidence >= 75) {
+      if (matchReasons.length >= 2) {
+        maxConfidence = Math.min(100, maxConfidence + 3);
       }
+      const { primary, duplicate } = choosePrimaryRecord(c1, c2);
+      const suggestedMerge = buildContactMergePlan(
+        primary,
+        duplicate,
+        matchReasons,
+        maxConfidence,
+        deals,
+        timelineEvents,
+        counts
+      );
+
+      results.push({
+        entityType: 'CONTACT',
+        primary,
+        duplicate,
+        confidenceScore: maxConfidence,
+        matchReasons,
+        suggestedMerge,
+      });
     }
   }
 
@@ -568,6 +675,21 @@ export function detectProtectedBranchCompanies(companies: Company[]): ProtectedB
   return pairs;
 }
 
+/**
+ * Trigramas de caracteres do nome (com bordas). Lema usado no bloqueio: se a distância de
+ * Levenshtein entre a e b é d, então |T(a) ∩ T(b)| >= max(|T(a)|, |T(b)|) − 3d (cada edição destrói
+ * no máximo 3 trigramas). Logo, se 1 − d/maxLen >= 0.85 (d <= 0.15·maxLen) e max(|T(a)|,|T(b)|) >
+ * 0.45·maxLen + folga, os nomes compartilham trigrama. Nomes com menos de 3 caracteres (sem
+ * trigrama) e pares em que o limite não garante interseção caem na comparação completa.
+ */
+export function nameTrigrams(name: string): string[] {
+  if (!name || name.length < 3) return [];
+  const s = `  ${name}  `;
+  const out = new Set<string>();
+  for (let i = 0; i + 3 <= s.length; i++) out.add(s.slice(i, i + 3));
+  return [...out];
+}
+
 export function detectDuplicateCompanies(
   companies: Company[],
   contacts: Contact[] = [],
@@ -575,74 +697,127 @@ export function detectDuplicateCompanies(
   timelineEvents: TimelineEvent[] = []
 ): DuplicateCandidatePair<Company>[] {
   const results: DuplicateCandidatePair<Company>[] = [];
+  const n = companies.length;
+  if (n < 2) return results;
+  const counts = buildMergePlanCounts(contacts, deals, timelineEvents);
 
-  for (let i = 0; i < companies.length; i++) {
-    for (let j = i + 1; j < companies.length; j++) {
-      const comp1 = companies[i];
-      const comp2 = companies[j];
+  const cnpjs = companies.map((c) => validateCnpj(c.cnpj));
+  const domains = companies.map((c) => normalizeCorporateDomain(c.domain));
+  // Mesma normalização usada por jaroWinklerSimilarity/levenshteinSimilarity sobre o nome sem sufixos.
+  const names = companies.map((c) => normalizeTextForComparison(normalizeCompanyNameForComparison(c.name)));
 
-      // REGRA FISCAL ESTRITA: Empresas com CNPJs preenchidos e diferentes NUNCA são duplicadas (ex: Matriz e Filial)
-      if (haveConflictingCnpjs(comp1.cnpj, comp2.cnpj)) {
-        continue;
+  const exact = new PairBuckets();
+  const emptyNames: number[] = [];
+  // Nomes agrupados por tamanho; para cada nome, só tamanhos compatíveis com Lev >= 0.85 são vistos,
+  // e o trigrama filtra dentro disso. Jaro-Winkler alto com tamanhos muito diferentes é raro, por isso
+  // a janela de tamanho é larga e, quando o Jaro poderia passar sem Levenshtein, o par é incluído.
+  for (let i = 0; i < n; i++) {
+    if (cnpjs[i].digits) exact.add(`cnpj:${cnpjs[i].digits}`, i);
+    if (domains[i].isValid && domains[i].domain) exact.add(`dom:${domains[i].domain}`, i);
+    if (!names[i]) emptyNames.push(i);
+  }
+  const candidates = exact.pairs(n);
+  // Nomes vazios: levenshteinSimilarity('', '') = 1 => duplicados entre si.
+  for (let x = 0; x < emptyNames.length; x++) {
+    for (let y = x + 1; y < emptyNames.length; y++) {
+      candidates.add(emptyNames[x] * n + emptyNames[y]);
+    }
+  }
+
+  // Comparação de nomes: todos os pares de nomes não vazios, com filtro barato de tamanho antes da
+  // similaridade. Para manter equivalência com a varredura completa, o filtro só descarta quando
+  // nem Levenshtein nem Jaro-Winkler podem chegar a 0.85.
+  // Jaro <= (1/3) * (1 + min/max + 1) quando matches <= min => se min/max <= 0.55, jaro <= 0.85;
+  // Winkler soma no máximo prefix*0.1*(1-jaro) <= 0.4*(1-jaro)... então limite conservador.
+  const idxByLen: number[] = [];
+  for (let i = 0; i < n; i++) if (names[i]) idxByLen.push(i);
+  for (let x = 0; x < idxByLen.length; x++) {
+    const i = idxByLen[x];
+    const a = names[i];
+    for (let y = x + 1; y < idxByLen.length; y++) {
+      const j = idxByLen[y];
+      const b = names[j];
+      const maxLen = Math.max(a.length, b.length);
+      const minLen = Math.min(a.length, b.length);
+      // Levenshtein sim <= minLen/maxLen. Se minLen/maxLen < 0.85, Levenshtein não alcança 0.85.
+      // Jaro-Winkler: limite superior (matches <= minLen): jaro <= (minLen/len1 + minLen/len2 + 1)/3
+      // = (minLen/maxLen + 1 + minLen/minLen? ) ... usar (2*minLen/maxLen + 1)/3 como teto de jaro,
+      // e Winkler <= jaro + 0.4 * (1 - jaro) = 0.6*jaro + 0.4. Se esse teto < 0.85, descarta.
+      if (minLen / maxLen < 0.85) {
+        const jaroUpper = (minLen / a.length + minLen / b.length + 1) / 3;
+        const jwUpper = jaroUpper + Math.min(4, minLen) * 0.1 * (1 - jaroUpper);
+        if (jwUpper < 0.85) continue;
       }
+      candidates.add(i * n + j);
+    }
+  }
 
-      const matchReasons: string[] = [];
-      let maxConfidence = 0;
+  for (const [i, j] of sortedPairKeys(candidates, n)) {
+    const comp1 = companies[i];
+    const comp2 = companies[j];
 
-      // 1. Exact CNPJ match
-      const cnpj1 = validateCnpj(comp1.cnpj);
-      const cnpj2 = validateCnpj(comp2.cnpj);
-      if (cnpj1. digits && cnpj2.digits && cnpj1.digits === cnpj2.digits) {
-        matchReasons.push(`CNPJ idêntico (${cnpj1.formatted || cnpj1.digits})`);
-        maxConfidence = Math.max(maxConfidence, 100);
-      }
+    // REGRA FISCAL ESTRITA: Empresas com CNPJs preenchidos e diferentes NUNCA são duplicadas (ex: Matriz e Filial)
+    if (haveConflictingCnpjs(comp1.cnpj, comp2.cnpj)) {
+      continue;
+    }
 
-      // 2. Exact Corporate Domain match
-      const dom1 = normalizeCorporateDomain(comp1.domain);
-      const dom2 = normalizeCorporateDomain(comp2.domain);
-      if (dom1.isValid && dom2.isValid && dom1.domain && dom1.domain === dom2.domain) {
-        matchReasons.push(`Domínio corporativo idêntico (${dom1.domain})`);
-        maxConfidence = Math.max(maxConfidence, 97);
-      }
+    const matchReasons: string[] = [];
+    let maxConfidence = 0;
 
-      // 3. Fuzzy Company Name similarity
-      const clean1 = normalizeCompanyNameForComparison(comp1.name);
-      const clean2 = normalizeCompanyNameForComparison(comp2.name);
-      const jwName = jaroWinklerSimilarity(clean1, clean2);
-      const levName = levenshteinSimilarity(clean1, clean2);
-      const bestSim = Math.max(jwName, levName);
+    // 1. Exact CNPJ match
+    const cnpj1 = cnpjs[i];
+    const cnpj2 = cnpjs[j];
+    if (cnpj1.digits && cnpj2.digits && cnpj1.digits === cnpj2.digits) {
+      matchReasons.push(`CNPJ idêntico (${cnpj1.formatted || cnpj1.digits})`);
+      maxConfidence = Math.max(maxConfidence, 100);
+    }
 
-      if (bestSim >= 0.85) {
-        const fuzzyScore = Math.min(92, Math.round(bestSim * 94));
-        matchReasons.push(`Razão social / nome similar (${Math.round(bestSim * 100)}%)`);
-        maxConfidence = Math.max(maxConfidence, fuzzyScore);
-      }
+    // 2. Exact Corporate Domain match
+    const dom1 = domains[i];
+    const dom2 = domains[j];
+    if (dom1.isValid && dom2.isValid && dom1.domain && dom1.domain === dom2.domain) {
+      matchReasons.push(`Domínio corporativo idêntico (${dom1.domain})`);
+      maxConfidence = Math.max(maxConfidence, 97);
+    }
 
-      if (matchReasons.length > 0 && maxConfidence >= 75) {
-        const { primary, duplicate } = choosePrimaryRecord(comp1, comp2);
-        const suggestedMerge = buildCompanyMergePlan(
-          primary,
-          duplicate,
-          matchReasons,
-          maxConfidence,
-          contacts,
-          deals,
-          timelineEvents
-        );
+    // 3. Fuzzy Company Name similarity
+    const clean1 = normalizeCompanyNameForComparison(comp1.name);
+    const clean2 = normalizeCompanyNameForComparison(comp2.name);
+    const jwName = jaroWinklerSimilarity(clean1, clean2);
+    const levName = levenshteinSimilarity(clean1, clean2);
+    const bestSim = Math.max(jwName, levName);
 
-        const mergeBlock = getCompanyMergeBlock(primary.cnpj, duplicate.cnpj);
-        results.push({
-          entityType: 'COMPANY',
-          primary,
-          duplicate,
-          confidenceScore: maxConfidence,
-          matchReasons,
-          suggestedMerge,
-          ...(mergeBlock
-            ? { mergeBlocked: true, mergeBlockedCode: mergeBlock.code, mergeBlockedReason: mergeBlock.reason }
-            : {}),
-        });
-      }
+    if (bestSim >= 0.85) {
+      const fuzzyScore = Math.min(92, Math.round(bestSim * 94));
+      matchReasons.push(`Razão social / nome similar (${Math.round(bestSim * 100)}%)`);
+      maxConfidence = Math.max(maxConfidence, fuzzyScore);
+    }
+
+    if (matchReasons.length > 0 && maxConfidence >= 75) {
+      const { primary, duplicate } = choosePrimaryRecord(comp1, comp2);
+      const suggestedMerge = buildCompanyMergePlan(
+        primary,
+        duplicate,
+        matchReasons,
+        maxConfidence,
+        contacts,
+        deals,
+        timelineEvents,
+        counts
+      );
+
+      const mergeBlock = getCompanyMergeBlock(primary.cnpj, duplicate.cnpj);
+      results.push({
+        entityType: 'COMPANY',
+        primary,
+        duplicate,
+        confidenceScore: maxConfidence,
+        matchReasons,
+        suggestedMerge,
+        ...(mergeBlock
+          ? { mergeBlocked: true, mergeBlockedCode: mergeBlock.code, mergeBlockedReason: mergeBlock.reason }
+          : {}),
+      });
     }
   }
 
