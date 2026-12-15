@@ -86,6 +86,13 @@ export interface DataHealthSummaryReport {
   issues: DataHealthIssue[];
   recommendations: string[];
   generatedAt: string;
+  /**
+   * Duplicadas sob demanda (perf 15/12/2026): true quando o resumo foi montado sem a detecção de
+   * duplicadas (carregamento inicial, resultado ainda não calculado). Nesse caso os números de
+   * duplicadas (deduplicationHealth, duplicateContactsCount, duplicateCompaniesCount) e o
+   * globalHealthScore não incluem as duplicadas; a tela busca /api/data-health/summary depois.
+   */
+  duplicatesPending?: boolean;
 }
 
 export interface CrmAuditActor {
@@ -124,7 +131,15 @@ export interface AutoCleanResult {
 export class DataHealthService {
   private enrichmentService = new EnrichmentService();
 
-  generateHealthSummary(repo: CrmRepository): DataHealthSummaryReport {
+  generateHealthSummary(
+    repo: CrmRepository,
+    duplicates?:
+      | {
+          contactDuplicates: ReturnType<typeof detectDuplicateContacts>;
+          companyDuplicates: ReturnType<typeof detectDuplicateCompanies>;
+        }
+      | 'pending'
+  ): DataHealthSummaryReport {
     const contacts = repo.listContacts();
     const companies = repo.listCompanies();
     const deals = repo.listDeals();
@@ -133,10 +148,22 @@ export class DataHealthService {
 
     const nowMs = Date.now();
     const issues: DataHealthIssue[] = [];
+    const duplicatesPending = duplicates === 'pending';
 
     // 1. Detect Duplicate Contacts & Companies
-    const dupContacts = detectDuplicateContacts(contacts, deals, timelineEvents);
-    const dupCompanies = detectDuplicateCompanies(companies, contacts, deals, timelineEvents);
+    // 'pending': não roda a detecção (carregamento inicial). Resultado pronto: reaproveita.
+    const dupContacts =
+      duplicates === 'pending'
+        ? []
+        : duplicates
+          ? duplicates.contactDuplicates
+          : detectDuplicateContacts(contacts, deals, timelineEvents);
+    const dupCompanies =
+      duplicates === 'pending'
+        ? []
+        : duplicates
+          ? duplicates.companyDuplicates
+          : detectDuplicateCompanies(companies, contacts, deals, timelineEvents);
 
     for (const pair of dupContacts) {
       issues.push({
@@ -360,7 +387,16 @@ export class DataHealthService {
       const prev = previousDetectedAt.get(iss.id);
       if (prev) iss.detectedAt = prev;
     }
-    repo.setDataHealthIssues(topIssuesBySeverity(issues, PERSISTED_HEALTH_ISSUES_MAX));
+    // Resumo sem duplicadas não grava a lista de problemas (apagaria as duplicadas já registradas).
+    if (!duplicatesPending) {
+      repo.setDataHealthIssues(topIssuesBySeverity(issues, PERSISTED_HEALTH_ISSUES_MAX));
+    } else {
+      // Sem detecção nesta carga: mantém as duplicadas já registradas e atualiza os demais alertas.
+      const keptDuplicates = repo
+        .listDataHealthIssues()
+        .filter((i) => i.issueType === 'DUPLICATE_CONTACT' || i.issueType === 'DUPLICATE_COMPANY');
+      repo.setDataHealthIssues(topIssuesBySeverity([...issues, ...keptDuplicates], PERSISTED_HEALTH_ISSUES_MAX));
+    }
 
     // 5. Calculate Sub-Scores & Global Health Score (0-100)
     const avgContactCompleteness =
@@ -463,6 +499,7 @@ export class DataHealthService {
       issues,
       recommendations,
       generatedAt: new Date().toISOString(),
+      ...(duplicatesPending ? { duplicatesPending: true } : {}),
     };
   }
 

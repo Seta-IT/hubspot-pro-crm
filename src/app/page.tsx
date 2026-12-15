@@ -317,6 +317,33 @@ export default function HubSpotProCrmApp() {
           if (d.dealsForecast) setDealsForecast(d.dealsForecast);
           if (d.healthSummary) setHealthSummary(d.healthSummary);
           if (d.duplicates) setDuplicates(d.duplicates);
+          // Duplicadas sob demanda (perf 15/12/2026): o bootstrap não calcula mais as duplicadas.
+          // Quando o resultado guardado não vale para os dados atuais, busca o resumo em segundo
+          // plano (não segura a abertura) para atualizar a nota de saúde e os totais.
+          if (d.healthSummary?.duplicatesPending || d.duplicates?.pending) {
+            fetch('/api/data-health/summary', { cache: 'no-store' })
+              .then((sr) => (sr.ok ? sr.json() : null))
+              .then((sj) => {
+                const hs = sj?.data;
+                if (!hs || hs.duplicatesPending) return;
+                setHealthSummary(hs);
+                const dc = hs.counts?.duplicateContactsCount;
+                const dk = hs.counts?.duplicateCompaniesCount;
+                if (typeof dc === 'number' && typeof dk === 'number') {
+                  setDuplicates((prev) => ({
+                    contactDuplicates: [],
+                    companyDuplicates: [],
+                    ...(prev || {}),
+                    contactDuplicatesTotal: dc,
+                    companyDuplicatesTotal: dk,
+                    totalDuplicates: dc + dk,
+                    deferred: true,
+                    pending: false,
+                  }) as DuplicatesPayload);
+                }
+              })
+              .catch(() => {});
+          }
           if (d.workflows) setWorkflows(d.workflows);
           if (d.workflowExecutions) setWorkflowExecutions(d.workflowExecutions);
           if (d.sequences) setSequences(d.sequences);

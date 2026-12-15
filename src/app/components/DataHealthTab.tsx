@@ -48,7 +48,11 @@ import { AuditCapacityPanel } from './AuditCapacityPanel';
 export interface DuplicatesPayload {
   contactDuplicates: DuplicateCandidatePair<Contact>[];
   companyDuplicates: DuplicateCandidatePair<Company>[];
-  totalDuplicates: number;
+  totalDuplicates: number | null;
+  /** Duplicadas sob demanda: bootstrap sem resultado guardado válido (totais ainda não calculados). */
+  pending?: boolean;
+  contactDuplicatesTotal?: number | null;
+  companyDuplicatesTotal?: number | null;
 }
 
 interface DataHealthTabProps {
@@ -178,7 +182,7 @@ export default function DataHealthTab({
       setDupMoreLoading(null);
     }
   };
-  const bootstrapDuplicatesTotal = duplicates?.totalDuplicates ?? 0;
+  const bootstrapDuplicatesTotal: number | string = duplicates?.totalDuplicates ?? (deferredDuplicates ? '…' : 0);
   const duplicatesPending = deferredDuplicates && duplicatesLoad !== 'ready';
   if (deferredDuplicates) duplicates = loadedDuplicates;
 

@@ -141,7 +141,7 @@ export interface DuplicateCandidatePair<T> {
   mergeBlockedReason?: string;
 }
 
-function choosePrimaryRecord<T extends { completenessScore: number; updatedAt: string; createdAt: string }>(
+export function choosePrimaryRecord<T extends { completenessScore: number; updatedAt: string; createdAt: string }>(
   a: T,
   b: T
 ): { primary: T; duplicate: T } {
@@ -464,10 +464,16 @@ function sortedPairKeys(keys: Iterable<number>, n: number): Array<[number, numbe
   return arr.map((k) => [Math.floor(k / n), k % n] as [number, number]);
 }
 
+export interface DetectSubset {
+  /** Quando presente, só avalia pares em que pelo menos um dos registros tem id no conjunto. */
+  touchIds?: ReadonlySet<string>;
+}
+
 export function detectDuplicateContacts(
   contacts: Contact[],
   deals: Deal[] = [],
-  timelineEvents: TimelineEvent[] = []
+  timelineEvents: TimelineEvent[] = [],
+  subset?: DetectSubset
 ): DuplicateCandidatePair<Contact>[] {
   const results: DuplicateCandidatePair<Contact>[] = [];
   const n = contacts.length;
@@ -495,9 +501,11 @@ export function detectDuplicateContacts(
     if (localPrefix[i]) buckets.add(`l:${localPrefix[i]}`, i);
   }
 
+  const touch = subset?.touchIds;
   for (const [i, j] of sortedPairKeys(buckets.pairs(n), n)) {
     const c1 = contacts[i];
     const c2 = contacts[j];
+    if (touch && !touch.has(c1.id) && !touch.has(c2.id)) continue;
 
     const matchReasons: string[] = [];
     let maxConfidence = 0;
@@ -834,7 +842,227 @@ export function detectProtectedBranchCompaniesNaive(companies: Company[]): Prote
   return pairs;
 }
 
+/**
+ * Detecção de empresas duplicadas — versão rápida, mesmo resultado e mesma ordem da original
+ * (detectDuplicateCompaniesNaive, mantida como referência dos testes).
+ *
+ * Antes (15/12/2026, 4.425 empresas): ~107 s por execução, porque quase todos os 9,8 milhões de
+ * pares passavam pelo filtro de tamanho, cada par renormalizava os nomes e montava a matriz
+ * completa do Levenshtein, e o conjunto de candidatos guardava ~8,4 milhões de chaves.
+ * Agora:
+ * - nomes, CNPJ e domínio normalizados uma vez por empresa;
+ * - pares por CNPJ/domínio iguais saem de índice (baldes), sem varrer todos os pares;
+ * - similaridade de nome: O(n²) comparações, mas cada uma começa por um limite superior barato
+ *   (histograma de caracteres) e só calcula Jaro-Winkler/Levenshtein quando o limite permite >= 0,85,
+ *   com Levenshtein em duas linhas e corte antecipado;
+ * - avaliação final (regras, motivos, plano de mescla) idêntica, na mesma ordem de pares (i < j).
+ */
 export function detectDuplicateCompanies(
+  companies: Company[],
+  contacts: Contact[] = [],
+  deals: Deal[] = [],
+  timelineEvents: TimelineEvent[] = [],
+  subset?: DetectSubset
+): DuplicateCandidatePair<Company>[] {
+  const results: DuplicateCandidatePair<Company>[] = [];
+  const n = companies.length;
+  if (n < 2) return results;
+  const counts = buildMergePlanCounts(contacts, deals, timelineEvents);
+
+  const cnpjs = companies.map((c) => validateCnpj(c.cnpj));
+  const domains = companies.map((c) => normalizeCorporateDomain(c.domain));
+  const names = companies.map((c) => normalizeTextForComparison(normalizeCompanyNameForComparison(c.name)));
+  const conflicts = companies.map((c) => normalizeCnpjDigits(c.cnpj));
+  const touch = subset?.touchIds;
+
+  // Pares que entram por CNPJ ou domínio idêntico (regras 1 e 2).
+  const exact = new PairBuckets();
+  for (let i = 0; i < n; i++) {
+    if (cnpjs[i].digits) exact.add(`cnpj:${cnpjs[i].digits}`, i);
+    if (domains[i].isValid && domains[i].domain) exact.add(`dom:${domains[i].domain}`, i);
+  }
+  const exactPairs = exact.pairs(n);
+
+  // Histograma de caracteres (a-z, 0-9, espaço) para o limite superior de similaridade.
+  const SLOTS = 37;
+  const hist = new Int16Array(n * SLOTS);
+  for (let i = 0; i < n; i++) {
+    const t = names[i];
+    for (let x = 0; x < t.length; x++) {
+      const ch = t.charCodeAt(x);
+      const slot = ch >= 97 && ch <= 122 ? ch - 97 : ch >= 48 && ch <= 57 ? 26 + ch - 48 : 36;
+      hist[i * SLOTS + slot]++;
+    }
+  }
+  const prev: number[] = [];
+  const cur: number[] = [];
+  const levSim = (a: string, b: string): number => {
+    // Mesmo valor de 1 - levenshteinDistance(a, b) / maxLen, com duas linhas.
+    const m = a.length;
+    const k = b.length;
+    for (let j = 0; j <= k; j++) prev[j] = j;
+    for (let i = 1; i <= m; i++) {
+      cur[0] = i;
+      const ca = a.charCodeAt(i - 1);
+      for (let j = 1; j <= k; j++) {
+        const cost = ca === b.charCodeAt(j - 1) ? 0 : 1;
+        cur[j] = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + cost);
+      }
+      for (let j = 0; j <= k; j++) prev[j] = cur[j];
+    }
+    return 1 - prev[k] / Math.max(m, k);
+  };
+  let m1 = new Uint8Array(64);
+  let m2 = new Uint8Array(64);
+  const jwSim = (a: string, b: string): number => {
+    // Mesmo cálculo de jaroWinklerSimilarity sobre textos já normalizados.
+    if (a === b) return 1;
+    const len1 = a.length;
+    const len2 = b.length;
+    if (len1 === 0 || len2 === 0) return 0;
+    if (m1.length < len1) m1 = new Uint8Array(len1 * 2);
+    if (m2.length < len2) m2 = new Uint8Array(len2 * 2);
+    m1.fill(0, 0, len1);
+    m2.fill(0, 0, len2);
+    const matchDistance = Math.max(0, Math.floor(Math.max(len1, len2) / 2) - 1);
+    let matches = 0;
+    for (let i = 0; i < len1; i++) {
+      const start = Math.max(0, i - matchDistance);
+      const end = Math.min(i + matchDistance + 1, len2);
+      const ca = a.charCodeAt(i);
+      for (let j = start; j < end; j++) {
+        if (m2[j]) continue;
+        if (ca !== b.charCodeAt(j)) continue;
+        m1[i] = 1;
+        m2[j] = 1;
+        matches++;
+        break;
+      }
+    }
+    if (matches === 0) return 0;
+    let t = 0;
+    let k = 0;
+    for (let i = 0; i < len1; i++) {
+      if (!m1[i]) continue;
+      while (!m2[k]) k++;
+      if (a.charCodeAt(i) !== b.charCodeAt(k)) t++;
+      k++;
+    }
+    const jaro = (matches / len1 + matches / len2 + (matches - t / 2) / matches) / 3;
+    let prefix = 0;
+    const maxPrefix = Math.min(4, len1, len2);
+    for (let x = 0; x < maxPrefix; x++) {
+      if (a[x] === b[x]) prefix++;
+      else break;
+    }
+    return jaro + prefix * 0.1 * (1 - jaro);
+  };
+  /** Igual a Math.max(jaroWinklerSimilarity(clean1, clean2), levenshteinSimilarity(clean1, clean2)). */
+  const nameSim = (i: number, j: number): number => {
+    const a = names[i];
+    const b = names[j];
+    // levenshteinSimilarity: dois vazios = 1; um vazio = 0. jaroWinkler: qualquer vazio = 0.
+    if (!a && !b) return 1;
+    if (!a || !b) return 0;
+    if (a === b) return 1;
+    const la = a.length;
+    const lb = b.length;
+    const maxLen = Math.max(la, lb);
+    let inter = 0;
+    const oi = i * SLOTS;
+    const oj = j * SLOTS;
+    for (let x = 0; x < SLOTS; x++) inter += Math.min(hist[oi + x], hist[oj + x]);
+    // matches do Jaro <= inter; Winkler soma no máximo 0,4 * (1 - jaro). Levenshtein: distância >= maxLen - inter.
+    const jaroUb = inter === 0 ? 0 : (inter / la + inter / lb + 1) / 3;
+    const jwUb = jaroUb + 0.4 * (1 - jaroUb);
+    const levUb = 1 - (maxLen - inter) / maxLen;
+    if (jwUb < 0.85 - 1e-9 && levUb < 0.85 - 1e-9) return 0;
+    return Math.max(jwSim(a, b), levSim(a, b));
+  };
+
+  for (let i = 0; i < n; i++) {
+    for (let j = i + 1; j < n; j++) {
+      const key = i * n + j;
+      if (touch && !touch.has(companies[i].id) && !touch.has(companies[j].id)) continue;
+      const isExact = exactPairs.has(key);
+
+      // REGRA FISCAL ESTRITA: Empresas com CNPJs preenchidos e diferentes NUNCA são duplicadas (ex: Matriz e Filial)
+      const dA = conflicts[i];
+      const dB = conflicts[j];
+      if (dA.length > 0 && dB.length > 0 && dA !== dB) {
+        continue;
+      }
+
+      // 3. Fuzzy Company Name similarity (calculada só quando pode influenciar o resultado)
+      let bestSim = 0;
+      if (isExact) {
+        bestSim = Math.max(jaroWinklerSimilarity(names[i], names[j]), levenshteinSimilarity(names[i], names[j]));
+      } else {
+        bestSim = nameSim(i, j);
+        if (bestSim < 0.85) continue;
+      }
+
+      const matchReasons: string[] = [];
+      let maxConfidence = 0;
+
+      // 1. Exact CNPJ match
+      const cnpj1 = cnpjs[i];
+      const cnpj2 = cnpjs[j];
+      if (cnpj1.digits && cnpj2.digits && cnpj1.digits === cnpj2.digits) {
+        matchReasons.push(`CNPJ idêntico (${cnpj1.formatted || cnpj1.digits})`);
+        maxConfidence = Math.max(maxConfidence, 100);
+      }
+
+      // 2. Exact Corporate Domain match
+      const dom1 = domains[i];
+      const dom2 = domains[j];
+      if (dom1.isValid && dom2.isValid && dom1.domain && dom1.domain === dom2.domain) {
+        matchReasons.push(`Domínio corporativo idêntico (${dom1.domain})`);
+        maxConfidence = Math.max(maxConfidence, 97);
+      }
+
+      // 3. Fuzzy Company Name similarity
+      if (bestSim >= 0.85) {
+        const fuzzyScore = Math.min(92, Math.round(bestSim * 94));
+        matchReasons.push(`Razão social / nome similar (${Math.round(bestSim * 100)}%)`);
+        maxConfidence = Math.max(maxConfidence, fuzzyScore);
+      }
+
+      if (matchReasons.length > 0 && maxConfidence >= 75) {
+        const comp1 = companies[i];
+        const comp2 = companies[j];
+        const { primary, duplicate } = choosePrimaryRecord(comp1, comp2);
+        const suggestedMerge = buildCompanyMergePlan(
+          primary,
+          duplicate,
+          matchReasons,
+          maxConfidence,
+          contacts,
+          deals,
+          timelineEvents,
+          counts
+        );
+
+        const mergeBlock = getCompanyMergeBlock(primary.cnpj, duplicate.cnpj);
+        results.push({
+          entityType: 'COMPANY',
+          primary,
+          duplicate,
+          confidenceScore: maxConfidence,
+          matchReasons,
+          suggestedMerge,
+          ...(mergeBlock
+            ? { mergeBlocked: true, mergeBlockedCode: mergeBlock.code, mergeBlockedReason: mergeBlock.reason }
+            : {}),
+        });
+      }
+    }
+  }
+
+  return results.sort((a, b) => b.confidenceScore - a.confidenceScore);
+}
+
+export function detectDuplicateCompaniesNaive(
   companies: Company[],
   contacts: Contact[] = [],
   deals: Deal[] = [],
@@ -967,3 +1195,4 @@ export function detectDuplicateCompanies(
 
   return results.sort((a, b) => b.confidenceScore - a.confidenceScore);
 }
+

@@ -162,6 +162,7 @@ import {
   getCompanyMergeBlock,
   haveConflictingCnpjs,
 } from '../modules/data-health/deduplication';
+import { sharedDuplicatesStore } from '../modules/data-health/duplicates-store';
 import { DataHealthService } from '../modules/data-health/health-service';
 import { checkMirrorOrphans } from '../modules/data-health/mirror-orphans';
 import { EnrichmentService } from '../modules/enrichment/enrichment-service';
@@ -1908,20 +1909,41 @@ export class CrmApiRouter {
       }),
     }));
 
-    const healthSummary = this.healthService.generateHealthSummary(this.repo);
     const timeline = this.repo.listTimelineEvents();
-    const contactDuplicates = detectDuplicateContacts(rawContacts, rawDeals, timeline);
-    const companyDuplicates = detectDuplicateCompanies(rawCompanies, rawContacts, rawDeals, timeline);
+    // Duplicadas sob demanda (perf 15/12/2026): o carregamento inicial NÃO roda mais a detecção de
+    // duplicadas (com 4.425 empresas e 8.249 contatos eram ~2 execuções de ~110 s por bootstrap).
+    // Usa o resultado guardado só se ainda vale para os dados atuais; senão devolve pendente e a
+    // detecção roda quando o Data Health abre (/api/data-health/summary e /duplicates).
+    const cachedDuplicates = sharedDuplicatesStore.peek('all', {
+      contacts: rawContacts,
+      companies: rawCompanies,
+      deals: rawDeals,
+      timeline,
+    });
+    const healthSummary = this.healthService.generateHealthSummary(
+      this.repo,
+      cachedDuplicates ?? 'pending'
+    );
     // CCE-2: a lista completa de pares duplicados chegou a 38 MB com a base importada; o bootstrap
     // leva só os totais e a tela Data Health busca os pares em GET /api/data-health/duplicates.
-    const duplicates = {
-      contactDuplicates: [],
-      companyDuplicates: [],
-      totalDuplicates: contactDuplicates.length + companyDuplicates.length,
-      contactDuplicatesTotal: contactDuplicates.length,
-      companyDuplicatesTotal: companyDuplicates.length,
-      deferred: true,
-    };
+    const duplicates = cachedDuplicates
+      ? {
+          contactDuplicates: [],
+          companyDuplicates: [],
+          totalDuplicates: cachedDuplicates.contactDuplicates.length + cachedDuplicates.companyDuplicates.length,
+          contactDuplicatesTotal: cachedDuplicates.contactDuplicates.length,
+          companyDuplicatesTotal: cachedDuplicates.companyDuplicates.length,
+          deferred: true,
+        }
+      : {
+          contactDuplicates: [],
+          companyDuplicates: [],
+          totalDuplicates: null,
+          contactDuplicatesTotal: null,
+          companyDuplicatesTotal: null,
+          deferred: true,
+          pending: true,
+        };
 
     const workflows = this.repo.listWorkflows();
     const workflowExecutions = this.repo.listWorkflowExecutions();
@@ -7114,29 +7136,22 @@ export class CrmApiRouter {
    * A chave usa as referências dos arrays do estado (o repositório troca o array a cada gravação)
    * e os ids visíveis (carteira), então qualquer alteração ou outro usuário recalcula.
    */
-  private duplicatesCache: { key: string; refs: unknown[]; contactDuplicates: ReturnType<typeof detectDuplicateContacts>; companyDuplicates: ReturnType<typeof detectDuplicateCompanies> } | null = null;
   /** Data Health em blocos: pares matriz/filial calculados no servidor (O(n²)) com cache. */
   private protectedBranchCache = new ProtectedBranchCache();
 
+  /**
+   * Duplicadas sob demanda (perf 15/12/2026): resultado guardado por escopo (carteira) no
+   * sharedDuplicatesStore, com versão pelo conteúdo dos registros e recálculo incremental.
+   * scopeKey 'all' é a base inteira (bootstrap e resumo); carteira restrita usa a própria chave.
+   */
   private cachedDuplicates(
     contacts: Contact[],
     companies: Company[],
     deals: ReturnType<CrmRepository['listDeals']>,
-    timeline: ReturnType<CrmRepository['listTimelineEvents']>
+    timeline: ReturnType<CrmRepository['listTimelineEvents']>,
+    scopeKey = 'all'
   ) {
-    const state = this.repo.getState() as unknown as Record<string, unknown>;
-    // Edições trocam o objeto no mesmo array (in place), então a chave inclui updatedAt de cada registro.
-    const refs = [state.contacts, state.companies, state.deals, state.timelineEvents];
-    const stamp = (x: { id: string; updatedAt?: string | null }) => `${x.id}@${x.updatedAt || ''}`;
-    const key = `${contacts.map(stamp).join(',')}|${companies.map(stamp).join(',')}|${deals.map(stamp).join(',')}|${timeline.map((e) => `${e.id}@${(e as { updatedAt?: string | null }).updatedAt || e.createdAt || ''}`).join(',')}`;
-    const hit = this.duplicatesCache;
-    if (hit && hit.key === key && hit.refs.every((r, i) => r === refs[i])) {
-      return { contactDuplicates: hit.contactDuplicates, companyDuplicates: hit.companyDuplicates };
-    }
-    const contactDuplicates = detectDuplicateContacts(contacts, deals, timeline);
-    const companyDuplicates = detectDuplicateCompanies(companies, contacts, deals, timeline);
-    this.duplicatesCache = { key, refs, contactDuplicates, companyDuplicates };
-    return { contactDuplicates, companyDuplicates };
+    return sharedDuplicatesStore.get(scopeKey, { contacts, companies, deals, timeline });
   }
 
   private scopeBootstrapProposals<T>(payload: T, query: Record<string, string | undefined>, ctx: { trustedInternal: boolean; serviceAccount?: boolean }): T {
@@ -10365,7 +10380,14 @@ export class CrmApiRouter {
       }
 
       if (cleanPath === '/api/data-health/summary' && method === 'GET') {
-        const summary = this.healthService.generateHealthSummary(this.repo);
+        // Duplicadas sob demanda: aqui (e em /duplicates) a detecção roda, com resultado guardado.
+        const summaryDuplicates = sharedDuplicatesStore.get('all', {
+          contacts: this.repo.listContacts(),
+          companies: this.repo.listCompanies(),
+          deals: this.repo.listDeals(),
+          timeline: this.repo.listTimelineEvents(),
+        });
+        const summary = this.healthService.generateHealthSummary(this.repo, summaryDuplicates);
         return { status: 200, body: { data: summary } };
       }
 
@@ -10380,7 +10402,11 @@ export class CrmApiRouter {
         const deals = this.repo.listDeals().filter((d) => dupGuard.canSeeOwned(d.ownerId));
         const timeline = this.repo.listTimelineEvents().filter((ev) => dupGuard.canSee(ev));
 
-        const { contactDuplicates, companyDuplicates } = this.cachedDuplicates(contacts, companies, deals, timeline);
+        const dupScopeKey = dupGuard.restricted
+          ? 'carteira:' +
+            [contacts, companies, deals, timeline].map((arr) => arr.map((x) => (x as { id: string }).id).join(',')).join('|')
+          : 'all';
+        const { contactDuplicates, companyDuplicates } = this.cachedDuplicates(contacts, companies, deals, timeline, dupScopeKey);
         // CCE-2: ?limit=&offset= paginam os pares (9,6 mil pares = 38 MB sem paginação).
         // Revisão CISO (M1): sem limit, padrão 200 e teto 500. As leituras internas da API v1
         // paginam por dentro (data-port) para obter o conjunto completo.
