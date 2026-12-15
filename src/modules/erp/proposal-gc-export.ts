@@ -110,6 +110,8 @@ export interface GcExportLookups {
   dataGravacao?: string | null;
   /** Forma de pagamento definida explicitamente para esta proposta (override auditável da carga). */
   formaPagamento?: { id: string; nome: string } | null;
+  /** --sem-texto-recebimento: não acrescenta a frase do recebimento nas observações públicas (ex.: licenças sem equipamento). */
+  omitirTextoRecebimento?: boolean;
 }
 
 export interface ProposalGcExportStore {
@@ -244,6 +246,8 @@ export interface GcExportPreviewRow {
   avisos?: string[];
   /** Forma de pagamento definida por --forma-pagamento, registrada para auditoria. */
   formaPagamentoOverride?: { id: string; nome: string };
+  /** Registrado quando o código está em --sem-texto-recebimento. */
+  semTextoRecebimento?: true;
   acao: 'CREATE' | 'UPDATE' | 'SKIP';
   clienteId: string | null;
   metodo: GcClienteMetodo | null;
@@ -285,6 +289,8 @@ export interface GcExportCliArgs {
   exclude: Set<string>;
   /** Forma de pagamento definida explicitamente por código da proposta (--forma-pagamento 4728=boleto,...). */
   formaPagamento: Map<string, { id: string; nome: string }>;
+  /** Códigos em --sem-texto-recebimento. */
+  semTextoRecebimento: Set<string>;
   error: string | null;
 }
 
@@ -302,6 +308,7 @@ export function parseGcExportCliArgs(argv: string[]): GcExportCliArgs {
   };
   const only = read('--only');
   const exclude = read('--exclude');
+  const semTextoRecebimento = read('--sem-texto-recebimento');
   const formaPagamento = new Map<string, { id: string; nome: string }>();
   let formaError: string | null = null;
   const formaAt = argv.indexOf('--forma-pagamento');
@@ -331,7 +338,8 @@ export function parseGcExportCliArgs(argv: string[]): GcExportCliArgs {
     only: only.values,
     exclude: exclude.values,
     formaPagamento,
-    error: only.error || exclude.error || formaError,
+    semTextoRecebimento: semTextoRecebimento.values,
+    error: only.error || exclude.error || formaError || semTextoRecebimento.error,
   };
 }
 
@@ -758,7 +766,7 @@ export async function resolveGcItemsForProposal(
 export async function buildGcExportPreview(
   proposals: ErpCommercialProposal[],
   directory: GcExportDirectory,
-  opts: { formaPagamento?: Map<string, { id: string; nome: string }>; only?: Set<string>; exclude?: Set<string>; catalog?: GcCatalogRef[]; companies?: Array<{ id?: string | null; name?: string | null; cnpj?: string | null }> } = {}
+  opts: { semTextoRecebimento?: Set<string>; formaPagamento?: Map<string, { id: string; nome: string }>; only?: Set<string>; exclude?: Set<string>; catalog?: GcCatalogRef[]; companies?: Array<{ id?: string | null; name?: string | null; cnpj?: string | null }> } = {}
 ): Promise<GcExportPreviewRow[]> {
   const only = opts.only || new Set<string>();
   const exclude = opts.exclude || new Set<string>();
@@ -845,6 +853,7 @@ export async function buildGcExportPreview(
     const avisosPagamento = avisosPagamentoDoPayload(
       buildGcOrcamentoPayload(proposal, {
         formaPagamento: opts.formaPagamento?.get(code) || null,
+        omitirTextoRecebimento: opts.semTextoRecebimento?.has(code) === true,
         dataGravacao: gcHojeSaoPaulo(),
         clienteId: resolved.clienteId,
         omitCodigo: numero.conflito === true,
@@ -871,6 +880,7 @@ export async function buildGcExportPreview(
       ...base,
       ...(avisosPagamento.length ? { avisos: avisosPagamento } : {}),
       ...(override ? { formaPagamentoOverride: override } : {}),
+      ...(opts.semTextoRecebimento?.has(code) ? { semTextoRecebimento: true as const } : {}),
       acao: orcamentoId ? 'UPDATE' : 'CREATE',
       clienteId: resolved.clienteId,
       metodo: resolved.metodo,
@@ -1527,7 +1537,7 @@ export function buildGcOrcamentoPayload(
       ? [observacoes, `Condição de pagamento: ${stripStiHubRefs(condicaoTexto)}`].filter(Boolean).join('\n\n')
       : observacoes;
 
-  const observacoesComCondicao = planoPagamento.pendenteRecebimento
+  const observacoesComCondicao = planoPagamento.pendenteRecebimento && lookups.omitirTextoRecebimento !== true
     ? [observacoesComCondicaoBase, GC_EXPORT_TEXTO_PENDENTE_RECEBIMENTO].filter(Boolean).join('\n\n')
     : observacoesComCondicaoBase;
 
@@ -1559,7 +1569,11 @@ export function buildGcOrcamentoPayload(
     servicos,
     pagamentos: planoPagamento.pagamentos,
   };
-  if (planoPagamento.avisos.length) gcPayloadAvisos.set(payload, [...planoPagamento.avisos]);
+  const avisosPayload = [...planoPagamento.avisos];
+  if (planoPagamento.pendenteRecebimento && lookups.omitirTextoRecebimento === true) {
+    avisosPayload.push('texto_recebimento_omitido: --sem-texto-recebimento; frase do recebimento fora das observações públicas');
+  }
+  if (avisosPayload.length) gcPayloadAvisos.set(payload, avisosPayload);
   return payload;
 }
 
@@ -2049,6 +2063,7 @@ export async function applyGcExportPreview(
     directory?: GcExportDirectory;
     proofs?: GcCargaProof[];
     formaPagamento?: Map<string, { id: string; nome: string }>;
+    semTextoRecebimento?: Set<string>;
     pending?: Array<{ proposalId: string; ref: string }>;
     resultadoAnterior?: unknown;
     proofKey?: string | null;
@@ -2069,6 +2084,7 @@ export async function applyGcExportPreview(
       const row = byRow.get(proposal.id);
       return {
         formaPagamento: row ? opts.formaPagamento?.get(row.code) || null : null,
+        omitirTextoRecebimento: row ? opts.semTextoRecebimento?.has(row.code) === true : false,
         clienteId: row?.clienteId || null,
         omitCodigo: row?.conflitoNumero === true,
         itemLinks: (row?.itens || []).map((item) => ({ itemId: item.itemId, gcId: item.gcId })),
@@ -2233,6 +2249,7 @@ export async function runProposalGcExportCli(
     only: args.only,
     exclude: args.exclude,
     formaPagamento: args.formaPagamento,
+    semTextoRecebimento: args.semTextoRecebimento,
   });
   const dryFile = `${args.file}.gc-export-dry-run.json`;
   if (!args.apply) {
@@ -2266,6 +2283,7 @@ export async function runProposalGcExportCli(
   const results = await applyGcExportPreview(rows, proposals, {
     directory: sourceDirectory,
     formaPagamento: args.formaPagamento,
+    semTextoRecebimento: args.semTextoRecebimento,
     proofs,
     resultadoAnterior,
     proofKey,
