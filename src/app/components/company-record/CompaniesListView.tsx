@@ -9,7 +9,7 @@
 // com a carteira do usuário. Clicar no nome abre a página da empresa.
 // ============================================================================
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Building2, ExternalLink } from 'lucide-react';
+import { ExternalLink } from 'lucide-react';
 import {
   companyListCsv,
   companyListQueryString,
@@ -85,6 +85,8 @@ export interface CompanyListResponse {
 type ListLoad = { state: 'loading' } | { state: 'ready'; res: CompanyListResponse } | { state: 'forbidden' } | { state: 'error'; message: string };
 
 export interface CompaniesListViewProps {
+  /** Ações extras à direita do título (Atualizar, Enriquecer Base IA). */
+  headerActions?: React.ReactNode;
   onOpenCompany: (id: string) => void;
   onOpenContact?: (id: string) => void;
   canViewContacts?: boolean;
@@ -127,11 +129,6 @@ export function companyQueryFromView(view: CrmListView, page: number): CompanyLi
     page: String(page),
     perPage: String(view.perPage),
   });
-}
-
-function initialsOf(name: string): string {
-  const w = String(name || '').trim().split(/\s+/).filter(Boolean);
-  return (w.length > 1 ? w[0][0] + w[1][0] : String(w[0] || 'E').slice(0, 2)).toUpperCase();
 }
 
 const DASH = <span className="text-[#7c98b6]">--</span>;
@@ -209,16 +206,13 @@ export default function CompaniesListView(props: CompaniesListViewProps) {
     if (r.contactsCount > 1 || !r.primaryContact) return <span className="font-semibold">{r.contactsCount} registros</span>;
     const c = r.primaryContact;
     return (
-      <span className="inline-flex items-center gap-1.5 min-w-0">
-        <span className="w-5 h-5 rounded-full bg-[#eaf0f6] text-[#516f90] text-[9px] font-semibold flex items-center justify-center shrink-0">{initialsOf(c.name)}</span>
-        {canViewContacts && onOpenContact ? (
-          <button type="button" onClick={() => onOpenContact(c.id)} className="text-[#0091ae] font-semibold hover:underline truncate cursor-pointer">
-            {c.name}
-          </button>
-        ) : (
-          <span className="truncate">{c.name}</span>
-        )}
-      </span>
+      canViewContacts && onOpenContact ? (
+        <button type="button" onClick={() => onOpenContact(c.id)} className="inline-block max-w-full truncate align-middle text-left text-[#0091ae] font-medium hover:underline cursor-pointer">
+          {c.name}
+        </button>
+      ) : (
+        <span>{c.name}</span>
+      )
     );
   };
 
@@ -256,7 +250,7 @@ export default function CompaniesListView(props: CompaniesListViewProps) {
       defaultOn: true,
       render: (r) =>
         r.parentCompany ? (
-          <button type="button" onClick={() => onOpenCompany(r.parentCompany!.id)} className="text-[#0091ae] font-semibold hover:underline cursor-pointer">
+          <button type="button" onClick={() => onOpenCompany(r.parentCompany!.id)} className="inline-block max-w-full truncate align-middle text-left text-[#0091ae] font-medium hover:underline cursor-pointer">
             {r.parentCompany.name}
           </button>
         ) : (
@@ -362,6 +356,7 @@ export default function CompaniesListView(props: CompaniesListViewProps) {
           noun={{ one: 'empresa', many: 'empresas', selected: (n) => n + (n === 1 ? ' empresa selecionada' : ' empresas selecionadas') }}
           addLabel={canCreateCompany && onCreateCompany ? 'Adicionar empresas' : undefined}
           onAdd={canCreateCompany ? onCreateCompany : undefined}
+          headerActions={props.headerActions}
           api={api}
           defaultColumns={DEFAULT_COLUMNS}
           searchPlaceholder="Pesquisar nome, domínio, CNPJ..."
@@ -371,15 +366,11 @@ export default function CompaniesListView(props: CompaniesListViewProps) {
           columns={columns}
           nameColumn={{
             label: 'Nome da empresa',
+            text: (r) => r.name || 'Empresa sem nome',
             render: (r) => (
-              <span className="inline-flex items-center gap-2 min-w-0">
-                <span className="w-6 h-6 rounded bg-[#eaf0f6] text-[#516f90] flex items-center justify-center shrink-0" aria-hidden>
-                  <Building2 className="w-3.5 h-3.5" />
-                </span>
-                <button type="button" onClick={() => onOpenCompany(r.id)} className="text-[#0091ae] font-semibold hover:underline truncate max-w-[200px] cursor-pointer text-left" data-testid="companies-row-name">
-                  {r.name || 'Empresa sem nome'}
-                </button>
-              </span>
+              <button type="button" onClick={() => onOpenCompany(r.id)} className="inline-block max-w-full truncate align-middle text-left text-[#0091ae] font-medium hover:underline cursor-pointer" data-testid="companies-row-name">
+                {r.name || 'Empresa sem nome'}
+              </button>
             ),
           }}
           rows={rows}

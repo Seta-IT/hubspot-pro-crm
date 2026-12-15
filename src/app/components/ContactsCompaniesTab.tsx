@@ -805,53 +805,60 @@ export default function ContactsCompaniesTab({
     return true;
   });
 
+
+  // Ações do cabeçalho da página (Atualizar, Enriquecer Base IA): no topo do card antigo (Tarefas e
+  // listas legadas) ou à direita do título "Contatos ▾"/"Empresas ▾" das listas novas.
+  const refreshButton = (
+    <>
+      {onRefreshList && subView !== 'TASKS' && (
+              <ListRefreshButton
+                listing={subView === 'COMPANIES' ? 'companies' : 'contacts'}
+                loading={refreshingList}
+                ariaLabel={subView === 'COMPANIES' ? 'Atualizar listagem de empresas' : 'Atualizar listagem de contatos'}
+                onClick={async () => {
+                  setRefreshingList(true);
+                  try {
+                    await onRefreshList(subView === 'COMPANIES' ? 'COMPANIES' : 'CONTACTS');
+                  } finally {
+                    setRefreshingList(false);
+                  }
+                }}
+              />
+            )}
+    </>
+  );
+  const enrichButton = (
+    <button
+              type="button"
+              disabled={batchEnriching}
+              onClick={handleBatchEnrich}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[4px] bg-[#eaf0f6] hover:bg-[#cbd6e2]/70 text-[#33475b] border border-[#cbd6e2] text-xs font-semibold transition disabled:opacity-50 cursor-pointer"
+            >
+              <Sparkles className="w-3.5 h-3.5 text-[#0091ae]" />
+              {batchEnriching ? "Enriquecendo..." : "Enriquecer Base IA"}
+            </button>
+  );
+  const inListMode = (subView === 'CONTACTS' && useContactsListView) || (subView === 'COMPANIES' && Boolean(onOpenCompanyRecord));
+  const listHeaderActions = (
+    <>
+      {refreshButton}
+      {enrichButton}
+    </>
+  );
   return (
     <div className="space-y-4">
       {/* ====================================================================
           HUBSPOT CRM OBJECT INDEX HEADER & SAVED VIEWS BAR
       ==================================================================== */}
+      {!inListMode && (
       <div className="bg-white rounded-[6px] border border-[#cbd6e2] shadow-2xs overflow-hidden">
         {/* Top Row: Object Type Switcher + Primary HubSpot Actions */}
         <div className="px-5 py-3.5 border-b border-[#cbd6e2] flex flex-col lg:flex-row lg:items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-3">
-            <div className="inline-flex rounded-[4px] bg-[#eaf0f6] p-0.5 border border-[#cbd6e2]">
-              <button
-                type="button"
-                onClick={() => { setSubView("CONTACTS"); onSubViewChange?.("CONTACTS"); }}
-                className={`inline-flex items-center gap-2 px-3.5 py-1.5 rounded-[3px] text-xs font-semibold transition cursor-pointer ${
-                  subView === "CONTACTS"
-                    ? "bg-white text-[#33475b] shadow-2xs border border-[#cbd6e2]"
-                    : "text-[#516f90] hover:text-[#33475b]"
-                }`}
-              >
-                <Users className="w-3.5 h-3.5 text-[#0091ae]" />
-                Contatos ({allContactsTotal})
-              </button>
-              <button
-                type="button"
-                onClick={() => { setSubView("COMPANIES"); onSubViewChange?.("COMPANIES"); }}
-                className={`inline-flex items-center gap-2 px-3.5 py-1.5 rounded-[3px] text-xs font-semibold transition cursor-pointer ${
-                  subView === "COMPANIES"
-                    ? "bg-white text-[#33475b] shadow-2xs border border-[#cbd6e2]"
-                    : "text-[#516f90] hover:text-[#33475b]"
-                }`}
-              >
-                <Building2 className="w-3.5 h-3.5 text-[#0091ae]" />
-                Empresas B2B ({companies.length})
-              </button>
-              <button
-                type="button"
-                onClick={() => { setSubView("TASKS"); onSubViewChange?.("TASKS"); }}
-                className={`inline-flex items-center gap-2 px-3.5 py-1.5 rounded-[3px] text-xs font-semibold transition cursor-pointer ${
-                  subView === "TASKS"
-                    ? "bg-white text-[#33475b] shadow-2xs border border-[#cbd6e2]"
-                    : "text-[#516f90] hover:text-[#33475b]"
-                }`}
-              >
-                <CheckSquare className="w-3.5 h-3.5 text-accent" />
-                Tarefas &amp; Follow-up STI HUB CRM
-              </button>
-            </div>
+            {/* Cada objeto tem a sua página no menu lateral (Contatos, Empresas, Tarefas): sem abas de troca aqui. */}
+            <h1 className="text-[20px] leading-none font-semibold text-[#33475b]" data-testid="crm-object-page-title">
+              {subView === 'COMPANIES' ? 'Empresas' : subView === 'TASKS' ? 'Tarefas & Follow-up' : 'Contatos'}
+            </h1>
             {!(subView === 'COMPANIES' && onOpenCompanyRecord) && !(subView === 'CONTACTS' && useContactsListView) && (
             <span className="text-xs text-[#516f90]">
               Exibindo{" "}
@@ -868,30 +875,8 @@ export default function ContactsCompaniesTab({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            {onRefreshList && subView !== 'TASKS' && (
-              <ListRefreshButton
-                listing={subView === 'COMPANIES' ? 'companies' : 'contacts'}
-                loading={refreshingList}
-                ariaLabel={subView === 'COMPANIES' ? 'Atualizar listagem de empresas' : 'Atualizar listagem de contatos'}
-                onClick={async () => {
-                  setRefreshingList(true);
-                  try {
-                    await onRefreshList(subView === 'COMPANIES' ? 'COMPANIES' : 'CONTACTS');
-                  } finally {
-                    setRefreshingList(false);
-                  }
-                }}
-              />
-            )}
-            <button
-              type="button"
-              disabled={batchEnriching}
-              onClick={handleBatchEnrich}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[4px] bg-[#eaf0f6] hover:bg-[#cbd6e2]/70 text-[#33475b] border border-[#cbd6e2] text-xs font-semibold transition disabled:opacity-50 cursor-pointer"
-            >
-              <Sparkles className="w-3.5 h-3.5 text-[#0091ae]" />
-              {batchEnriching ? "Enriquecendo..." : "Enriquecer Base IA"}
-            </button>
+            {refreshButton}
+            {enrichButton}
 
             {!(subView === 'COMPANIES' && onOpenCompanyRecord) && (
             <button
@@ -968,6 +953,16 @@ export default function ContactsCompaniesTab({
         )}
 
       </div>
+      )}
+
+      {inListMode && enrichmentFeedback && (
+        <div className="p-3 rounded-[4px] bg-[#e5f8f6] border border-[#00bda5] flex items-center justify-between gap-2 text-xs text-[#007a6c] font-semibold" data-testid="crm-list-enrich-feedback">
+          <span>{enrichmentFeedback}</span>
+          <button type="button" onClick={() => setEnrichmentFeedback(null)} aria-label="Fechar aviso" className="text-[#007a6c] hover:text-[#33475b] cursor-pointer">
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
 
       {subView === 'CONTACTS' && useContactsListView && (
         <ContactsListView
@@ -987,6 +982,7 @@ export default function ContactsCompaniesTab({
             void onRefreshList?.('CONTACTS');
           }}
           onShowToast={onShowToast}
+          headerActions={listHeaderActions}
         />
       )}
 
@@ -1316,6 +1312,7 @@ export default function ContactsCompaniesTab({
           onBulkChanged={() => {
             void onRefreshList?.('COMPANIES');
           }}
+          headerActions={listHeaderActions}
         />
       )}
 
