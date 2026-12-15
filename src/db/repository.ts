@@ -187,6 +187,7 @@ import {
   sanitizeClientDealCustomProperties,
   type EnsureClosedDealCardResult,
 } from '../modules/deals/unified-pipelines';
+import { normalizeDealContactIds, HUBSPOT_MIRROR_PIPELINE_IDS } from '../modules/deals/hubspot-mirror-pipelines';
 import { sanitizeJournalDeal } from '../modules/deals/deal-proposal-fields';
 import { deriveServerTotpSecret, isTotpPairingPinnedByServer, unsealIamRecord } from './iam-security';
 import { SALES_AGENT_SERVICE_ID } from '../app/lib/service-account';
@@ -1158,6 +1159,14 @@ export class CrmRepository {
 
     // Ensure all 3 Seta Telecom pipelines exist with their canonical names & stages while preserving custom pipelines
     const parsedPipelines = Array.isArray(parsed.pipelines) ? parsed.pipelines : [];
+    // Funis espelho do HubSpot: NÃO são injetados na hidratação (CISO PR #115); ficam só se já
+    // estiverem gravados (produção já os tem via script) ou num ambiente novo criado pelo seed.
+    if (Array.isArray(parsed.pipelines)) {
+      const parsedIds = new Set(parsedPipelines.map((p) => p.id));
+      seedFallback.pipelines = seedFallback.pipelines.filter(
+        (p) => !HUBSPOT_MIRROR_PIPELINE_IDS.includes(p.id) || parsedIds.has(p.id)
+      );
+    }
     const seedPipeIds = new Set(seedFallback.pipelines.map((p) => p.id));
     const mergedPipelines = [...seedFallback.pipelines].sort((a, b) => a.name.localeCompare(b.name, 'pt-BR'));
     for (const p of parsedPipelines) {
@@ -1739,6 +1748,12 @@ export class CrmRepository {
       ? dealsIncomingRaw.flatMap((d) => {
           if (!d || typeof d !== 'object' || typeof d.id !== 'string') return [];
           const current = this.state.deals.find((x) => x.id === d.id);
+          // CISO PR #115: o journal do navegador nunca grava contactIds/contactId. Existente mantém os
+          // valores do servidor (a chave sai do item, o merge preserva o gravado); novo nasce sem eles.
+          // Só POST/PATCH /api/deals alteram esses campos, com validação e visibilidade.
+          d = { ...d };
+          delete (d as unknown as Record<string, unknown>).contactIds;
+          delete (d as unknown as Record<string, unknown>).contactId;
           if (!current) {
             if (d.id.trim().toLowerCase().startsWith(CLOSED_CARD_ID_PREFIX)) return [];
             // Negócio novo pelo journal não nasce no funil Negócios Fechados (só o servidor abre card).
@@ -2695,6 +2710,8 @@ export class CrmRepository {
       (totalValue >= 150000 ? "ALTA" : totalValue >= 60000 ? "MEDIA" : "BAIXA");
 
     const ownerName = input.ownerName || "Marcelo Lopes Mira";
+    const normalizedContactIds = normalizeDealContactIds(input.contactIds, input.contactId);
+
     const ownerId =
       input.ownerId ||
       (ownerName.toLowerCase().includes("evelyn")
@@ -2717,10 +2734,11 @@ export class CrmRepository {
       stageId,
       probability: input.probability ?? stage?.defaultProbability ?? 20,
       expectedCloseDate: input.expectedCloseDate ?? null,
-      contactId: input.contactId ?? null,
+      contactId: input.contactId ?? (normalizedContactIds?.[0] || null),
       companyId: input.companyId ?? null,
       ownerId,
       ownerName,
+      ...(normalizedContactIds ? { contactIds: normalizedContactIds } : {}),
       status: input.status || (stage?.isWon ? "WON" : stage?.isClosed ? "LOST" : "OPEN"),
       stageEnteredAt: input.stageEnteredAt || now,
       lastActivityAt: input.lastActivityAt || now,
@@ -2799,6 +2817,7 @@ export class CrmRepository {
         ? Number(patch.mrr) || 0
         : existing.mrr || Math.round(nextValue / nextContractMonths);
 
+
     const updated: Deal = {
       ...existing,
       ...patch,
@@ -2815,6 +2834,10 @@ export class CrmRepository {
       lastActivityAt: now,
       updatedAt: now,
     };
+    if (patch.contactIds !== undefined) {
+      updated.contactIds =
+        normalizeDealContactIds(patch.contactIds, patch.contactId !== undefined ? patch.contactId : existing.contactId) || [];
+    }
 
     const nextProposalId = linkedProposalIdFromDeal(updated);
     if (nextProposalId) {

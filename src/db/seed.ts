@@ -13,6 +13,7 @@ import {
   buildRentalSalesStages,
 } from '../modules/deals/unified-pipelines';
 import { buildSiteContactWebForm } from '../modules/web-forms/site-contact-form';
+import { buildHubspotMirrorPipelines } from '../modules/deals/hubspot-mirror-pipelines';
 
 function daysAgoIso(days: number): string {
   return new Date(Date.now() - days * 24 * 60 * 60 * 1000).toISOString();
@@ -943,6 +944,8 @@ export function createInitialSeedState(): CrmDatabaseState {
       updatedAt: daysAgoIso(1),
       stages: buildClosedDealsStages(),
     },
+    // Funis espelho do HubSpot (Vendas / Locações Serviços), com hubspotPipelineId/hubspotStageId.
+    ...buildHubspotMirrorPipelines(daysAgoIso(1)),
   ];
 
   const deals: CrmDatabaseState['deals'] = [
