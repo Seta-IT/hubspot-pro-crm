@@ -4362,6 +4362,79 @@ export class CrmApiRouter {
     return { name: 'Sistema STI-hub', email: null };
   }
 
+  /**
+   * CISO (PR #115): contactIds / contactId de negócio no POST e no PATCH /api/deals.
+   * Formato de id de contato (400), no máximo 50 itens (400), sem duplicados, contato existente (404)
+   * e visível pela permissão crm.contacts.view e pela carteira (403).
+   */
+  private validateDealContactsInput(
+    body: Record<string, unknown> | null | undefined,
+    query: Record<string, string | undefined>,
+    ctx: { trustedInternal: boolean; serviceAccount?: boolean }
+  ): { ok: true; body: Record<string, unknown>; touched: boolean } | { ok: false; status: number; body: Record<string, unknown> } {
+    const src: Record<string, unknown> = body && typeof body === 'object' ? { ...body } : {};
+    const hasList = src.contactIds !== undefined;
+    const hasPrimary = src.contactId !== undefined && src.contactId !== null && src.contactId !== '';
+    if (!hasList && !hasPrimary) return { ok: true, body: src, touched: false };
+    const invalid = (msg: string) => ({ ok: false as const, status: 400, body: { error: msg, code: 'DEAL_CONTACT_IDS_INVALID' } });
+    let list: string[] = [];
+    if (hasList) {
+      if (!Array.isArray(src.contactIds)) return invalid('contactIds deve ser uma lista de ids de contato.');
+      if (src.contactIds.length > 50) {
+        return { ok: false, status: 400, body: { error: 'Um negócio aceita no máximo 50 contatos.', code: 'DEAL_CONTACT_IDS_LIMIT' } };
+      }
+      for (const v of src.contactIds) {
+        const safe = sanitizeContactRecordId(v);
+        if (!safe) return invalid('contactIds contém um identificador de contato inválido.');
+        if (!list.includes(safe)) list.push(safe);
+      }
+    }
+    let primary: string | null = null;
+    if (hasPrimary) {
+      primary = sanitizeContactRecordId(src.contactId);
+      if (!primary) return invalid('contactId inválido.');
+    }
+    const toCheck = Array.from(new Set([...(primary ? [primary] : []), ...list]));
+    if (toCheck.length) {
+      const perm = this.sessionCrmItemPermission(query, ctx, 'crm.contacts');
+      for (const cid of toCheck) {
+        if (!this.repo.getContactById(cid)) {
+          return { ok: false, status: 404, body: { error: 'Contato não encontrado.', code: 'DEAL_CONTACT_NOT_FOUND' } };
+        }
+        if (!perm.view || !this.sessionCanSeeCrmRecord(query, ctx, { contactId: cid })) {
+          return { ok: false, status: 403, body: { error: 'Contato fora do seu acesso.', code: 'DEAL_CONTACT_FORBIDDEN' } };
+        }
+      }
+    }
+    if (hasList) {
+      if (primary && !list.includes(primary)) list = [primary, ...list];
+      src.contactIds = list;
+    }
+    if (primary) src.contactId = primary;
+    return { ok: true, body: src, touched: hasList };
+  }
+
+  /** Auditoria da mudança de contactIds (antes/depois, usuário), no mecanismo de auditoria de registros do CRM. */
+  private auditDealContactIds(
+    query: Record<string, string | undefined>,
+    deal: { id: string; title?: string; contactIds?: string[]; contactId?: string | null },
+    before: string[] | undefined,
+    created: boolean
+  ): void {
+    const prev = Array.isArray(before) ? before : [];
+    const next = Array.isArray(deal.contactIds) ? deal.contactIds : [];
+    if (!created && JSON.stringify(prev) === JSON.stringify(next)) return;
+    if (created && next.length === 0) return;
+    this.auditCrmRecord(query, {
+      action: created ? 'CREATE' : 'UPDATE',
+      entityType: 'DEAL',
+      entityId: deal.id,
+      entityLabel: deal.title || null,
+      changes: [{ field: 'contactIds', before: prev, after: next }],
+      details: 'Contatos associados ao negócio (contactIds) alterados.',
+    });
+  }
+
   /** Registra uma ação do usuário em contato/empresa (nunca derruba a rota). */
   private auditCrmRecord(
     query: Record<string, string | undefined>,
@@ -9063,11 +9136,14 @@ export class CrmApiRouter {
           if (safeCreate.error) {
             return { status: 400, body: { error: safeCreate.error, code: safeCreate.code } };
           }
+          const contactsCheck = this.validateDealContactsInput(safeCreate.body as Record<string, unknown>, query, ctx);
+          if (!contactsCheck.ok) return { status: contactsCheck.status, body: contactsCheck.body };
           const deal = this.repo.createDeal({
-            ...safeCreate.body,
+            ...contactsCheck.body,
             title: String(body.title),
             value: Number(body.value ?? 0),
           });
+          if (contactsCheck.touched) this.auditDealContactIds(query, deal, [], true);
           return { status: 201, body: { data: deal, ...(safeCreate.ignored.length ? { ignoredFields: safeCreate.ignored } : {}) } };
         }
       }
@@ -9196,7 +9272,11 @@ export class CrmApiRouter {
           if (safePatch.error) {
             return { status: 400, body: { error: safePatch.error, code: safePatch.code } };
           }
-          const updated = this.repo.updateDeal(id, safePatch.body);
+          const contactsCheck = this.validateDealContactsInput(safePatch.body as Record<string, unknown>, query, ctx);
+          if (!contactsCheck.ok) return { status: contactsCheck.status, body: contactsCheck.body };
+          const contactIdsBefore = Array.isArray(existing.contactIds) ? [...existing.contactIds] : [];
+          const updated = this.repo.updateDeal(id, contactsCheck.body as Partial<Deal>);
+          if (contactsCheck.touched && updated) this.auditDealContactIds(query, updated, contactIdsBefore, false);
           let workflowExecutions: WorkflowExecution[] = [];
 
           if (updated && stageChanging) {

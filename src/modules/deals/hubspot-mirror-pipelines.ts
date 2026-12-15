@@ -5,6 +5,7 @@ import type { CrmDatabaseState, Pipeline, PipelineStage } from '../../db/types';
 
 export const HUBSPOT_VENDAS_PIPELINE_ID = 'pipe-hubspot-vendas';
 export const HUBSPOT_LOCACOES_PIPELINE_ID = 'pipe-hubspot-locacoes-servicos';
+export const HUBSPOT_MIRROR_PIPELINE_IDS: readonly string[] = [HUBSPOT_VENDAS_PIPELINE_ID, HUBSPOT_LOCACOES_PIPELINE_ID];
 
 type StageSpec = [name: string, hubspotStageId: string, probability: number, kind?: 'won' | 'lost'];
 

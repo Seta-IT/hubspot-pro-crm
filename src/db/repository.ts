@@ -187,7 +187,7 @@ import {
   sanitizeClientDealCustomProperties,
   type EnsureClosedDealCardResult,
 } from '../modules/deals/unified-pipelines';
-import { ensureHubspotMirrorPipelines, normalizeDealContactIds } from '../modules/deals/hubspot-mirror-pipelines';
+import { normalizeDealContactIds, HUBSPOT_MIRROR_PIPELINE_IDS } from '../modules/deals/hubspot-mirror-pipelines';
 import { sanitizeJournalDeal } from '../modules/deals/deal-proposal-fields';
 import { deriveServerTotpSecret, isTotpPairingPinnedByServer, unsealIamRecord } from './iam-security';
 import { SALES_AGENT_SERVICE_ID } from '../app/lib/service-account';
@@ -1159,8 +1159,14 @@ export class CrmRepository {
 
     // Ensure all 3 Seta Telecom pipelines exist with their canonical names & stages while preserving custom pipelines
     const parsedPipelines = Array.isArray(parsed.pipelines) ? parsed.pipelines : [];
-    // Funis espelho do HubSpot (Vendas / Locações Serviços): garantidos de forma idempotente.
-    ensureHubspotMirrorPipelines(seedFallback);
+    // Funis espelho do HubSpot: NÃO são injetados na hidratação (CISO PR #115); ficam só se já
+    // estiverem gravados (produção já os tem via script) ou num ambiente novo criado pelo seed.
+    if (Array.isArray(parsed.pipelines)) {
+      const parsedIds = new Set(parsedPipelines.map((p) => p.id));
+      seedFallback.pipelines = seedFallback.pipelines.filter(
+        (p) => !HUBSPOT_MIRROR_PIPELINE_IDS.includes(p.id) || parsedIds.has(p.id)
+      );
+    }
     const seedPipeIds = new Set(seedFallback.pipelines.map((p) => p.id));
     const mergedPipelines = [...seedFallback.pipelines].sort((a, b) => a.name.localeCompare(b.name, 'pt-BR'));
     for (const p of parsedPipelines) {
@@ -1965,8 +1971,6 @@ export class CrmRepository {
     // Funis unificados (Vendas/Locação 9 etapas + Negócios Fechados): também no caminho Postgres
     // (crm_state_v1). Idempotente; se mudar algo, a próxima gravação da requisição persiste.
     applyUnifiedPipelinesMigration(cloned);
-    // Funis espelho do HubSpot: também no caminho Postgres (crm_state_v1). Idempotente.
-    ensureHubspotMirrorPipelines(cloned);
     this.state = cloned;
     this.save();
   }

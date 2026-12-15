@@ -29,7 +29,7 @@ describe('Funis espelho do HubSpot + contactIds', () => {
     }
   });
 
-  it('ensure é idempotente e preserva os funis existentes', () => {
+  it('ensure do script é idempotente e preserva os funis existentes', () => {
     const s = createInitialSeedState();
     s.pipelines = s.pipelines.filter((p) => !MIRRORS.includes(p.id));
     const before = JSON.stringify(s.pipelines);
@@ -38,18 +38,18 @@ describe('Funis espelho do HubSpot + contactIds', () => {
     assert.equal(ensureHubspotMirrorPipelines(s), false);
   });
 
-  it('hidratação do arquivo e carga Postgres (loadState) garantem os funis', () => {
+  it('hidratação e loadState NÃO injetam os funis espelho (criação só pelo script)', () => {
     const base = createInitialSeedState();
     base.pipelines = base.pipelines.filter((p) => !MIRRORS.includes(p.id));
     const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'funis-')), 'crm-store.json');
     fs.writeFileSync(file, JSON.stringify(base));
     const a = new CrmRepository({ persistPath: file });
-    for (const id of MIRRORS) assert.ok(a.listPipelines().some((p) => p.id === id), 'arquivo ' + id);
+    for (const id of MIRRORS) assert.ok(!a.listPipelines().some((p) => p.id === id), 'arquivo ' + id);
 
-    const b = new CrmRepository({ persistPath: null, autoSeed: false } as any);
+    const b = new CrmRepository({ persistPath: null, autoSeed: false });
     b.loadState(structuredClone(base));
-    for (const id of MIRRORS) assert.ok(b.listPipelines().some((p) => p.id === id), 'postgres ' + id);
-    assert.equal(b.listPipelines().length, base.pipelines.length + 2);
+    for (const id of MIRRORS) assert.ok(!b.listPipelines().some((p) => p.id === id), 'postgres ' + id);
+    assert.equal(b.listPipelines().length, base.pipelines.length);
   });
 
   it('contactIds persiste em createDeal/updateDeal e a ficha lista todos', () => {
