@@ -1,4 +1,5 @@
 import { findSalesForProposal, proposalHasSale, proposalHasSaleBody } from '../modules/erp/proposal-sale-lock';
+import { DuplicatesIndex, type DuplicateLists } from '../modules/data-health/duplicates-index';
 import {
   dataHealthBlockLimit,
   dataHealthCounts,
@@ -1909,9 +1910,16 @@ export class CrmApiRouter {
     }));
 
     const timeline = this.repo.listTimelineEvents();
-    const contactDuplicates = detectDuplicateContacts(rawContacts, rawDeals, timeline);
-    const companyDuplicates = detectDuplicateCompanies(rawCompanies, rawContacts, rawDeals, timeline);
-    // Auditoria 15/12: o resumo reaproveita os pares acima (antes o bootstrap rodava a detecção 2 vezes).
+    // Item 1 da auditoria (15/12): a abertura do CRM não espera a detecção de duplicados. Com o
+    // índice em dia (atualização incremental, milissegundos) usa os pares; se ainda está na carga
+    // inicial em segundo plano, segue sem eles e avisa (duplicatesPending) — a tela Data Health
+    // busca os pares em /api/data-health/duplicates, que espera o índice.
+    const indexFresh = this.duplicatesIndex.trySyncFresh(rawContacts, rawCompanies);
+    if (!indexFresh) this.duplicatesIndex.warmUp(rawContacts, rawCompanies);
+    const fromIndex = indexFresh ? this.duplicatesIndex.read(rawContacts, rawCompanies, rawDeals, timeline) : null;
+    const duplicatesPending = !indexFresh;
+    const contactDuplicates = fromIndex ? fromIndex.contactDuplicates : duplicatesPending ? [] : detectDuplicateContacts(rawContacts, rawDeals, timeline);
+    const companyDuplicates = fromIndex ? fromIndex.companyDuplicates : duplicatesPending ? [] : detectDuplicateCompanies(rawCompanies, rawContacts, rawDeals, timeline);
     const healthSummary = this.healthService.generateHealthSummary(this.repo, { contactDuplicates, companyDuplicates });
     // CCE-2: a lista completa de pares duplicados chegou a 38 MB com a base importada; o bootstrap
     // leva só os totais e a tela Data Health busca os pares em GET /api/data-health/duplicates.
@@ -1922,6 +1930,7 @@ export class CrmApiRouter {
       contactDuplicatesTotal: contactDuplicates.length,
       companyDuplicatesTotal: companyDuplicates.length,
       deferred: true,
+      ...(duplicatesPending ? { pending: true } : {}),
     };
 
     const workflows = this.repo.listWorkflows();
@@ -7119,7 +7128,26 @@ export class CrmApiRouter {
   /** Data Health em blocos: pares matriz/filial calculados no servidor (O(n²)) com cache. */
   private protectedBranchCache = new ProtectedBranchCache();
 
-  private cachedDuplicates(
+  /**
+   * Item 1 da auditoria (15/12): índice incremental de duplicados. Recalcula só os registros que
+   * mudaram; a carga inicial roda em fatias, sem travar o servidor (src/modules/data-health/duplicates-index.ts).
+   */
+  readonly duplicatesIndex = new DuplicatesIndex();
+
+  /** Pares do estado inteiro (resumo do Data Health, IA, bootstrap), esperando o índice ficar em dia. */
+  private async fullStateDuplicates(): Promise<DuplicateLists> {
+    const contacts = this.repo.listContacts();
+    const companies = this.repo.listCompanies();
+    await this.duplicatesIndex.ensureFresh(contacts, companies);
+    return (
+      this.duplicatesIndex.read(contacts, companies, this.repo.listDeals(), this.repo.listTimelineEvents()) || {
+        contactDuplicates: detectDuplicateContacts(contacts, this.repo.listDeals(), this.repo.listTimelineEvents()),
+        companyDuplicates: detectDuplicateCompanies(companies, contacts, this.repo.listDeals(), this.repo.listTimelineEvents()),
+      }
+    );
+  }
+
+  private async cachedDuplicates(
     contacts: Contact[],
     companies: Company[],
     deals: ReturnType<CrmRepository['listDeals']>,
@@ -7134,8 +7162,11 @@ export class CrmApiRouter {
     if (hit && hit.key === key && hit.refs.every((r, i) => r === refs[i])) {
       return { contactDuplicates: hit.contactDuplicates, companyDuplicates: hit.companyDuplicates };
     }
-    const contactDuplicates = detectDuplicateContacts(contacts, deals, timeline);
-    const companyDuplicates = detectDuplicateCompanies(companies, contacts, deals, timeline);
+    // O índice acompanha o estado inteiro; a lista sai só com os registros desta carteira.
+    await this.duplicatesIndex.ensureFresh(this.repo.listContacts(), this.repo.listCompanies());
+    const fromIndex = this.duplicatesIndex.read(contacts, companies, deals, timeline);
+    const contactDuplicates = fromIndex ? fromIndex.contactDuplicates : detectDuplicateContacts(contacts, deals, timeline);
+    const companyDuplicates = fromIndex ? fromIndex.companyDuplicates : detectDuplicateCompanies(companies, contacts, deals, timeline);
     this.duplicatesCache = { key, refs, contactDuplicates, companyDuplicates };
     return { contactDuplicates, companyDuplicates };
   }
@@ -10366,7 +10397,7 @@ export class CrmApiRouter {
       }
 
       if (cleanPath === '/api/data-health/summary' && method === 'GET') {
-        const summary = this.healthService.generateHealthSummary(this.repo);
+        const summary = this.healthService.generateHealthSummary(this.repo, await this.fullStateDuplicates());
         return { status: 200, body: { data: summary } };
       }
 
@@ -10381,7 +10412,7 @@ export class CrmApiRouter {
         const deals = this.repo.listDeals().filter((d) => dupGuard.canSeeOwned(d.ownerId));
         const timeline = this.repo.listTimelineEvents().filter((ev) => dupGuard.canSee(ev));
 
-        const { contactDuplicates, companyDuplicates } = this.cachedDuplicates(contacts, companies, deals, timeline);
+        const { contactDuplicates, companyDuplicates } = await this.cachedDuplicates(contacts, companies, deals, timeline);
         // CCE-2: ?limit=&offset= paginam os pares (9,6 mil pares = 38 MB sem paginação).
         // Revisão CISO (M1): sem limit, padrão 200 e teto 500. As leituras internas da API v1
         // paginam por dentro (data-port) para obter o conjunto completo.
@@ -16897,7 +16928,11 @@ export class CrmApiRouter {
         if (method === 'GET' || method === 'POST') {
           const question =
             method === 'POST' && body.question ? String(body.question) : query.question;
-          const report = this.aiInsightsService.generateInsights(this.repo, question);
+          const report = this.aiInsightsService.generateInsights(
+            this.repo,
+            question,
+            this.healthService.generateHealthSummary(this.repo, await this.fullStateDuplicates())
+          );
           return { status: 200, body: { data: report } };
         }
       }
