@@ -818,6 +818,21 @@ export async function buildGcExportPreview(
         itemLinks: itens.map((item) => ({ itemId: item.itemId, gcId: item.gcId })),
       })
     );
+    const valoresInvalidos = validarValoresGc(proposal);
+    if (valoresInvalidos.length) {
+      rows.push({
+        ...base,
+        acao: 'SKIP',
+        clienteId: resolved.clienteId,
+        metodo: resolved.metodo,
+        conflitoNumero: numero.conflito,
+        pulada: true,
+        motivo: `revisao_manual: valores_invalidos: ${valoresInvalidos.join('; ')}`,
+        orcamentoId,
+        itens,
+      });
+      continue;
+    }
     rows.push({
       ...base,
       ...(avisosPagamento.length ? { avisos: avisosPagamento } : {}),
@@ -973,6 +988,89 @@ export interface GcPagamentoPlano {
  * Sem data conhecida não inventa vencimento: não envia parcelas.
  * Locação/contrato parcelado: contractMonths parcelas mensais que somam o total do orçamento no GC.
  */
+function gcDataInformadaInvalida(value: unknown): boolean {
+  if (value === null || value === undefined) return false;
+  const raw = String(value).trim();
+  if (!raw) return false;
+  return gcIsoDate(raw) === null;
+}
+
+function gcTextoTemVencimentoInvalido(text: unknown): boolean {
+  const t = gcNormText(text);
+  if (!t) return false;
+  const re = /(?:1[o\u00ba\u00b0]?\s*venc(?:imento|\.)?|vencimento)\s*:?\s*(\d{1,4}[\/-]\d{1,2}[\/-]\d{2,4})/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(t))) {
+    if (gcIsoDate(m[1]) === null) return true;
+  }
+  return false;
+}
+
+function gcNumero(value: unknown): number | null {
+  if (value === null || value === undefined || value === '') return 0;
+  if (typeof value !== 'number' || !Number.isFinite(value)) return null;
+  return value;
+}
+
+/**
+ * Validação monetária antes de enviar ao GC. Qualquer problema => revisao_manual, sem envio.
+ * Roda sempre, mesmo sem data de vencimento.
+ */
+export function validarValoresGc(proposal: ErpCommercialProposal): string[] {
+  const motivos: string[] = [];
+  const frete = gcNumero(proposal.shippingCost);
+  if (frete === null) motivos.push(`frete_invalido: ${JSON.stringify(proposal.shippingCost)}`);
+  else if (frete < 0) motivos.push(`frete_negativo: ${frete}`);
+  const descValor = gcNumero(proposal.discountAmount);
+  if (descValor === null) motivos.push(`desconto_valor_invalido: ${JSON.stringify(proposal.discountAmount)}`);
+  else if (descValor < 0) motivos.push(`desconto_valor_negativo: ${descValor}`);
+  const descPct = gcNumero(proposal.discountPercentGlobal);
+  if (descPct === null) motivos.push(`desconto_percentual_invalido: ${JSON.stringify(proposal.discountPercentGlobal)}`);
+  else if (descPct < 0 || descPct > 100) motivos.push(`desconto_percentual_fora_de_0_a_100: ${descPct}`);
+
+  let bruto = 0;
+  let somaLinhas = 0;
+  let itensOk = true;
+  (proposal.items || []).forEach((item, idx) => {
+    const nome = `item_${idx + 1}`;
+    const qtyRaw = item.quantity === null || item.quantity === undefined ? 1 : item.quantity;
+    const qty = typeof qtyRaw === 'number' && Number.isFinite(qtyRaw) ? qtyRaw : null;
+    const unit = typeof item.unitPrice === 'number' && Number.isFinite(item.unitPrice) ? item.unitPrice : item.unitPrice === undefined || item.unitPrice === null ? 0 : null;
+    const totalRaw = item.subtotal ?? item.totalMonthly;
+    const dA = gcNumero(item.discountAmount);
+    const dP = gcNumero(item.discountPercent);
+    if (qty === null || qty < 0) { motivos.push(`${nome}_quantidade_invalida: ${JSON.stringify(item.quantity)}`); itensOk = false; }
+    if (unit === null || unit < 0) { motivos.push(`${nome}_preco_invalido: ${JSON.stringify(item.unitPrice)}`); itensOk = false; }
+    if (totalRaw !== undefined && totalRaw !== null && (typeof totalRaw !== 'number' || !Number.isFinite(totalRaw) || totalRaw < 0)) {
+      motivos.push(`${nome}_total_invalido: ${JSON.stringify(totalRaw)}`);
+      itensOk = false;
+    }
+    if (dA === null || dA < 0) { motivos.push(`${nome}_desconto_valor_invalido: ${JSON.stringify(item.discountAmount)}`); itensOk = false; }
+    if (dP === null || dP < 0 || dP > 100) { motivos.push(`${nome}_desconto_percentual_invalido: ${JSON.stringify(item.discountPercent)}`); itensOk = false; }
+    if (!itensOk || qty === null || unit === null || dA === null || dP === null) return;
+    const q = Math.max(1, qty || 1);
+    const b = q * unit;
+    const esperado = b * (1 - dP / 100) - dA;
+    const total = typeof totalRaw === 'number' ? totalRaw : b;
+    if (total < 0) { motivos.push(`${nome}_total_negativo: ${total}`); return; }
+    if (dA + (b * dP) / 100 - b > 0.01 + 1e-9) motivos.push(`${nome}_desconto_maior_que_o_bruto`);
+    if (Math.abs(total - esperado) > 0.01 + 1e-9) {
+      motivos.push(`${nome}_total_diferente_de_qtd_x_preco_menos_descontos: total=${total.toFixed(2)} esperado=${esperado.toFixed(2)}`);
+    }
+    bruto += b;
+    somaLinhas += total;
+  });
+  if (frete !== null && descValor !== null && descPct !== null && itensOk) {
+    const descontoGlobal = descValor + (somaLinhas * descPct) / 100;
+    if (descontoGlobal - somaLinhas > 0.01 + 1e-9) motivos.push(`desconto_maior_que_o_bruto: desconto=${descontoGlobal.toFixed(2)} bruto=${somaLinhas.toFixed(2)}`);
+    const total = somaLinhas - descontoGlobal + frete;
+    if (!Number.isFinite(total) || total < 0) motivos.push(`total_invalido: ${String(total)}`);
+    const esperado = bruto >= 0 ? somaLinhas - descontoGlobal + frete : total;
+    if (Math.abs(total - esperado) > 0.01 + 1e-9) motivos.push('total_diferente_da_soma');
+  }
+  return motivos;
+}
+
 /** Teto de parcelas geradas a partir de contractMonths. */
 export const GC_EXPORT_MAX_PARCELAS = 120;
 
@@ -1001,6 +1099,14 @@ export function buildGcPagamentos(proposal: ErpCommercialProposal, totalOrcament
     formaPagamentoId: forma?.id || null,
     avisos: [aviso],
   });
+  // Datas informadas mas inexistentes (ex.: 2026-02-31, 31/02/2026) são recusadas antes de qualquer retorno antecipado.
+  const dataInvalida =
+    installments.some((inst) => gcDataInformadaInvalida(inst.dueDate)) ||
+    gcDataInformadaInvalida(proposal.billingFirstDueDate) ||
+    gcTextoTemVencimentoInvalido(proposal.paymentCondition);
+  if (dataInvalida) {
+    return aVistaSemParcelas('vencimento_invalido: data de vencimento inexistente; enviado à vista sem parcelas');
+  }
   if (!primeira) {
     return { condicao, pagamentos: [], numeroParcelas: 0, primeiraParcela: null, intervaloDias: null, formaPagamentoId: forma?.id || null, avisos };
   }
@@ -1389,6 +1495,8 @@ export async function runProposalGcExport(
     omitCodigo: opts.omitCodigo === true || lookups.omitCodigo === true,
   });
   if (opts.dryRun) return { action: 'DRY_RUN', payload };
+  // Valores monetários inválidos: revisão manual, nada é enviado ao GC.
+  if (validarValoresGc(proposal).length) return { action: 'SKIP', payload };
   const method = opts.forceMethod || (knownGcOrcamentoId(proposal) ? 'PUT' : 'POST');
   const orcamentoId = method === 'PUT' ? (opts.forceMethod ? opts.forceOrcamentoId || null : knownGcOrcamentoId(proposal)) : null;
   if (method === 'PUT' && !orcamentoId) return { action: 'SKIP' };
@@ -1757,6 +1865,18 @@ export async function applyGcExportPreview(
     opts.onProgress?.({ proofs, results: out, pending });
   };
   for (const row of rows) {
+    const propostaDaLinha = byId.get(row.id);
+    const valoresInvalidos = !row.pulada && propostaDaLinha ? validarValoresGc(propostaDaLinha) : [];
+    if (valoresInvalidos.length) {
+      out.push({
+        id: row.id,
+        action: 'SKIP',
+        status: 'revisao_manual',
+        motivo: `revisao_manual: valores_invalidos: ${valoresInvalidos.join('; ')}`,
+      });
+      snapshot();
+      continue;
+    }
     if (row.pulada || !row.clienteId) {
       out.push({ id: row.id, action: 'SKIP', motivo: row.motivo || 'cliente_nao_encontrado' });
       snapshot();
