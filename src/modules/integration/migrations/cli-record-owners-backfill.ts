@@ -5,11 +5,11 @@
 // Exige a migracao manual (db:migrate:api-v1) aplicada. Producao (pelo ambiente OU pelo banco de destino,
 // ver production-guard.ts) recusa sem --allow-production.
 // Conexao: DATABASE_URL (nunca impressa). Rode primeiro num branch do Neon.
-import fs from 'node:fs';
 import { cliPgPoolOptions } from '../../../db/pg-tls';
 import path from 'node:path';
 import { inspectApiV1ManualMigration } from './api-v1-manual-migration';
 import { assertBackfillProductionAllowed } from './production-guard';
+import { ensurePrivateReportDir, writePrivateReportFile } from './private-report-files';
 import { applyRecordOwnerBackfill, loadExistingOwners, planRecordOwnerBackfill } from './record-owners-backfill';
 
 const argv = process.argv.slice(2);
@@ -27,7 +27,8 @@ async function main() {
   const prod = assertBackfillProductionAllowed(argv, process.env, conn);
   if (prod.production) console.error(`[api-v1 backfill-owners] PRODUCAO com --allow-production: ${[...prod.byEnvironment, ...prod.byDatabase].join('; ')}`);
   const out = path.resolve(arg('--out') || `./backups/api-v1-owners-${new Date().toISOString().replace(/[:.]/g, '-')}`);
-  fs.mkdirSync(out, { recursive: true });
+  // CISO 14/12b (c): pasta 0o700 (se criada agora) e arquivos 0o600, inclusive se ja existirem.
+  ensurePrivateReportDir(out);
   const { Pool } = await import('pg');
   // CISO 14/12 (d): TLS verificado (verificacao de certificado sempre ligada); config insegura => erro antes de conectar.
   const pool = new Pool(cliPgPoolOptions(conn, { max: 1 }));
@@ -70,9 +71,9 @@ async function main() {
       ambiguos: plan.ambiguous.length,
       semCorrespondencia: plan.unresolved.length,
     };
-    fs.writeFileSync(path.join(out, 'plano.json'), JSON.stringify(plan, null, 2));
-    fs.writeFileSync(path.join(out, 'ambiguos-homonimos.json'), JSON.stringify(plan.ambiguous, null, 2));
-    fs.writeFileSync(path.join(out, 'resumo.json'), JSON.stringify(summary, null, 2));
+    writePrivateReportFile(path.join(out, 'plano.json'), JSON.stringify(plan, null, 2));
+    writePrivateReportFile(path.join(out, 'ambiguos-homonimos.json'), JSON.stringify(plan.ambiguous, null, 2));
+    writePrivateReportFile(path.join(out, 'resumo.json'), JSON.stringify(summary, null, 2));
     console.log(JSON.stringify({ ...summary, relatorio: out }, null, 2));
   } catch (e) {
     await client.query('ROLLBACK').catch(() => undefined);
