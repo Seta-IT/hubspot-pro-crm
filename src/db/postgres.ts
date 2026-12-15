@@ -627,7 +627,8 @@ export const KV_STATE_UPSERT_SQL = `INSERT INTO crm_kv_store (key, payload, upda
              THEN jsonb_build_object('serviceTickets', crm_kv_store.payload->'serviceTickets')
              ELSE '{}'::jsonb
            END,
-           updated_at = NOW()`;
+           updated_at = NOW()
+       RETURNING updated_at::text AS u, xmin::text AS x, payload`;
 
 /** Leitura do crm_state_v1 sem as chaves que vivem fora dele (menos bytes por requisicao). */
 export const KV_STATE_SELECT_SQL = `SELECT payload - 'serviceTickets' AS payload FROM crm_kv_store WHERE key = $1 LIMIT 1`;
@@ -795,6 +796,7 @@ export async function syncStateToPostgres(
   await ensurePostgresSchema(pool as unknown as Pool);
   const client = await pool.connect();
   const stats: MirrorSyncStats[] = [];
+  let committedKv: { version: string; payload: CrmDatabaseState } | null = null;
   const tableMode = Boolean(options?.proposals);
   const dualTargets = erpDualTargets(state);
   const dualDone: typeof dualTargets = [];
@@ -822,7 +824,16 @@ export async function syncStateToPostgres(
 
     // 1. Atomic full state snapshot in crm_kv_store (recursos em modo 'table' vao com array vazio)
     // E1: serviceTickets nunca vai para o JSON (fonte: setadesk_*).
-    await client.query(KV_STATE_UPSERT_SQL, ['crm_state_v1', kvPersistPayloadText(state, tableMode)]);
+    const kvRes = (await client.query(KV_STATE_UPSERT_SQL, ['crm_state_v1', kvPersistPayloadText(state, tableMode)])) as {
+      rows?: Array<{ u?: string; x?: string; payload?: CrmDatabaseState }>;
+    };
+    const kvRow = kvRes?.rows?.[0];
+    if (kvRow && kvRow.payload && kvRow.u !== undefined && kvRow.x !== undefined) {
+      committedKv = {
+        version: kvVersionOf(kvRow.u, kvRow.x),
+        payload: { ...kvRow.payload, serviceTickets: [] } as CrmDatabaseState,
+      };
+    }
 
     // 1b. Modo 'dual' (JSON = fonte): reconcilia a tabela num SAVEPOINT. Falha da tabela nunca
     // impede a gravacao do JSON; a proxima gravacao tenta de novo.
@@ -852,9 +863,56 @@ export async function syncStateToPostgres(
   }
 
   // Só depois do COMMIT o estado salvo vira o novo snapshot.
+  // Perf 15/12: o cache desta instancia passa a ser o documento gravado, com a versao devolvida
+  // pelo proprio UPSERT (RETURNING). Sem linha devolvida, o cache e descartado.
+  if (committedKv) storeKvStateCache(committedKv.version, committedKv.payload);
+  else kvStateCache = null;
   primeMirrorSnapshots(state);
   for (const d of dualDone) dualSyncedHash.set(d.spec.resource, d.hash);
   return stats;
+}
+
+
+/**
+ * Perf 15/12/2026: cache em memoria do crm_state_v1 POR INSTANCIA.
+ * Versao = updated_at (texto) + xmin da linha. Toda gravacao do app passa por syncStateToPostgres,
+ * que troca updated_at; xmin tambem muda em qualquer UPDATE, inclusive de scripts que nao mexam em
+ * updated_at. Antes de usar o cache, a versao e conferida no banco (consulta leve, sem o payload).
+ * O cache guarda uma copia propria; cada requisicao recebe um structuredClone (o router altera o
+ * objeto carregado, ex.: zera erp.proposals no modo tabela).
+ * Nao muda a gravacao: o UPSERT continua igual (sem verificacao de versao do documento), apenas
+ * devolve a versao e o payload gravado (RETURNING) para atualizar o cache depois do COMMIT.
+ */
+export const KV_STATE_VERSION_SQL = `SELECT updated_at::text AS u, xmin::text AS x FROM crm_kv_store WHERE key = $1 LIMIT 1`;
+
+let kvStateCache: { version: string; payload: CrmDatabaseState } | null = null;
+const kvStateCacheStats = { hits: 0, misses: 0 };
+
+function kvVersionOf(u: unknown, x: unknown): string {
+  return `${String(u)}|${String(x)}`;
+}
+
+function storeKvStateCache(version: string, payload: CrmDatabaseState): void {
+  kvStateCache = { version, payload: structuredClone({ ...payload, serviceTickets: [] }) as CrmDatabaseState };
+}
+
+async function readKvStateVersion(pool: Pool): Promise<string | null> {
+  const r = await pool.query<{ u: string; x: string }>(KV_STATE_VERSION_SQL, ['crm_state_v1']);
+  const row = r.rows[0];
+  if (!row) return null;
+  return kvVersionOf(row.u, row.x);
+}
+
+/** Diagnostico/testes. */
+export function getKvStateCacheStats(): { hits: number; misses: number; cached: boolean } {
+  return { ...kvStateCacheStats, cached: kvStateCache !== null };
+}
+
+/** Testes: limpa o cache da instancia. */
+export function resetKvStateCacheForTests(): void {
+  kvStateCache = null;
+  kvStateCacheStats.hits = 0;
+  kvStateCacheStats.misses = 0;
 }
 
 export async function loadStateFromPostgres(options?: {
@@ -871,13 +929,61 @@ export async function loadStateFromPostgres(options?: {
   await ensurePostgresSchema(pool);
 
   if (!options?.forceReset) {
+    // Perf 15/12: cache por instancia. Confere SO a versao (updated_at + xmin) no banco; se for a
+    // mesma do cache, nao le nem transfere os ~15 MB do documento. Versao diferente => rele.
+    // A versao e lida ANTES do documento: se alguem gravar entre as duas leituras, o cache fica com
+    // a versao antiga e a proxima conferencia rele (nunca serve dado velho como atual).
+    let versionBefore: string | null = null;
+    const cached = kvStateCache;
+    try {
+      versionBefore = await readKvStateVersion(pool);
+    } catch {
+      versionBefore = null; // sem versao confiavel: segue pela leitura completa (como antes)
+    }
+    if (cached) {
+      if (versionBefore !== null && versionBefore === cached.version) {
+        kvStateCacheStats.hits++;
+        const payload = structuredClone(cached.payload);
+        primeMirrorSnapshots(payload);
+        return payload;
+      }
+    }
     const res = await pool.query<{ payload: CrmDatabaseState }>(KV_STATE_SELECT_SQL, ['crm_state_v1']);
     if (res.rows.length > 0 && res.rows[0].payload) {
       // E1: chamados nao vem do JSON; a lista em memoria comeca vazia (fonte: setadesk_*).
       const payload = { ...res.rows[0].payload, serviceTickets: [] } as CrmDatabaseState;
+      kvStateCacheStats.misses++;
+      if (cached) {
+        // Houve cache e a versao mudou (gravacao desta ou de outra instancia).
+        let versionAfter: string | null = null;
+        try {
+          versionAfter = await readKvStateVersion(pool);
+        } catch {
+          versionAfter = null;
+        }
+        // So guarda se a versao nao mudou entre a conferencia e a releitura.
+        if (versionBefore !== null && versionAfter !== null && versionAfter === versionBefore) {
+          storeKvStateCache(versionAfter, payload);
+        } else {
+          kvStateCache = null;
+        }
+      } else if (versionBefore !== null) {
+        // Sem cache: versionBefore foi lida ANTES do documento. Confere de novo depois: se mudou,
+        // houve gravacao no meio e o documento lido pode ser de outra versao => nao guarda.
+        try {
+          const v = await readKvStateVersion(pool);
+          if (v !== null && v === versionBefore) storeKvStateCache(v, payload);
+          else kvStateCache = null;
+        } catch {
+          kvStateCache = null;
+        }
+      } else {
+        kvStateCache = null;
+      }
       primeMirrorSnapshots(payload);
-      return payload;
+      return structuredClone(payload);
     }
+    kvStateCache = null;
   }
 
   if (!options?.forceReset && !options?.allowSeedInit) {

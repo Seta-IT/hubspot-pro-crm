@@ -1144,12 +1144,19 @@ export function shouldSkipCrmStateLoad(
   method: string,
   cleanPath: string,
   query: Record<string, string | undefined>,
-  env: NodeJS.ProcessEnv = process.env
+  env: NodeJS.ProcessEnv = process.env,
+  trustedInternal = false
 ): boolean {
   if (isAuthorizedSetaDeskEmailPollCron(method, cleanPath, query) && !isSetaDeskEmailIntakeEnabled(env)) return true;
   if (isAuthorizedMarketingCron(method, cleanPath, query) && !isMarketingLiveSendEnabled(env)) return true;
   if (isAuthorizedWorkflowsCron(method, cleanPath, query) && !isWorkflowsLiveEnabled(env)) return true;
   if (isAuthorizedSequencesCron(method, cleanPath, query) && !isSequenceLiveSendEnabled(env)) return true;
+  // Perf 15/12/2026: rotas que nao usam o crm_state_v1 nao o leem (lista justificada no commit).
+  // - GET /api/health sem sessao e fora do contexto interno: responde so {status:'ok'} (Pacote F).
+  // - POST /api/auth/logout: so revoga o token (denylist em memoria) e limpa o cookie.
+  // Sessao, login, MFA e preferencias NAO entram: leem a matriz rbac, que vive no crm_state_v1.
+  if (cleanPath === '/api/health' && method === 'GET' && !query._sessionToken && !trustedInternal) return true;
+  if (cleanPath === '/api/auth/logout' && method === 'POST') return true;
   return false;
 }
 
@@ -2292,7 +2299,7 @@ export class CrmApiRouter {
         : cleanPath === WORKFLOW_CRON_PATH
           ? this.workflowOptions.env || process.env
           : process.env;
-    const skipStateLoad = shouldSkipCrmStateLoad(method, cleanPath, query, cronFlagEnv);
+    const skipStateLoad = shouldSkipCrmStateLoad(method, cleanPath, query, cronFlagEnv, trustedInternal);
     if (this.isSingletonRepo && this.stateStoreEnabled()) {
       let stateLoadOk = false;
       if (!skipStateLoad) {
