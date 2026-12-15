@@ -47,10 +47,12 @@ import {
   checkPostgresHealth,
   getPostgresPool,
   isPostgresEnabled,
+  KvRecordVersionConflictError,
   kvPersistFingerprint,
   loadStateFromPostgres,
   syncStateToPostgres,
 } from '../db/postgres';
+import { erpRecordVersion, type VersionedErpCollection } from '../modules/erp/service-order-version';
 import { currentStateRequestContext, runWithStateRequestContext } from '../db/state-request-context';
 import type { CrmDatabaseState } from '../db/types';
 import type { Deal } from '../db/types';
@@ -1983,6 +1985,24 @@ export class CrmApiRouter {
    */
   portalLookupTimeFloorMs = process.env.NODE_ENV === 'test' ? 0 : PORTAL_LOOKUP_TIME_FLOOR_MS;
 
+  /**
+   * CISO 14/12b (ressalva b): limpeza da lixeira do conector no cron diario. Injetavel nos testes;
+   * por padrao usa o store da integracao (import tardio, sem ciclo com o modulo da integracao).
+   */
+  connectorTrashPurge: (() => Promise<unknown>) | null = null;
+  private async runConnectorTrashPurge(): Promise<unknown> {
+    try {
+      if (this.connectorTrashPurge) return await this.connectorTrashPurge();
+      const [{ purgeExpiredDeletedRecords }, { resolveIntegrationDeps }] = await Promise.all([
+        import('../modules/integration/deleted-records-retention'),
+        import('../modules/integration/runtime'),
+      ]);
+      return await purgeExpiredDeletedRecords(resolveIntegrationDeps().store);
+    } catch {
+      return { status: 'ERROR', purged: 0 };
+    }
+  }
+
   /** Fase 4: automacoes visuais duraveis (/api/workflows/v2/*) e cron /api/cron/workflows. */
   private async handleWorkflowsV2(
     method: string,
@@ -2558,6 +2578,48 @@ export class CrmApiRouter {
     return { erpTables: isEmptyErpDiff(diff) ? [] : [{ spec: SERVICE_ORDERS_SPEC, diff, strictInserts: true }] };
   }
 
+  /**
+   * CISO 26/11 (Lote 2, 3): compare-and-swap de OS / pedido de venda. Confere a versao no registro
+   * carregado NESTA requisicao e, com Postgres, registra a pre-condicao para a gravacao conferir de
+   * novo dentro da transacao (linha do crm_kv_store travada; OS em modo tabela: UPDATE ... WHERE
+   * row_version = hidratada). Sem como garantir o CAS => 503 (fail-closed). null = pode gravar.
+   */
+  private erpRecordCompareAndSwap(collection: VersionedErpCollection, recordId: string, expectedVersion: string): ApiResponse | null {
+    const list = ((this.repo.getErpState() as unknown as Record<string, unknown>)[collection] || []) as Array<Record<string, unknown>>;
+    const rec = list.find((r) => r && String(r.id) === recordId) || null;
+    if (!rec) return { status: 404, body: { error: 'Registro não encontrado.' } };
+    const currentVersion = erpRecordVersion(collection, rec);
+    if (currentVersion !== expectedVersion) {
+      return {
+        status: 409,
+        body: { error: 'Este registro foi alterado depois da leitura (versão diferente). Recarregue e tente de novo (nada foi gravado).', code: 'RECORD_VERSION_CONFLICT', currentVersion },
+      };
+    }
+    if (this.canPersistToPostgres()) {
+      const tableRowVersion = collection === 'serviceOrders' && this.serviceOrdersCtx?.mode === 'table';
+      if (!tableRowVersion) {
+        const sctx = currentStateRequestContext();
+        if (!sctx) return { status: 503, body: { error: 'Não foi possível garantir a gravação sem perda agora (nada foi gravado).', code: 'RECORD_CAS_UNAVAILABLE' } };
+        sctx.recordPreconditions = [...(sctx.recordPreconditions || []), { collection, id: recordId, expectedVersion }];
+      }
+    }
+    return null;
+  }
+
+  /** CAS de registro do JSON: conflito no banco => 409; outra falha com CAS pendente => 503 (nunca "ok"). */
+  private recordCasPersistError(err: unknown, hadPreconditions: boolean): ApiResponse | null {
+    if (err instanceof KvRecordVersionConflictError) {
+      return {
+        status: 409,
+        body: { error: 'Este registro foi alterado por outra pessoa ou aba depois da leitura. Recarregue e tente de novo (nada foi gravado).', code: 'RECORD_VERSION_CONFLICT', currentVersion: err.currentVersion },
+      };
+    }
+    if (hadPreconditions && !(err instanceof ErpTableWriteConflictError) && !(err instanceof ErpTableCnpjError) && !(err instanceof ProposalWriteConflictError)) {
+      return { status: 503, body: { error: 'Não foi possível gravar agora (nada foi gravado). Tente de novo.', code: 'RECORD_STORE_UNAVAILABLE' } };
+    }
+    return null;
+  }
+
   /** Erro das tabelas do ERP na gravacao => 409 (conflito), 422 (CNPJ) ou 503 (com diff). */
   private erpTablePersistError(err: unknown, erpTables: Array<{ diff: ErpTableDiff }>): ApiResponse | null {
     if (err instanceof ErpTableWriteConflictError) {
@@ -2709,15 +2771,20 @@ export class CrmApiRouter {
     const erpTables = osPlan.erpTables;
     const sctx = currentStateRequestContext();
     const baseline = sctx?.kvBaselineFingerprint;
+    // CISO 26/11 (Lote 2, 3): pre-condicoes de versao desta requisicao (CAS dentro da transacao).
+    const recordPreconditions = sctx?.recordPreconditions?.length ? [...sctx.recordPreconditions] : undefined;
+    const casOpts = recordPreconditions ? { recordPreconditions } : {};
     if (!ctx) {
-      if (baseline && !erpTables.length && kvPersistFingerprint(this.repo.getState(), false) === baseline) {
+      if (!recordPreconditions && baseline && !erpTables.length && kvPersistFingerprint(this.repo.getState(), false) === baseline) {
         unchangedStateSkips++;
         return { response: null, ok: true };
       }
       try {
-        await this.writeStateToStore(this.repo.getState(), erpTables.length ? { erpTables } : undefined);
+        await this.writeStateToStore(this.repo.getState(), erpTables.length || recordPreconditions ? { ...(erpTables.length ? { erpTables } : {}), ...casOpts } : undefined);
         return { response: null, ok: true };
       } catch (err) {
+        const casErr = this.recordCasPersistError(err, Boolean(recordPreconditions));
+        if (casErr) return { response: casErr, ok: false };
         // Sem OS alteradas: falha temporaria do PostgreSQL e ignorada (comportamento anterior).
         return { response: this.erpTablePersistError(err, erpTables), ok: false };
       }
@@ -2725,6 +2792,7 @@ export class CrmApiRouter {
     const diff = diffHydratedProposals(ctx.hydrated, this.repo.listProposals());
     const gcInserts = this.repo.takePendingGcProposalInserts();
     if (
+      !recordPreconditions &&
       baseline &&
       !erpTables.length &&
       isEmptyDiff(diff) &&
@@ -2736,9 +2804,11 @@ export class CrmApiRouter {
       return { response: null, ok: true };
     }
     try {
-      await this.writeStateToStore(this.repo.getState(), { proposals: { diff, strictInserts: ctx.strictInserts, gcInserts }, ...(erpTables.length ? { erpTables } : {}) });
+      await this.writeStateToStore(this.repo.getState(), { proposals: { diff, strictInserts: ctx.strictInserts, gcInserts }, ...(erpTables.length ? { erpTables } : {}), ...casOpts });
       return { response: null, ok: true };
     } catch (err) {
+      const casErr = this.recordCasPersistError(err, Boolean(recordPreconditions));
+      if (casErr) return { response: casErr, ok: false };
       if (err instanceof ErpTableWriteConflictError || err instanceof ErpTableCnpjError) {
         return { response: this.erpTablePersistError(err, erpTables), ok: false };
       }
@@ -6233,6 +6303,50 @@ export class CrmApiRouter {
     return { id: id || '\u0000sem-id', email: email || '\u0000sem-email' };
   }
 
+  /**
+   * API v1/MCP (Fase 2 / Lote 3): usuario dono da credencial como ATOR de acoes que a tela so faz
+   * com sessao (links publicos de proposta/fatura). Honrado SOMENTE no contexto interno confiavel
+   * (Symbol nao forjavel; vindo de HTTP e ignorado). O conector ja conferiu escopo, alcada de tela,
+   * permissao de acao, carteira e o token de confirmacao em duas etapas antes de chamar.
+   */
+  private integrationActor(
+    query: Record<string, string | undefined>,
+    ctx: { trustedInternal: boolean; serviceAccount?: boolean }
+  ): { id: string; email: string; name: string; roleId: string; scope: string } | null {
+    if (!ctx.trustedInternal || ctx.serviceAccount) return null;
+    const id = String(query._integrationActorId || '').trim();
+    if (!id) return null;
+    const u = this.repo.getRbacState().users.find((x) => x.id === id);
+    if (!u || u.active === false) return null;
+    return { id: u.id, email: String(u.email || ''), name: String(u.name || u.email || ''), roleId: String(u.roleId || ''), scope: String(u.scope || 'PROPRIOS') };
+  }
+
+  /**
+   * CISO 26/11 (Lote 2, 2): vendedor da OS aberta a partir de chamado. Pelo conector => ator da
+   * integracao (contexto interno); pela tela => usuario da SESSAO. Nunca um nome fixo de pessoa.
+   */
+  private serviceOrderSellerActor(
+    query: Record<string, string | undefined>,
+    ctx: { trustedInternal: boolean; serviceAccount?: boolean }
+  ): { sellerName: string; sellerUserId?: string } {
+    const actor = this.integrationActor(query, ctx);
+    if (actor) return { sellerName: actor.name, sellerUserId: actor.id };
+    const tok = query._sessionToken;
+    if (tok) {
+      try {
+        const sess = this.repo.resolveSessionFromToken(tok);
+        if (sess.authenticated && sess.user) {
+          const id = String(sess.user.id || '').trim();
+          const name = String(sess.user.name || sess.user.email || '').trim();
+          if (name) return { sellerName: name, ...(id ? { sellerUserId: id } : {}) };
+        }
+      } catch {
+        /* sessao invalida => cai no padrao neutro */
+      }
+    }
+    return { sellerName: 'Sistema STI-hub' };
+  }
+
   private static isRestrictedProposalScope(scope: string): boolean {
     return scope !== 'TODOS';
   }
@@ -7221,15 +7335,17 @@ export class CrmApiRouter {
     ctx: { trustedInternal: boolean; serviceAccount?: boolean }
   ): ApiResponse {
     const ip = String(query._clientIp || 'sem-ip').slice(0, 64);
-    const token = ctx.serviceAccount ? null : query._sessionToken || null;
+    const integ = this.integrationActor(query, ctx);
+    const token = ctx.serviceAccount || integ ? null : query._sessionToken || null;
     const sess = token && verifyStiHubSessionToken(token).valid ? this.repo.resolveSessionFromToken(token) : null;
-    if (!token || !sess || !sess.authenticated || !sess.mfaVerified || this.isSessionOlderThanPasswordChange(token)) {
+    if (!integ && (!token || !sess || !sess.authenticated || !sess.mfaVerified || this.isSessionOlderThanPasswordChange(token))) {
       return {
         status: 401,
         body: { error: 'Acesso não autorizado. Autenticação corporativa STI-hub + MFA 2FA obrigatória.', code: 'MFA_AUTH_REQUIRED' },
       };
     }
-    const actor = { email: sess.user.email, name: sess.user.name, role: String(sess.user.roleId || '') };
+    const sessUser = integ || (sess as unknown as { user: { id: string; email: string; name: string; roleId?: string; scope?: string } }).user;
+    const actor = { email: sessUser.email, name: sessUser.name, role: String(sessUser.roleId || '') };
     const finPriv = this.financePaymentPrivilege(query, ctx);
     if (!finPriv.allowed) {
       this.invoiceLinkAudit(
@@ -7248,7 +7364,7 @@ export class CrmApiRouter {
         },
       };
     }
-    if (!this.proposalLinkLimiters.issuePerUser.hit(`u:${sess.user.id}`)) {
+    if (!this.proposalLinkLimiters.issuePerUser.hit(`u:${sessUser.id}`)) {
       return { status: 429, body: { ...PROPOSAL_TOO_MANY_BODY } };
     }
     if (!isInvoiceLinkConfigured()) {
@@ -7294,7 +7410,7 @@ export class CrmApiRouter {
           iat: signed.claims.iat,
           exp: signed.claims.exp,
           jti: signed.claims.jti,
-          createdBy: String(sess.user.email || sess.user.id || ''),
+          createdBy: String(sessUser.email || sessUser.id || ''),
           revokedAt: null,
         });
         shortUrl = buildShortInvoiceUrl(origin, code);
@@ -7631,17 +7747,19 @@ export class CrmApiRouter {
     ctx: { trustedInternal: boolean; serviceAccount?: boolean }
   ): ApiResponse {
     const ip = String(query._clientIp || 'sem-ip').slice(0, 64);
-    const token = ctx.serviceAccount ? null : query._sessionToken || null;
+    const integ = this.integrationActor(query, ctx);
+    const token = ctx.serviceAccount || integ ? null : query._sessionToken || null;
     const sess = token && verifyStiHubSessionToken(token).valid ? this.repo.resolveSessionFromToken(token) : null;
-    if (!token || !sess || !sess.authenticated || !sess.mfaVerified || this.isSessionOlderThanPasswordChange(token)) {
+    if (!integ && (!token || !sess || !sess.authenticated || !sess.mfaVerified || this.isSessionOlderThanPasswordChange(token))) {
       return {
         status: 401,
         body: { error: 'Acesso não autorizado. Autenticação corporativa STI-hub + MFA 2FA obrigatória.', code: 'MFA_AUTH_REQUIRED' },
       };
     }
     // M1: modulo ERP + acesso a propostas != NONE (mesma regra do GET completo).
+    const sessUser = integ || (sess as unknown as { user: { id: string; email: string; name: string; roleId?: string; scope?: string } }).user;
     const access = this.resolveProposalSessionAccess(query);
-    const roleId = String(sess.user.roleId || '');
+    const roleId = String(sessUser.roleId || '');
     const erpRole = access?.erpRole || 'ERP_NONE';
     const isAdmin = Boolean(access?.isAdmin);
     const proposalsAccess = access?.proposalsAccess || 'NONE';
@@ -7649,7 +7767,7 @@ export class CrmApiRouter {
       Boolean(access) &&
       (PROPOSAL_EDITOR_ERP_ROLES as readonly string[]).includes(erpRole) &&
       (proposalsAccess === 'FULL' || proposalsAccess === 'EDIT');
-    const actor = { email: sess.user.email, name: sess.user.name, role: roleId };
+    const actor = { email: sessUser.email, name: sessUser.name, role: roleId };
     const forbidden: ApiResponse = {
       status: 403,
       body: {
@@ -7657,11 +7775,12 @@ export class CrmApiRouter {
         code: 'PROPOSAL_LINK_FORBIDDEN',
       },
     };
-    if (!isAdmin && !canEdit) {
+    // Lote 3: ator do conector => alcada/permissao/carteira ja conferidas na API v1 antes da chamada.
+    if (!integ && !isAdmin && !canEdit) {
       this.proposalLinkAudit('PROPOSAL_LINK_ISSUE', 'BLOCKED', ip, pathId, `perfil sem alcada (${erpRole}/${proposalsAccess})`, actor);
       return forbidden;
     }
-    if (!this.proposalLinkLimiters.issuePerUser.hit(`u:${sess.user.id}`)) {
+    if (!this.proposalLinkLimiters.issuePerUser.hit(`u:${sessUser.id}`)) {
       return { status: 429, body: { ...PROPOSAL_TOO_MANY_BODY } };
     }
     const found = this.repo
@@ -7669,9 +7788,9 @@ export class CrmApiRouter {
       .find((p) => p.id === pathId || String(p.code || '').toLowerCase() === pathId.toLowerCase());
     if (!found) return { status: 404, body: { error: 'Proposta comercial não encontrada.' } };
     // M2: dono por sellerUserId (servidor) ou e-mail do vendedor; nunca pelo nome. EQUIPE = PROPRIOS.
-    if (!isAdmin && CrmApiRouter.isRestrictedProposalScope(String(sess.user.scope || 'PROPRIOS'))) {
-      if (!CrmApiRouter.isProposalOwnedBy(found, { id: String(sess.user.id || ''), email: String(sess.user.email || '') })) {
-        this.proposalLinkAudit('PROPOSAL_LINK_ISSUE', 'BLOCKED', ip, found.id, `proposta de outro vendedor (escopo ${String(sess.user.scope || 'PROPRIOS')})`, actor);
+    if (!integ && !isAdmin && CrmApiRouter.isRestrictedProposalScope(String(sessUser.scope || 'PROPRIOS'))) {
+      if (!CrmApiRouter.isProposalOwnedBy(found, { id: String(sessUser.id || ''), email: String(sessUser.email || '') })) {
+        this.proposalLinkAudit('PROPOSAL_LINK_ISSUE', 'BLOCKED', ip, found.id, `proposta de outro vendedor (escopo ${String(sessUser.scope || 'PROPRIOS')})`, actor);
         return forbidden;
       }
     }
@@ -7722,13 +7841,13 @@ export class CrmApiRouter {
         const sent = this.repo.updateProposal(found.id, {
           status: 'ENVIADA',
           statusObservation: 'Enviada ao cliente (link assinado emitido)',
-          updatedBy: sess.user.name || sess.user.email,
+          updatedBy: sessUser.name || sessUser.email,
         } as Partial<ErpCommercialProposal>);
         if (!sent) return { status: 404, body: { error: 'Proposta comercial não encontrada.' } };
         target = sent;
         this.proposalStatusAudit(
           query,
-          { user: { email: String(sess.user.email || ''), name: String(sess.user.name || ''), roleId } },
+          { user: { email: String(sessUser.email || ''), name: String(sessUser.name || ''), roleId } },
           sent.id,
           'PROPOSAL_STATUS_CHANGE',
           'SUCCESS',
@@ -7770,7 +7889,7 @@ export class CrmApiRouter {
           iat: signed.claims.iat,
           exp: signed.claims.exp,
           jti: signed.claims.jti,
-          createdBy: String(sess.user.email || sess.user.id || ''),
+          createdBy: String(sessUser.email || sessUser.id || ''),
           revokedAt: null,
         });
         shortUrl = buildShortProposalUrl(origin, code);
@@ -9948,6 +10067,15 @@ export class CrmApiRouter {
             utmCampaign: body.utmCampaign ? String(body.utmCampaign) : undefined,
             budgetBrl: body.budgetBrl !== undefined ? Number(body.budgetBrl) : 15000,
             ownerName: body.ownerName ? String(body.ownerName) : this.sessionActorName(query), // Pacote G
+            // API v1 / Lote 2: rascunho do conector (so contexto interno) nasce PAUSADO e sem metricas.
+            ...(ctx.trustedInternal && body.status === 'PAUSED'
+              ? {
+                  status: 'PAUSED' as const,
+                  sessions: 0, sentCount: 0, deliveredCount: 0, uniqueClicksCount: 0, repliesCount: 0, unsubscribesCount: 0,
+                  bouncesCount: 0, contactsGenerated: 0, mqlCount: 0, sqlCount: 0, opportunitiesCount: 0, attributedDeals: 0,
+                  wonDealsCount: 0, attributedRevenueBrl: 0,
+                }
+              : {}),
           });
           return { status: 201, body: { data: created } };
         }
@@ -10771,10 +10899,14 @@ export class CrmApiRouter {
       );
       if (ticketCreateOsMatch && method === 'POST') {
         const idOrKey = decodeURIComponent(ticketCreateOsMatch[1]);
+        // API v1 (correcao CISO Lote 2, 3): pelo conector o vendedor da OS e o dono da credencial
+        // (ator da integracao, so no contexto interno), nunca o vendedor fixo do app.
+        // CISO 26/11 (2): pela tela, o usuario da sessao.
         const result = this.repo.createServiceOrderFromTicket(idOrKey, {
           technicianName: body.technicianName ? String(body.technicianName) : undefined,
           totalAmount: body.totalAmount !== undefined ? Number(body.totalAmount) : undefined,
           description: body.description ? String(body.description) : undefined,
+          ...this.serviceOrderSellerActor(query, ctx),
         });
         if (!result) {
           return { status: 404, body: { error: 'Chamado não encontrado.' } };
@@ -10895,6 +11027,7 @@ export class CrmApiRouter {
               technicianName: body.technicianName ? String(body.technicianName) : undefined,
               totalAmount: body.totalAmount !== undefined ? Number(body.totalAmount) : undefined,
               description: body.description ? String(body.description) : undefined,
+              ...this.serviceOrderSellerActor(query, ctx), // CISO 26/11 (2)
             });
             if (!resOs) return { status: 404, body: { error: 'Chamado não encontrado.' } };
             return { status: 200, body: { data: resOs.ticket, serviceOrder: resOs.serviceOrder } };
@@ -12812,6 +12945,21 @@ export class CrmApiRouter {
           // Pacote L (3): alterar fatura/NF existente exige a alcada fiscal (a mesma do /generate-invoice).
           const fisPriv = this.fiscalIssuancePrivilege(query, ctx);
           if (!fisPriv.allowed) return this.denyFiscalIssuance(method, cleanPath, query, fisPriv, 'alteracao de fatura/NF existente');
+          // CISO 26/11 (Lote 3, 5): cancelar a fatura cancela o recebivel vinculado na MESMA transacao.
+          if (typeof body.status === 'string' && body.status.trim().toUpperCase() === 'CANCELADA') {
+            const { status: _st, ...rest } = body as Record<string, unknown>;
+            if (Object.keys(rest).length > 0) {
+              return { status: 400, body: { error: 'Cancelamento de documento fiscal não aceita outros campos no mesmo pedido.', code: 'INVOICE_CANCEL_EXCLUSIVE' } };
+            }
+            const currentInv = this.repo.listInvoices().find((i) => i.id === invId || String(i.documentNumber || '').toLowerCase() === invId.toLowerCase());
+            if (!currentInv) return { status: 404, body: { error: 'Documento fiscal não encontrado.' } };
+            if (String(currentInv.status).toUpperCase() === 'PAGA' || currentInv.paidAt) {
+              return { status: 409, body: { error: 'Documento pago não pode ser cancelado.', code: 'INVOICE_PAID' } };
+            }
+            const cancelled = this.repo.cancelInvoiceWithReceivables(invId);
+            if (!cancelled) return { status: 404, body: { error: 'Documento fiscal não encontrado.' } };
+            return { status: 200, body: { data: cancelled.invoice, cancelledReceivableIds: cancelled.cancelledReceivableIds } };
+          }
           const updated = this.repo.updateInvoice(invId, body);
           if (!updated) return { status: 404, body: { error: 'Documento fiscal não encontrado.' } };
           return { status: 200, body: { data: updated } };
@@ -12971,6 +13119,7 @@ export class CrmApiRouter {
             .filter(
               (e) =>
                 e.status !== 'PAGO' &&
+                e.status !== 'CANCELADO' &&
                 !used.has(e.id) &&
                 e.type === wantType &&
                 Math.abs(Math.abs(t.amount) - e.amount) < 0.01,
@@ -13001,6 +13150,8 @@ export class CrmApiRouter {
           bankCode: bankId.toLowerCase().includes('ita') || bankId === '341' ? '341' : '077',
           transactions: Array.isArray(body.transactions) ? body.transactions : undefined,
           autoCreateMissing: body.autoCreateMissing !== false,
+          // CISO 26/11 (Lote 3, 4): autoPayMatched=false (conector sempre; tela desmarcada) => sem baixa.
+          markPaid: body.autoPayMatched !== false,
         });
         const effectiveMatched = Math.max(reconciledEntries.length, repoOfxResult.reconciledEntriesCount);
         return {
@@ -13247,6 +13398,9 @@ export class CrmApiRouter {
         // completa como o botao Sincronizar (POST, forceRefresh) e o dispatch GRAVA o estado no
         // Postgres (shouldPersistAfterDispatch). GET com cookie de sessao segue sem gravar.
         const cronRun = isAuthorizedDailySyncCron(method, cleanPath, query);
+        // CISO 14/12b (ressalva b): o cron diario tambem limpa a lixeira do conector (api_deleted_records)
+        // vencida (retencao INTEGRATION_DELETED_RECORDS_RETENTION_DAYS, padrao 90). Idempotente; nunca derruba o sync.
+        const connectorTrashPurge = cronRun ? await this.runConnectorTrashPurge() : null;
         const trigger = cronRun ? 'vercel_cron' : ctx.trustedInternal ? 'service_key' : 'admin';
         const startedMs = Date.now();
         let syncReport: Awaited<ReturnType<CrmRepository['runIncrementalDailySync']>>;
@@ -13324,6 +13478,7 @@ export class CrmApiRouter {
                 logStatus,
                 logPersisted,
                 logPendingMigration,
+                connectorTrashPurge,
               },
             },
           };
@@ -13416,6 +13571,15 @@ export class CrmApiRouter {
             delete (body as Record<string, unknown>).documentHistory;
             this.sanitizeServiceOrderExtras(body as Record<string, unknown>);
           }
+          // CISO 26/11 (Lote 2, 3): versao esperada => checa e grava no MESMO passo (sem await no meio).
+          const expectedRecordVersion = typeof query._expectedVersion === 'string' ? query._expectedVersion.trim() : '';
+          if (expectedRecordVersion) {
+            if ((col !== 'salesOrders' && col !== 'serviceOrders') || !recId) {
+              return { status: 400, body: { error: 'Versão esperada só vale para editar OS ou pedido de venda existente.', code: 'RECORD_VERSION_UNSUPPORTED' } };
+            }
+            const cas = this.erpRecordCompareAndSwap(col, recId, expectedRecordVersion);
+            if (cas) return cas;
+          }
           const saved = this.repo.upsertErpCollectionRecord(col, {
             ...body,
             ...(recId ? { id: recId } : {}),
@@ -13460,6 +13624,13 @@ export class CrmApiRouter {
         if (osCnpjError) return { status: 400, body: { error: osCnpjError, code: 'SERVICE_ORDER_CNPJ_INVALID' } };
         rec.status = normalizeServiceOrderStatus(rec.status);
         this.sanitizeServiceOrderExtras(rec);
+        // CISO 26/11 (Lote 2, 3): versao esperada => checa e grava no MESMO passo (sem await no meio).
+        const expectedOsVersion = typeof query._expectedVersion === 'string' ? query._expectedVersion.trim() : '';
+        if (expectedOsVersion) {
+          if (typeof rec.id !== 'string' || !rec.id) return { status: 400, body: { error: 'Versão esperada só vale para OS existente.', code: 'RECORD_VERSION_UNSUPPORTED' } };
+          const cas = this.erpRecordCompareAndSwap('serviceOrders', rec.id, expectedOsVersion);
+          if (cas) return cas;
+        }
         const savedOs = this.repo.upsertErpCollectionRecord('serviceOrders', rec, this.sessionActorName(query));
         return { status: 200, body: { data: savedOs } };
       }
@@ -13496,6 +13667,10 @@ export class CrmApiRouter {
 
       const payFinMatch = cleanPath.match(/^\/api\/erp\/financial\/([^/]+)\/pay$/);
       if (payFinMatch && method === 'POST') {
+        const finTarget = (this.repo.getErpState().financialEntries || []).find((f) => f.id === payFinMatch[1]);
+        if (finTarget && finTarget.status === 'CANCELADO') {
+          return { status: 409, body: { error: 'Lançamento cancelado (fatura cancelada) não recebe baixa.', code: 'FINANCIAL_ENTRY_CANCELLED' } };
+        }
         const paid = this.repo.markFinancialEntryPaid(payFinMatch[1]);
         if (!paid) {
           return { status: 404, body: { error: 'Lançamento financeiro não encontrado.' } };

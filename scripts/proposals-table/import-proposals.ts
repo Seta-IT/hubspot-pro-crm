@@ -22,6 +22,7 @@
  * Ja em modo tabela => nao faz nada (idempotente).
  */
 import fs from 'node:fs';
+import { cliPgPoolOptions } from '../../src/db/pg-tls';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { computeProposalTotals } from '../../src/app/lib/proposal-share';
@@ -368,7 +369,8 @@ async function main() {
   const conn = process.env.DATABASE_URL || process.env.DATABASE_POSTGRES_URL;
   if (!conn) throw new Error('DATABASE_URL ausente');
   const { Pool } = await import('pg');
-  const pool = new Pool({ connectionString: conn, max: 2, ssl: conn.includes('sslmode=require') ? { rejectUnauthorized: false } : undefined });
+  // CISO 14/12 (d): TLS verificado (verificacao de certificado sempre ligada); config insegura => erro antes de conectar.
+  const pool = new Pool(cliPgPoolOptions(conn, { max: 2 }));
   const client = await pool.connect();
   const importedAt = new Date().toISOString();
   const report: Rec = { modo: APPLY ? 'APPLY' : 'DRY-RUN', importedAt, gcFile: GC_FILE, gcTotal: gc.length };

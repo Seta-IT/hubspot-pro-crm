@@ -5,8 +5,9 @@
 // no catalogo e, portanto, nunca aparecem aqui.
 // ============================================================================
 import { z } from 'zod/v4';
-import { INTEGRATION_SCOPES, SCOPE_DESCRIPTIONS } from './scopes';
-import { INTEGRATION_USE_CASES, type UseCaseDefinition } from './use-cases';
+import { SCOPE_DESCRIPTIONS } from './scopes';
+import { dangerousCommitsEnabled, exposedScopes, fiscalOpsEnabled } from './flags';
+import { INTEGRATION_USE_CASES, isUseCaseEnabled, planExpansionEnabled, type UseCaseDefinition } from './use-cases';
 
 export const API_V1_VERSION = '1.0.0';
 
@@ -49,8 +50,8 @@ function operationFor(uc: UseCaseDefinition): JsonSchema {
     parameters.push({
       name: 'Idempotency-Key',
       in: 'header',
-      required: false,
-      description: 'Chave unica por operacao (8-128 chars). Repeticao com o mesmo payload devolve a resposta original; payload diferente => 409. TTL 24h.',
+      required: uc.requireIdempotencyKey === true,
+      description: (uc.requireIdempotencyKey ? 'OBRIGATORIA nesta criacao (sem ela => 428). ' : '') + 'Chave unica por operacao (8-128 chars). Repeticao com o mesmo payload devolve a resposta original; payload diferente => 409. TTL 24h.',
       schema: { type: 'string', pattern: '^[A-Za-z0-9_.:-]{8,128}$' },
     });
   }
@@ -58,12 +59,14 @@ function operationFor(uc: UseCaseDefinition): JsonSchema {
     operationId: uc.operationId,
     summary: uc.summary,
     description: uc.description,
+    ...(uc.dangerous ? { 'x-stihub-dangerous': uc.dangerous } : {}),
     tags: [uc.tag],
     security: [{ bearerAuth: [] }, { oauth2: [uc.requiredScope] }],
     'x-required-scope': uc.requiredScope,
     'x-required-module': uc.requiredModule,
     'x-idempotent': uc.idempotent,
     'x-mcp-tool': uc.toolName,
+    ...(uc.requireIdempotencyKey ? { 'x-idempotency-key-required': true } : {}),
     ...(parameters.length ? { parameters } : {}),
     ...(requestBody ? { requestBody } : {}),
     responses: {
@@ -80,7 +83,8 @@ function operationFor(uc: UseCaseDefinition): JsonSchema {
       '401': problemResponse('Credencial ausente, invalida, expirada ou revogada'),
       '403': problemResponse('Escopo, modulo ou carteira insuficiente'),
       ...(uc.pathParams.length ? { '404': problemResponse('Nao encontrado (ou fora da carteira)') } : {}),
-      ...(uc.mutation ? { '409': problemResponse('Conflito (Idempotency-Key reutilizada / registro travado)'), '422': problemResponse('Regra de negocio violada') } : {}),
+      ...(uc.requireIdempotencyKey ? { '428': problemResponse('Idempotency-Key obrigatoria ausente') } : {}),
+      ...(uc.mutation ? { '409': problemResponse(uc.dangerous === 'commit' ? 'Token de confirmacao invalido/usado/expirado/argumentos diferentes, ou conflito' : 'Conflito (Idempotency-Key reutilizada / registro travado)'), '422': problemResponse('Regra de negocio violada') } : {}),
       '429': problemResponse('Limite de requisicoes excedido (veja Retry-After)'),
       '503': problemResponse('Postgres indisponivel'),
     },
@@ -90,6 +94,7 @@ function operationFor(uc: UseCaseDefinition): JsonSchema {
 export function buildOpenApiDocument(): JsonSchema {
   const paths: Record<string, Record<string, JsonSchema>> = {};
   for (const uc of INTEGRATION_USE_CASES) {
+    if (!isUseCaseEnabled(uc)) continue; // ponto (9), fiscal e commit perigoso desligados
     paths[uc.path] = paths[uc.path] || {};
     paths[uc.path][uc.method.toLowerCase()] = operationFor(uc);
   }
@@ -110,7 +115,7 @@ export function buildOpenApiDocument(): JsonSchema {
   const sortedPaths: typeof paths = {};
   for (const k of Object.keys(paths).sort()) sortedPaths[k] = paths[k];
   const scopes: Record<string, string> = {};
-  for (const s of INTEGRATION_SCOPES) scopes[s] = SCOPE_DESCRIPTIONS[s];
+  for (const s of exposedScopes()) scopes[s] = SCOPE_DESCRIPTIONS[s];
   return {
     openapi: '3.1.0',
     jsonSchemaDialect: 'https://json-schema.org/draft/2020-12/schema',
@@ -118,15 +123,15 @@ export function buildOpenApiDocument(): JsonSchema {
       title: 'STI-hub API v1 (Integracoes)',
       version: API_V1_VERSION,
       description:
-        'API REST de integracoes do STI-hub (CRM, Chamados/SetaDesk e ERP somente leitura). Autenticacao: Bearer stihub_int_* (chave de integracao do IAM) ou token OAuth 2.1 (PKCE S256). ' +
-        'Carteira (PROPRIOS/EQUIPE/TODOS), moduleAccess e alcadas de tela (CRM e ERP) aplicados no servidor. ERP somente leitura. Sem DELETE, merge, escrita de Sequencias/Fiscal/Financeiro/ERP, envio de e-mail ou integracao com o ERP de origem nesta versao. ' +
+        'API REST de integracoes do STI-hub (CRM, Chamados/SetaDesk e ERP). Autenticacao: Bearer stihub_int_* (chave de integracao do IAM) ou token OAuth 2.1 (PKCE S256). ' +
+        'Carteira (PROPRIOS/EQUIPE/TODOS), moduleAccess e alcadas de tela (CRM e ERP) aplicados no servidor. ERP: leitura e escritas reversiveis (criar/editar; criacoes exigem Idempotency-Key). Sem DELETE, merge, emissao de fatura/NF/remessa, baixa/pagamento, aprovacao/aceite, link publico, envio de e-mail, ativacao/disparo de automacao ou escrita no ERP de origem (GestaoClick). ' +
         'Erros em application/problem+json (RFC 7807). Mesmos casos de uso disponiveis como tools no servidor MCP (/api/mcp).',
     },
     servers: [{ url: '/' }],
     tags: [
       { name: 'CRM', description: 'Contatos, empresas, negocios, atividades e pipelines' },
       { name: 'Chamados', description: 'SetaDesk: chamados TEC-/FIN-, comentarios e filas (dados mascarados)' },
-      { name: 'ERP', description: 'Somente leitura: painel, orcamentos, contratos, OS, vendas, compras, catalogo, cadastros, financeiro, bancos e fiscal (segredos mascarados)' },
+      { name: 'ERP', description: 'Leitura (painel, orcamentos, contratos, OS, vendas, compras, catalogo, cadastros, financeiro, bancos, fiscal com segredos mascarados) e escritas reversiveis (orcamentos, contratos, OS, pedidos, catalogo, listas auxiliares, fornecedores, lancamentos em aberto)' },
       { name: 'Meta', description: 'Especificacao' },
     ],
     paths: sortedPaths,
@@ -172,7 +177,12 @@ export function buildOpenApiDocument(): JsonSchema {
 }
 
 let cached: JsonSchema | null = null;
+let cachedFlag: string | null = null;
 export function getOpenApiDocument(): JsonSchema {
-  if (!cached) cached = buildOpenApiDocument();
+  const flag = `${planExpansionEnabled()}|${dangerousCommitsEnabled()}|${fiscalOpsEnabled()}`;
+  if (!cached || cachedFlag !== flag) {
+    cached = buildOpenApiDocument();
+    cachedFlag = flag;
+  }
   return cached;
 }

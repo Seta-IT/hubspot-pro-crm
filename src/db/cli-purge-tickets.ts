@@ -12,6 +12,7 @@
 //   SETADESK_PURGE_CONFIRM=1 npm run setadesk:purge-tickets -- --apply
 // ============================================================================
 
+import { useVerifiedTlsForCli } from './postgres';
 import {
   countSetaDeskTicketDependents,
   previewSetaDeskTicketPurge,
@@ -72,6 +73,8 @@ export function formatSetaDeskPurgeReport(report: SetaDeskPurgeReport, mode: 'pr
 }
 
 async function main() {
+  // CISO 14/12 (d): pool do CLI com TLS verificado (verificacao de certificado sempre ligada).
+  useVerifiedTlsForCli();
   if (!process.env.DATABASE_URL && !process.env.DATABASE_POSTGRES_URL) {
     fail('Informe DATABASE_URL para contar ou apagar. Nada foi apagado.');
   }

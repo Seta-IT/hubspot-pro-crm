@@ -19,6 +19,7 @@
  * - Segredos nunca são impressos.
  */
 import fs from 'node:fs';
+import { cliPgPoolOptions } from '../src/db/pg-tls';
 import path from 'node:path';
 
 type Rec = Record<string, any>;
@@ -598,7 +599,8 @@ async function main(): Promise<void> {
   if (!process.env.DATABASE_URL && !process.env.DATABASE_POSTGRES_URL) throw new Error('Sem --state-file e sem DATABASE_URL: nada a comparar.');
   const { Pool } = await import('pg');
   const conn = (process.env.DATABASE_URL || process.env.DATABASE_POSTGRES_URL)!;
-  const pool = new Pool({ connectionString: conn, max: 2, ssl: conn.includes('sslmode=require') || process.env.PGSSLMODE === 'require' ? { rejectUnauthorized: false } : undefined });
+  // CISO 14/12 (d): TLS verificado (verificacao de certificado sempre ligada); config insegura => erro antes de conectar.
+  const pool = new Pool(cliPgPoolOptions(conn, { max: 2 }));
   try {
     const load = async (client: any, lock = false) => (await client.query(`SELECT payload FROM crm_kv_store WHERE key = 'crm_state_v1'${lock ? ' FOR UPDATE' : ''}`)).rows[0]?.payload;
     const state0 = await load(pool);

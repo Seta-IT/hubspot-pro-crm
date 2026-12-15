@@ -1799,8 +1799,10 @@ export interface ErpFinancialEntry {
   amount: number;
   dueDate: string;
   paidAt: string | null;
-  status: 'ABERTO' | 'PAGO' | 'ATRASADO';
+  /** CANCELADO: recebivel cancelado junto com a fatura (CISO 26/11, Lote 3 item 5). */
+  status: 'ABERTO' | 'PAGO' | 'ATRASADO' | 'CANCELADO';
   invoiceId: string | null;
+  cancelledAt?: string | null;
   paymentMethod: string;
 }
 
@@ -1999,6 +2001,8 @@ export interface ErpServiceOrder {
   recurrence?: ErpServiceOrderRecurrence;
   /** Dia do mes em que a OS do periodo deve ser gerada (1-28; padrao 1 = logo apos o fim do periodo). */
   generationDay?: number;
+  /** API v1: ID do usuario dono quando criada pelo conector (posse por ID na escrita). */
+  sellerUserId?: string;
 }
 
 export type ErpServiceOrderRecurrence = 'MENSAL' | 'BIMESTRAL' | 'TRIMESTRAL' | 'SEMESTRAL' | 'ANUAL' | 'NENHUMA';
@@ -2066,7 +2070,8 @@ export interface ErpOfxTransactionItem {
   matchedFinancialEntryId?: string | null;
   matchedInvoiceId?: string | null;
   matchedCompanyName?: string | null;
-  status: "CONCILIADO_BAIXADO" | "NOVO_LANCAMENTO_CRIADO" | "JA_CONCILIADO";
+  /** CONCILIADO_PAREADO: casado com o extrato SEM baixa (autoPayMatched=false; CISO 26/11). */
+  status: "CONCILIADO_BAIXADO" | "CONCILIADO_PAREADO" | "NOVO_LANCAMENTO_CRIADO" | "JA_CONCILIADO";
 }
 
 export interface ErpOfxReconciliationResult {
