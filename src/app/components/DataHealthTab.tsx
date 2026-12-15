@@ -44,6 +44,7 @@ import type { HpAccessHint } from '../lib/hubspot-pending-ui';
 
 import { formatPhoneForDisplay } from '../lib/phone-format';
 import { MirrorOrphansPanel } from './MirrorOrphansPanel';
+import { AuditCapacityPanel } from './AuditCapacityPanel';
 export interface DuplicatesPayload {
   contactDuplicates: DuplicateCandidatePair<Contact>[];
   companyDuplicates: DuplicateCandidatePair<Company>[];
@@ -1573,6 +1574,7 @@ export default function DataHealthTab({
         </>
       ) : null}
       {isCrmScope && <MirrorOrphansPanel />}
+      {isCrmScope && <AuditCapacityPanel />}
     </div>
   );
 }

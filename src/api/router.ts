@@ -10628,6 +10628,12 @@ export class CrmApiRouter {
             }
           }
         }
+        // 15/12/2026: situação do teto do histórico, só na consulta ampla (admin/escopo Todos/interno).
+        const auditWideGuard = auditId ? null : this.crmActivityRowGuard(query, ctx, {});
+        const auditWide =
+          !auditId &&
+          (Boolean(ctx.trustedInternal || ctx.serviceAccount) ||
+            Boolean(auditWideGuard && auditWideGuard.ok && auditWideGuard.canSee({})));
         const list = this.repo.listCrmRecordAudit({
           entityType: query.entityType ? String(query.entityType).toUpperCase() : undefined,
           entityId: query.entityId ? String(query.entityId) : undefined,
@@ -10637,7 +10643,11 @@ export class CrmApiRouter {
         // MERGE guarda CNPJ/e-mail do registro unificado (pode ser de outra carteira): sai mascarado.
         return {
           status: 200,
-          body: { ...list, data: list.data.map((e) => redactAuditEntryForDisplay(e)) },
+          body: {
+            ...list,
+            data: list.data.map((e) => redactAuditEntryForDisplay(e)),
+            ...(auditWide ? { capacity: this.repo.getCrmRecordAuditCapacity() } : {}),
+          },
           headers: { 'Cache-Control': 'no-store, no-cache, must-revalidate, max-age=0', Pragma: 'no-cache' },
         };
       }
