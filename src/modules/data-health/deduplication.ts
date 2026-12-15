@@ -141,7 +141,7 @@ export interface DuplicateCandidatePair<T> {
   mergeBlockedReason?: string;
 }
 
-function choosePrimaryRecord<T extends { completenessScore: number; updatedAt: string; createdAt: string }>(
+export function choosePrimaryRecord<T extends { completenessScore: number; updatedAt: string; createdAt: string }>(
   a: T,
   b: T
 ): { primary: T; duplicate: T } {
