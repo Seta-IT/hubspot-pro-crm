@@ -260,6 +260,7 @@ import {
 } from '../modules/erp/gestaoclick-merge';
 import { normalizeAndValidatePhone, normalizeCorporateDomain, storedPhoneFromValidation, validateCnpj, validateEmail } from '../modules/data-health/validators';
 import { isInventedContactEmail, presentContactEmail } from '../modules/data-health/invented-contact-email';
+import { allContactEmails, allContactPhones } from '../modules/data-health/contact-merge-channels';
 import {
   calculateLeadScore,
   computeContactNextBestAction,
@@ -2025,6 +2026,9 @@ export class CrmRepository {
         const compCnpjNorm = normalizeSearchText(comp?.cnpj);
         const phoneNorm = normalizeSearchText(c.phone || c.normalizedPhone);
         const phoneDigits = String(c.phone || c.normalizedPhone || "").replace(/\D+/g, "");
+        // E-mail 2 / e-mails adicionais e telefones adicionais (phone2, celular, additionalPhones).
+        const extraEmailsNorm = allContactEmails(c).slice(1).map((e) => normalizeSearchText(e));
+        const extraPhones = allContactPhones(c).slice(1);
 
         if (
           fullName.includes(q) ||
@@ -2039,11 +2043,16 @@ export class CrmRepository {
           compNameNorm.includes(q) ||
           compDomainNorm.includes(q) ||
           compCnpjNorm.includes(q) ||
-          phoneNorm.includes(q)
+          phoneNorm.includes(q) ||
+          extraEmailsNorm.some((e) => e.includes(q)) ||
+          extraPhones.some((p) => normalizeSearchText(p).includes(q))
         ) {
           return true;
         }
         if (qDigits.length >= 3 && phoneDigits.includes(qDigits)) {
+          return true;
+        }
+        if (qDigits.length >= 3 && extraPhones.some((p) => p.replace(/\D+/g, "").includes(qDigits))) {
           return true;
         }
         return false;

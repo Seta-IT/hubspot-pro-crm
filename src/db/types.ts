@@ -611,6 +611,12 @@ export interface SuggestedMergePlan {
   timelineEventsToMove: number;
   dealsToMove: number;
   contactsToMove?: number;
+  /** Mescla de contatos: para onde foi cada e-mail/telefone (email, email2, additionalEmails, phone, phone2, mobile, additionalPhones). */
+  emailPlacements?: Array<{ value: string; from: 'PRIMARY' | 'DUPLICATE'; to: string }>;
+  phonePlacements?: Array<{ value: string; from: 'PRIMARY' | 'DUPLICATE'; to: string }>;
+  /** Avisos da prévia, ex.: "E-mails de empresas diferentes". */
+  warnings?: string[];
+  differentCompanyEmailDomains?: string[];
 }
 
 export interface DataHealthIssue {

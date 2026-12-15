@@ -43,6 +43,41 @@ import type { DhCompanyRow, DhContactRow, DhProtectedRow } from '../../modules/d
 import type { HpAccessHint } from '../lib/hubspot-pending-ui';
 
 import { formatPhoneForDisplay } from '../lib/phone-format';
+/** Prévia da mescla: e-mails secundários do resultado (email2, depois additionalEmails), sem repetir o principal. */
+export function mergePreviewSecondaryEmails(merged: Record<string, unknown>): string[] {
+  const cp = (merged.customProperties || {}) as Record<string, unknown>;
+  const main = String(merged.email || '').trim().toLowerCase();
+  const raw: unknown[] = [cp.email2, ...(Array.isArray(cp.additionalEmails) ? cp.additionalEmails : [cp.additionalEmails])];
+  const out: string[] = [];
+  for (const v of raw) {
+    for (const e of String(v ?? '').split(/[;,\s]+/)) {
+      const k = e.trim().toLowerCase();
+      if (!k || k === main || out.includes(k)) continue;
+      out.push(k);
+    }
+  }
+  return out;
+}
+
+/** Prévia da mescla: telefones secundários do resultado (Telefone 2, Celular, adicionais). */
+export function mergePreviewSecondaryPhones(merged: Record<string, unknown>): Array<{ label: string; value: string }> {
+  const cp = (merged.customProperties || {}) as Record<string, unknown>;
+  const out: Array<{ label: string; value: string }> = [];
+  const seen = new Set<string>([String(merged.phone || '').replace(/\D+/g, '')]);
+  const add = (label: string, v: unknown) => {
+    const s = String(v ?? '').trim();
+    const d = s.replace(/\D+/g, '');
+    if (!s || !d || seen.has(d)) return;
+    seen.add(d);
+    out.push({ label, value: s });
+  };
+  add('Telefone 2', cp.phone2);
+  add('Celular', cp.mobile);
+  const extra = Array.isArray(cp.additionalPhones) ? cp.additionalPhones : [cp.additionalPhones];
+  extra.forEach((v, i) => add(`Telefone adicional ${i + 1}`, v));
+  return out;
+}
+
 export interface DuplicatesPayload {
   contactDuplicates: DuplicateCandidatePair<Contact>[];
   companyDuplicates: DuplicateCandidatePair<Company>[];
@@ -1137,10 +1172,43 @@ export default function DataHealthTab({
                               {String(pair.suggestedMerge.mergedFields.lastName || '')}
                             </div>
                             <div className="space-y-1 text-slate-700">
-                              <div>
+                              <div data-testid="merge-preview-email">
                                 <strong>E-mail Final:</strong>{' '}
                                 {String(pair.suggestedMerge.mergedFields.email || '')}
                               </div>
+                              {mergePreviewSecondaryEmails(pair.suggestedMerge.mergedFields).map((e, idx) => (
+                                <div key={e} data-testid="merge-preview-email2">
+                                  <strong>{idx === 0 ? 'E-mail 2:' : `E-mail adicional ${idx + 1}:`}</strong> {e}
+                                </div>
+                              ))}
+                              <div data-testid="merge-preview-phone">
+                                <strong>Telefone Final:</strong>{' '}
+                                {pair.suggestedMerge.mergedFields.phone
+                                  ? formatPhoneForDisplay(String(pair.suggestedMerge.mergedFields.phone))
+                                  : '—'}
+                              </div>
+                              {mergePreviewSecondaryPhones(pair.suggestedMerge.mergedFields).map((p) => (
+                                <div key={p.label + p.value} data-testid="merge-preview-phone2">
+                                  <strong>{p.label}:</strong> {formatPhoneForDisplay(p.value)}
+                                </div>
+                              ))}
+                              {(pair.suggestedMerge.warnings || []).map((w) => (
+                                <div
+                                  key={w}
+                                  data-testid="merge-preview-warning-company"
+                                  className="mt-1 px-2 py-1 rounded bg-amber-100 text-amber-900 border border-amber-300 font-semibold"
+                                >
+                                  {w}
+                                </div>
+                              ))}
+                              {pair.differentSurnameWarning && (
+                                <div
+                                  data-testid="merge-preview-warning-surname"
+                                  className="mt-1 px-2 py-1 rounded bg-amber-100 text-amber-900 border border-amber-300 font-semibold"
+                                >
+                                  {pair.differentSurnameWarning}
+                                </div>
+                              )}
                               <div>
                                 <strong>Cargo Final:</strong>{' '}
                                 {String(pair.suggestedMerge.mergedFields.jobTitle || '—')}

@@ -4,6 +4,16 @@
 
 import { Company, Contact, Deal, SuggestedMergePlan, TimelineEvent } from '../../db/types';
 import { normalizeAndValidatePhone, normalizeCorporateDomain, validateCnpj, validateEmail } from './validators';
+import {
+  mergeContactChannels,
+  allContactEmails,
+  allContactPhones,
+  haveDifferentSurnames,
+  phoneKey,
+  DIFFERENT_SURNAME_WARNING,
+  type ChannelPlacement,
+} from './contact-merge-channels';
+export { DIFFERENT_COMPANY_EMAILS_WARNING, DIFFERENT_SURNAME_WARNING } from './contact-merge-channels';
 
 export function normalizeTextForComparison(text: string | null | undefined): string {
   if (!text) return '';
@@ -139,6 +149,8 @@ export interface DuplicateCandidatePair<T> {
   mergeBlocked?: boolean;
   mergeBlockedCode?: CompanyMergeBlockCode;
   mergeBlockedReason?: string;
+  /** Contatos com sobrenomes diferentes: "Sobrenome diferente — podem ser pessoas diferentes". */
+  differentSurnameWarning?: string;
 }
 
 function choosePrimaryRecord<T extends { completenessScore: number; updatedAt: string; createdAt: string }>(
@@ -273,11 +285,35 @@ export function buildContactMergePlan(
   }
 
   // Combine customProperties without losing keys
-  const combinedCustom = {
+  const combinedCustom: Record<string, unknown> = {
     ...(duplicate.customProperties || {}),
     ...(primary.customProperties || {}),
   };
-  mergedFields.customProperties = combinedCustom;
+
+  // E-mails e telefones sem perda (15/12/2026): secundários vão para email2/additionalEmails e
+  // phone2/mobile/additionalPhones; caixa genérica nunca vira principal havendo pessoal.
+  const channels = mergeContactChannels(primary, duplicate, combinedCustom, mergedFields.phone as string | null);
+  mergedFields.email = channels.email || mergedFields.email;
+  if (channels.phone) mergedFields.phone = channels.phone;
+  mergedFields.customProperties = channels.customProperties;
+  const emailRes = fieldResolution.email;
+  if (emailRes) {
+    emailRes.chosenValue = mergedFields.email;
+    emailRes.source =
+      String(mergedFields.email || '').toLowerCase() === String(primary.email || '').trim().toLowerCase()
+        ? 'PRIMARY'
+        : String(mergedFields.email || '').toLowerCase() === String(duplicate.email || '').trim().toLowerCase()
+          ? 'DUPLICATE'
+          : 'COMBINED';
+  }
+  // Domínios corporativos diferentes: não herda a empresa do duplicado.
+  if (channels.keepPrimaryCompanyOnly) {
+    mergedFields.companyId = primary.companyId ?? null;
+    if (fieldResolution.companyId) {
+      fieldResolution.companyId.chosenValue = mergedFields.companyId;
+      fieldResolution.companyId.source = 'PRIMARY';
+    }
+  }
   fieldResolution.customProperties = {
     chosenValue: combinedCustom,
     source: 'COMBINED',
@@ -305,6 +341,10 @@ export function buildContactMergePlan(
     fieldResolution,
     timelineEventsToMove,
     dealsToMove,
+    emailPlacements: channels.emailPlacements,
+    phonePlacements: channels.phonePlacements,
+    warnings: channels.warnings,
+    differentCompanyEmailDomains: channels.differentCompanyEmailDomains,
   };
 }
 
@@ -464,6 +504,9 @@ function sortedPairKeys(keys: Iterable<number>, n: number): Array<[number, numbe
   return arr.map((k) => [Math.floor(k / n), k % n] as [number, number]);
 }
 
+/** Pontos descontados quando os sobrenomes são diferentes e não há e-mail em comum. */
+export const DIFFERENT_SURNAME_PENALTY = 40;
+
 export function detectDuplicateContacts(
   contacts: Contact[],
   deals: Deal[] = [],
@@ -475,25 +518,52 @@ export function detectDuplicateContacts(
   const counts = buildMergePlanCounts(contacts, deals, timelineEvents);
 
   // Pré-cálculo por contato (antes era refeito em cada par).
-  const emails = contacts.map((c) => validateEmail(c.email));
+  // 15/12/2026: considera TODOS os e-mails (email, email2, additionalEmails, legados) e TODOS os
+  // telefones (phone, phone2, mobile/celular, additionalPhones) de cada contato.
+  const emailLists = contacts.map((c) => allContactEmails(c).map((e) => validateEmail(e)).filter((e) => e.normalizedEmail));
+  const emails = contacts.map((c, i) => emailLists[i][0] || validateEmail(c.email));
   const phones = contacts.map((c) => normalizeAndValidatePhone(c.phone));
+  const phoneKeys = contacts.map((c) => {
+    return [...new Set(allContactPhones(c).map((p) => phoneKey(p)).filter(Boolean))];
+  });
   const fullNames = contacts.map((c) => `${c.firstName || ''} ${c.lastName || ''}`.trim());
-  const localPrefix = emails.map((e) =>
-    e.normalizedEmail ? e.normalizedEmail.split('@')[0].replace(/[._-]/g, '') : ''
-  );
+  const prefixOf = (e: string) => e.split('@')[0].replace(/[._-]/g, '');
+  const localPrefixes = emailLists.map((list) => [...new Set(list.map((e) => prefixOf(e.normalizedEmail)).filter(Boolean))]);
+  const corpDomains = emailLists.map((list) => [...new Set(list.filter((e) => e.isCorporate && e.domain).map((e) => e.domain as string))]);
 
-  // Índices: um par só pode casar se compartilha e-mail, telefone E.164, empresa, domínio
+  // Índices: um par só pode casar se compartilha e-mail, telefone, empresa, domínio
   // corporativo ou prefixo de e-mail (únicas condições das regras 1–3).
   const buckets = new PairBuckets();
   for (let i = 0; i < n; i++) {
-    const e = emails[i];
-    const p = phones[i];
-    if (e.normalizedEmail) buckets.add(`e:${e.normalizedEmail}`, i);
-    if (p.isValid && p.e164) buckets.add(`p:${p.e164}`, i);
+    for (const e of emailLists[i]) buckets.add(`e:${e.normalizedEmail}`, i);
+    for (const k of phoneKeys[i]) buckets.add(`p:${k}`, i);
     if (contacts[i].companyId) buckets.add(`c:${contacts[i].companyId}`, i);
-    if (e.isCorporate && e.domain) buckets.add(`d:${e.domain}`, i);
-    if (localPrefix[i]) buckets.add(`l:${localPrefix[i]}`, i);
+    for (const d of corpDomains[i]) buckets.add(`d:${d}`, i);
+    for (const l of localPrefixes[i]) buckets.add(`l:${l}`, i);
   }
+
+  // Telefone geral: o mesmo número em 3 ou mais contatos que dividem empresa ou domínio corporativo.
+  const phoneOwners = new Map<string, number[]>();
+  for (let i = 0; i < n; i++) for (const k of phoneKeys[i]) {
+    const arr = phoneOwners.get(k);
+    if (arr) arr.push(i);
+    else phoneOwners.set(k, [i]);
+  }
+  const sharesOrg = (a: number, b: number) =>
+    Boolean(contacts[a].companyId && contacts[a].companyId === contacts[b].companyId) ||
+    corpDomains[a].some((d) => corpDomains[b].includes(d));
+  const generalMemo = new Map<string, boolean>();
+  const isGeneralPhone = (k: string, i: number, j: number): boolean => {
+    const owners = phoneOwners.get(k) || [];
+    if (owners.length < 3) return false;
+    const memoKey = `${k}|${i}|${j}`;
+    const hit = generalMemo.get(memoKey);
+    if (hit !== undefined) return hit;
+    const related = owners.filter((o) => o === i || o === j || sharesOrg(o, i) || sharesOrg(o, j));
+    const res = related.length >= 3;
+    generalMemo.set(memoKey, res);
+    return res;
+  };
 
   for (const [i, j] of sortedPairKeys(buckets.pairs(n), n)) {
     const c1 = contacts[i];
@@ -502,30 +572,36 @@ export function detectDuplicateContacts(
     const matchReasons: string[] = [];
     let maxConfidence = 0;
 
-    // 1. Exact Email Match
+    // 1. Exact Email Match (qualquer e-mail de um lado igual a qualquer e-mail do outro)
     const e1 = emails[i];
     const e2 = emails[j];
-    if (e1.normalizedEmail && e1.normalizedEmail === e2.normalizedEmail) {
-      matchReasons.push(`E-mail idêntico (${e1.normalizedEmail})`);
+    const set2 = new Set(emailLists[j].map((e) => e.normalizedEmail));
+    const sharedEmail = emailLists[i].map((e) => e.normalizedEmail).find((e) => set2.has(e));
+    const emailIdentical = Boolean(sharedEmail);
+    if (sharedEmail) {
+      matchReasons.push(`E-mail idêntico (${sharedEmail})`);
       maxConfidence = Math.max(maxConfidence, 99);
     }
 
-    // 2. Exact E.164 Phone Match
-    const p1 = phones[i];
-    const p2 = phones[j];
-    if (p1.isValid && p2.isValid && p1.e164 && p1.e164 === p2.e164) {
-      matchReasons.push(`Telefone E.164 idêntico (${p1.e164})`);
+    // 2. Exact Phone Match (qualquer telefone). Telefone geral da empresa não conta como sinal forte.
+    const keys2 = new Set(phoneKeys[j]);
+    const sharedPhones = phoneKeys[i].filter((k) => keys2.has(k));
+    let generalPhoneHit: string | null = null;
+    for (const k of sharedPhones) {
+      if (isGeneralPhone(k, i, j)) {
+        generalPhoneHit = generalPhoneHit || k;
+        continue;
+      }
+      matchReasons.push(`Telefone E.164 idêntico (${k})`);
       maxConfidence = Math.max(maxConfidence, 94);
+      break;
     }
 
     // 3. Fuzzy Full Name + Same Company or Same Corporate Domain
     const sameCompany = Boolean(c1.companyId && c2.companyId && c1.companyId === c2.companyId);
-    const sameCorpDomain = Boolean(
-      e1.isCorporate && e2.isCorporate && e1.domain && e1.domain === e2.domain
-    );
-    const sameEmailLocalPrefix = Boolean(
-      e1.normalizedEmail && e2.normalizedEmail && localPrefix[i] === localPrefix[j]
-    );
+    const sharedDomain = corpDomains[i].find((d) => corpDomains[j].includes(d));
+    const sameCorpDomain = Boolean(sharedDomain);
+    const sameEmailLocalPrefix = localPrefixes[i].some((l) => localPrefixes[j].includes(l));
     // Sem nenhuma dessas condições o par não entra pela regra 3 (evita similaridade cara).
     if (sameCompany || sameCorpDomain || sameEmailLocalPrefix) {
       const jwName = jaroWinklerSimilarity(fullNames[i], fullNames[j]);
@@ -536,7 +612,7 @@ export function detectDuplicateContacts(
         const fuzzyScore = Math.min(93, Math.round(bestNameSim * 95));
         matchReasons.push(
           `Nome similar (${Math.round(bestNameSim * 100)}% Jaro-Winkler) + ${
-            sameCompany ? 'mesma empresa vinculada' : `mesmo domínio corporativo (@${e1.domain})`
+            sameCompany ? 'mesma empresa vinculada' : `mesmo domínio corporativo (@${sharedDomain || e1.domain})`
           }`
         );
         maxConfidence = Math.max(maxConfidence, fuzzyScore);
@@ -552,6 +628,16 @@ export function detectDuplicateContacts(
     if (matchReasons.length > 0 && maxConfidence >= 75) {
       if (matchReasons.length >= 2) {
         maxConfidence = Math.min(100, maxConfidence + 3);
+      }
+      // Sobrenomes diferentes (sem acento) e nenhum e-mail em comum: a nota cai bastante.
+      // Sem sobrenome em um dos lados (ex.: "Claudia") não conta como sobrenome diferente.
+      const surnameDiff = !emailIdentical && haveDifferentSurnames(c1, c2);
+      if (generalPhoneHit) {
+        matchReasons.push(`Telefone geral da empresa (${generalPhoneHit}), repetido em vários contatos: não conta como sinal forte`);
+      }
+      if (surnameDiff) {
+        maxConfidence = Math.max(0, maxConfidence - DIFFERENT_SURNAME_PENALTY);
+        matchReasons.push(DIFFERENT_SURNAME_WARNING);
       }
       const { primary, duplicate } = choosePrimaryRecord(c1, c2);
       const suggestedMerge = buildContactMergePlan(
@@ -571,6 +657,7 @@ export function detectDuplicateContacts(
         confidenceScore: maxConfidence,
         matchReasons,
         suggestedMerge,
+        ...(surnameDiff ? { differentSurnameWarning: DIFFERENT_SURNAME_WARNING } : {}),
       });
     }
   }

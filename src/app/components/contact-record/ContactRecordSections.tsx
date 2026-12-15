@@ -766,7 +766,16 @@ export function ContactEmailsEditor({ emails, onChange, readOnly = false, testId
                   Principal
                 </span>
               ) : (
-                !readOnly && (
+                <>
+                {i === 1 && (
+                  <span
+                    className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 border border-slate-200 text-[10px] font-semibold"
+                    data-testid={`${testId}-email2-label`}
+                  >
+                    E-mail 2
+                  </span>
+                )}
+                {!readOnly && (
                   <button
                     type="button"
                     title="Tornar principal"
@@ -776,7 +785,8 @@ export function ContactEmailsEditor({ emails, onChange, readOnly = false, testId
                   >
                     <Star className="w-3 h-3" /> Tornar principal
                   </button>
-                )
+                )}
+                </>
               )}
               {!readOnly && (
                 <button

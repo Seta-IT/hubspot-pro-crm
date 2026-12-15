@@ -505,6 +505,19 @@ export class DataHealthService {
       metadata: {
         primaryId: params.primaryId,
         duplicateId: params.duplicateId,
+        ...(params.entityType === 'CONTACT' && result.mergePlanUsed
+          ? {
+              // Mescla de contatos sem perda (15/12/2026): para onde foi cada e-mail e telefone.
+              emailDestinations: result.mergePlanUsed.emailPlacements || [],
+              phoneDestinations: result.mergePlanUsed.phonePlacements || [],
+              mergeWarnings: result.mergePlanUsed.warnings || [],
+              differentCompanyEmailDomains: result.mergePlanUsed.differentCompanyEmailDomains || [],
+              resultEmail: (result.mergedRecord as { email?: string }).email || null,
+              resultEmail2:
+                ((result.mergedRecord as { customProperties?: Record<string, unknown> }).customProperties || {}).email2 || null,
+              resultCompanyId: (result.mergedRecord as { companyId?: string | null }).companyId || null,
+            }
+          : {}),
         confirmMissingCnpj: Boolean(params.confirmMissingCnpj),
         dealsMoved: result.dealsMoved,
         contactsMoved: result.contactsMoved,
@@ -571,6 +584,10 @@ export class DataHealthService {
         ...plan.mergedFields,
         ...(params.fieldOverrides || {}),
       } as Partial<Contact>;
+      // E-mails de empresas diferentes: mantém só a empresa que o principal já tinha.
+      if ((plan.differentCompanyEmailDomains || []).length >= 2) {
+        finalFields.companyId = primary.companyId ?? null;
+      }
 
       // Reassign timeline events from duplicate to primary
       let timelineEventsMoved = 0;
