@@ -16969,6 +16969,145 @@ export class CrmApiRouter {
       }
 
       // ======================================================================
+      // LISTAS DE CONTATOS (/api/lists, /api/lists/:id, /api/lists/:id/members) — paridade HubSpot
+      // Listas estáticas (membros escolhidos à mão) e leitura das dinâmicas (segmentos).
+      // Qualquer usuário do CRM cria listas e mexe só nos contatos da própria carteira.
+      // Renomear/excluir: quem criou a lista ou administrador.
+      // ======================================================================
+      if (cleanPath === '/api/lists' || cleanPath.startsWith('/api/lists/')) {
+        const actor = resolveAnalyticsActor(this.repo, query, ctx);
+        if ('status' in actor) return actor;
+        const contactsById = new Map(this.repo.listContacts().map((c) => [c.id, c]));
+        const visibleIds = (ids: string[]) =>
+          ids.filter((id) => contactsById.has(id) && (!actor.restricted || actor.canSee(id)));
+        const canManage = (seg: { createdBy?: string }) => actor.isAdmin || (!!seg.createdBy && seg.createdBy === actor.email);
+        const summarize = (seg: import('../db/types').MarketingSegment) => {
+          const ids = seg.matchedContactIds || [];
+          const visible = visibleIds(ids);
+          return {
+            id: seg.id,
+            name: seg.name,
+            description: seg.description || '',
+            type: seg.type,
+            filterExpression: seg.type === 'DYNAMIC' ? seg.filterExpression : '',
+            count: visible.length,
+            totalCount: actor.restricted ? undefined : ids.filter((id) => contactsById.has(id)).length,
+            createdBy: seg.createdBy || null,
+            hubspotListId: seg.hubspotListId || null,
+            createdAt: seg.createdAt,
+            updatedAt: seg.updatedAt,
+            canManage: seg.type === 'STATIC' && canManage(seg),
+          };
+        };
+        const parseIds = (raw: unknown): string[] | null => {
+          if (!Array.isArray(raw)) return null;
+          const ids = Array.from(new Set(raw.map((x) => String(x || '').trim()).filter(Boolean)));
+          return ids.length <= 2000 ? ids : null;
+        };
+
+        if (cleanPath === '/api/lists' && method === 'GET') {
+          let lists = this.repo.listMarketingSegments();
+          const contactId = String(query.contactId || '').trim();
+          if (contactId) {
+            if (actor.restricted && !actor.canSee(contactId)) return { status: 404, body: { error: 'Contato não encontrado.' } };
+            lists = lists.filter((l) => (l.matchedContactIds || []).includes(contactId));
+          }
+          const type = String(query.type || '').toUpperCase();
+          if (type === 'STATIC' || type === 'DYNAMIC') lists = lists.filter((l) => l.type === type);
+          return { status: 200, body: { data: lists.map(summarize) } };
+        }
+        if (cleanPath === '/api/lists' && method === 'POST') {
+          const name = String(body.name || '').trim();
+          if (!name) return { status: 400, body: { error: 'Dê um nome para a lista.' } };
+          if (name.length > 120) return { status: 400, body: { error: 'O nome da lista pode ter até 120 caracteres.' } };
+          const exists = this.repo.listMarketingSegments().some((l) => l.name.trim().toLowerCase() === name.toLowerCase());
+          if (exists) return { status: 409, body: { error: 'Já existe uma lista com esse nome.' } };
+          const ids = body.contactIds === undefined ? [] : parseIds(body.contactIds);
+          if (!ids) return { status: 400, body: { error: 'contactIds deve ser uma lista de até 2.000 ids.' } };
+          const created = this.repo.createMarketingSegment({
+            name,
+            description: String(body.description || '').slice(0, 500),
+            type: 'STATIC',
+            matchedContactIds: visibleIds(ids),
+            createdBy: actor.email,
+          });
+          return { status: 201, body: { data: summarize(created) } };
+        }
+
+        const rest = cleanPath.slice('/api/lists/'.length).split('/').map((x) => decodeURIComponent(x));
+        const listId = rest[0];
+        const seg = this.repo.getMarketingSegmentRaw(listId);
+        if (!seg) return { status: 404, body: { error: 'Lista não encontrada.' } };
+
+        if (rest.length === 1) {
+          if (method === 'GET') {
+            const full = this.repo.listMarketingSegments().find((l) => l.id === listId) || seg;
+            const search = String(query.search || '').trim().toLowerCase();
+            let members = visibleIds(full.matchedContactIds || []).map((id) => contactsById.get(id)!);
+            if (search) {
+              members = members.filter((c) =>
+                `${c.firstName} ${c.lastName} ${c.email || ''}`.toLowerCase().includes(search)
+              );
+            }
+            members.sort((a, b) => `${a.firstName} ${a.lastName}`.localeCompare(`${b.firstName} ${b.lastName}`, 'pt-BR'));
+            const limit = Math.min(Math.max(Number(query.limit) || 50, 1), 500);
+            const offset = Math.max(Number(query.offset) || 0, 0);
+            const companies = new Map(this.repo.listCompanies().map((c) => [c.id, c.name]));
+            return {
+              status: 200,
+              body: {
+                data: summarize(full),
+                members: members.slice(offset, offset + limit).map((c) => ({
+                  id: c.id,
+                  name: `${c.firstName || ''} ${c.lastName || ''}`.trim(),
+                  email: c.email || '',
+                  jobTitle: c.jobTitle || '',
+                  companyId: c.companyId || null,
+                  companyName: c.companyId ? companies.get(c.companyId) || '' : '',
+                  ownerName: c.ownerName || '',
+                })),
+                membersTotal: members.length,
+              },
+            };
+          }
+          if (seg.type !== 'STATIC') return { status: 400, body: { error: 'Listas dinâmicas são editadas em Segmentos.' } };
+          if (!canManage(seg)) return { status: 403, body: { error: 'Só quem criou a lista ou um administrador pode alterá-la.' } };
+          if (method === 'PATCH' || method === 'PUT') {
+            const patch: { name?: string; description?: string } = {};
+            if (body.name !== undefined) {
+              const name = String(body.name || '').trim();
+              if (!name || name.length > 120) return { status: 400, body: { error: 'O nome da lista deve ter de 1 a 120 caracteres.' } };
+              const dup = this.repo.listMarketingSegments().some((l) => l.id !== seg.id && l.name.trim().toLowerCase() === name.toLowerCase());
+              if (dup) return { status: 409, body: { error: 'Já existe uma lista com esse nome.' } };
+              patch.name = name;
+            }
+            if (body.description !== undefined) patch.description = String(body.description || '').slice(0, 500);
+            const saved = this.repo.updateMarketingSegment(seg.id, patch);
+            return { status: 200, body: { data: saved ? summarize(saved) : null } };
+          }
+          if (method === 'DELETE') {
+            this.repo.deleteMarketingSegment(seg.id);
+            return { status: 200, body: { ok: true } };
+          }
+          return { status: 405, body: { error: 'Método não permitido.' } };
+        }
+
+        if (rest.length === 2 && rest[1] === 'members' && (method === 'POST' || method === 'DELETE')) {
+          if (seg.type !== 'STATIC') return { status: 400, body: { error: 'Só listas estáticas aceitam inclusão manual de contatos.' } };
+          const ids = parseIds(body.contactIds);
+          if (!ids || !ids.length) return { status: 400, body: { error: 'Informe contactIds (até 2.000 por vez).' } };
+          const allowed = visibleIds(ids);
+          const res = this.repo.updateStaticListMembers(seg.id, method === 'POST' ? allowed : [], method === 'DELETE' ? allowed : []);
+          if (!res) return { status: 404, body: { error: 'Lista não encontrada.' } };
+          return {
+            status: 200,
+            body: { data: summarize(res.list), added: res.added, removed: res.removed, skipped: ids.length - allowed.length },
+          };
+        }
+        return { status: 405, body: { error: 'Método não permitido.' } };
+      }
+
+      // ======================================================================
       // PROPRIEDADES DO CRM (/api/properties, /api/properties/:id) — paridade HubSpot
       // Leitura: qualquer usuário do CRM. Criar/editar/arquivar: administrador.
       // ======================================================================

@@ -1333,7 +1333,7 @@ export class CrmRepository {
           ? parsed.marketingCampaigns
           : seedFallback.marketingCampaigns || [],
       marketingSegments:
-        Array.isArray(parsed.marketingSegments) && parsed.marketingSegments.length > 0
+        Array.isArray(parsed.marketingSegments)
           ? parsed.marketingSegments
           : seedFallback.marketingSegments || [],
       marketingLandingPages:
@@ -3921,7 +3921,7 @@ export class CrmRepository {
 
     return this.state.marketingSegments.map((seg) => {
       if (seg.type === 'STATIC') {
-        return { ...seg };
+        return { ...seg, count: (seg.matchedContactIds || []).length };
       }
       const crit = seg.criteria || {};
       const matched = contacts.filter((c) => {
@@ -3980,9 +3980,74 @@ export class CrmRepository {
       createdAt: now,
       updatedAt: now,
     };
+    if (seg.type === 'STATIC') {
+      const known = new Set(this.state.contacts.map((c) => c.id));
+      const ids = Array.from(new Set((input.matchedContactIds || []).map(String))).filter((id) => known.has(id));
+      seg.matchedContactIds = ids;
+      seg.count = ids.length;
+      seg.description = input.description || '';
+      seg.filterExpression = input.filterExpression || '';
+      seg.criteria = input.criteria || {};
+    }
+    if (input.createdBy) seg.createdBy = input.createdBy;
+    if (input.hubspotListId) seg.hubspotListId = input.hubspotListId;
     this.state.marketingSegments.unshift(seg);
     this.save();
     return this.listMarketingSegments().find((s) => s.id === seg.id) || seg;
+  }
+
+  /** Lista (segmento) pelo id, sem recalcular os dinâmicos. */
+  getMarketingSegmentRaw(id: string): MarketingSegment | null {
+    return (this.state.marketingSegments || []).find((s) => s.id === id) || null;
+  }
+
+  updateMarketingSegment(id: string, patch: { name?: string; description?: string }): MarketingSegment | null {
+    const seg = this.getMarketingSegmentRaw(id);
+    if (!seg) return null;
+    if (patch.name !== undefined) seg.name = patch.name.trim();
+    if (patch.description !== undefined) seg.description = patch.description;
+    seg.updatedAt = new Date().toISOString();
+    this.save();
+    return { ...seg };
+  }
+
+  deleteMarketingSegment(id: string): boolean {
+    const list = this.state.marketingSegments || [];
+    const idx = list.findIndex((s) => s.id === id);
+    if (idx < 0) return false;
+    list.splice(idx, 1);
+    this.save();
+    return true;
+  }
+
+  /** Inclui/retira contatos de uma lista estática. Ignora ids de contatos que não existem. */
+  updateStaticListMembers(
+    id: string,
+    add: string[],
+    remove: string[]
+  ): { list: MarketingSegment; added: number; removed: number } | null {
+    const seg = this.getMarketingSegmentRaw(id);
+    if (!seg || seg.type !== 'STATIC') return null;
+    const members = new Set(seg.matchedContactIds || []);
+    const known = new Set(this.state.contacts.map((c) => c.id));
+    let added = 0;
+    let removed = 0;
+    for (const cid of add) {
+      if (known.has(cid) && !members.has(cid)) {
+        members.add(cid);
+        added++;
+      }
+    }
+    for (const cid of remove) {
+      if (members.delete(cid)) removed++;
+    }
+    if (added || removed) {
+      seg.matchedContactIds = Array.from(members);
+      seg.count = members.size;
+      seg.updatedAt = new Date().toISOString();
+      this.save();
+    }
+    return { list: { ...seg }, added, removed };
   }
 
   listMarketingLandingPages(): MarketingLandingPage[] {

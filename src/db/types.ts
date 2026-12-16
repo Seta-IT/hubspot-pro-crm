@@ -785,6 +785,10 @@ export interface MarketingSegment {
   count: number;
   createdAt: string;
   updatedAt: string;
+  /** Quem criou (e-mail do usuário do STI-hub). Listas estáticas: dono pode renomear/excluir. */
+  createdBy?: string;
+  /** Id da lista de origem no HubSpot, quando importada. */
+  hubspotListId?: string;
 }
 
 export interface MarketingLandingPage {
