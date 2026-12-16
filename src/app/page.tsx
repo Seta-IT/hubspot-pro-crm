@@ -158,6 +158,8 @@ type ActiveModule =
 
 export default function HubSpotProCrmApp() {
   const [activeModule, setActiveModule] = useState<ActiveModule>('OVERVIEW_AI');
+  const activeModuleRef = useRef<ActiveModule>('OVERVIEW_AI');
+  activeModuleRef.current = activeModule;
   const [loadingAll, setLoadingAll] = useState(true);
   const [askingAi, setAskingAi] = useState(false);
   const [globalSearch, setGlobalSearch] = useState('');
@@ -271,8 +273,8 @@ export default function HubSpotProCrmApp() {
     atRiskCount: 0,
     breachedCount: 0,
     slaComplianceRate: 100,
-    avgFirstResponseMinutes: 18,
-    avgCsat: 4.9,
+    avgFirstResponseMinutes: 0,
+    avgCsat: 0,
   });
 
   const showToast = (msg: string) => {
@@ -398,6 +400,9 @@ export default function HubSpotProCrmApp() {
     }
     if (my !== contactsLoadSeq.current) return false; // resposta fora de ordem: há uma carga mais recente
     if (!pages.ok) {
+      // 16/12: no Desk Service, quem nao tem permissao de contatos (ex.: tecnico so com Chamados)
+      // nao precisa de aviso amarelo; a fila funciona sem a lista completa de contatos.
+      if (pages.status === 403 && activeModuleRef.current === 'SERVICE_DESK') return false;
       // Revisão CISO N4: na primeira carga não existe lista anterior.
       const mantido = contactsLoadedOnceRef.current ? 'A lista anterior foi mantida' : 'Os contatos ainda não foram carregados';
       setContactsLoadWarning(
@@ -1107,7 +1112,7 @@ export default function HubSpotProCrmApp() {
       if (ticket) recordUpsertedTicket(ticket);
       showToast(
         ticket
-          ? `Formulário convertido! Chamado [${ticket.key}] aberto automaticamente no STI HUB Desk Service!`
+          ? `Formulário convertido! Chamado [${ticket.key}] aberto automaticamente no Desk Service!`
           : deal
             ? `Formulário convertido! Lead enriquecido e negócio "${deal.title}" aberto!`
             : `Formulário convertido! Lead ${contact?.firstName || ''} criado e enriquecido!`
@@ -1204,7 +1209,7 @@ export default function HubSpotProCrmApp() {
     if (res.ok) {
       const json = await res.json();
       if (json.data) recordUpsertedTicket(json.data);
-      showToast(`Chamado [${json.data?.key}] aberto no STI HUB Desk Service com SLA ativo!`);
+      showToast(`Chamado [${json.data?.key}] aberto no Desk Service com SLA ativo!`);
       await fetchAllCrmData();
     }
   };
@@ -1810,7 +1815,7 @@ export default function HubSpotProCrmApp() {
     setHomeScreenPreference(screenId);
     setShowHomeScreenModal(false);
     const label = screenId
-      ? `${getHomeScreen(screenId).system === 'CHAMADOS' ? 'STI HUB Desk Service' : getHomeScreen(screenId).system} - ${getHomeScreen(screenId).label}`
+      ? `${getHomeScreen(screenId).system === 'CHAMADOS' ? 'Desk Service' : getHomeScreen(screenId).system} - ${getHomeScreen(screenId).label}`
       : 'Visão Geral do primeiro sistema permitido';
     try {
       const res = await fetch('/api/me/preferences', {
@@ -1875,8 +1880,8 @@ export default function HubSpotProCrmApp() {
       ? [
           {
             id: 'SERVICE_DESK',
-            label: 'STI HUB Desk Service',
-            shortLabel: 'STI HUB Desk Service',
+            label: 'Desk Service',
+            shortLabel: 'Desk Service',
             icon: Ticket,
             isActive: activeModule === 'SERVICE_DESK',
             onClick: () => {
@@ -1893,7 +1898,7 @@ export default function HubSpotProCrmApp() {
       : isCrmActive
         ? 'CRM'
         : activeModule === 'SERVICE_DESK'
-          ? 'STI HUB Desk Service'
+          ? 'Desk Service'
           : activeModule === 'SETTINGS_HUB'
             ? 'Configurações'
             : 'Visão Geral';
@@ -1970,12 +1975,12 @@ export default function HubSpotProCrmApp() {
                   <span className="font-semibold text-white text-sm tracking-tight">
                     STI-hub
                   </span>
-                  <span className="px-1.5 py-0.5 rounded-[3px] text-[9px] font-semibold uppercase tracking-wider bg-white/15 text-white border border-white/20">
+                  <span className="hidden sm:inline-block px-1.5 py-0.5 rounded-[3px] text-[9px] font-semibold uppercase tracking-wider bg-white/15 text-white border border-white/20">
                     CRM &amp; ERP
                   </span>
                 </div>
                 <span className="hidden sm:block text-[10px] text-white/70 leading-none">
-                  Seta Telecom • CRM &amp; ERP Integrado
+                  Seta Telecom • CRM, ERP e Desk Service
                 </span>
               </div>
             </button>
@@ -2177,7 +2182,16 @@ export default function HubSpotProCrmApp() {
                 >
                   <Database className="w-3.5 h-3.5 text-[#c9dafa]" />
                   <span>Saúde Chamados:</span>
-                  <strong>{healthSummary?.globalHealthScore ?? 98}%</strong>
+                  <strong>
+                    {tickets.length
+                      ? Math.round(
+                          (tickets.filter((t) => t.companyId && (t.contactId || t.requesterEmail) && (t.assignee || t.queue || t.pipelineId === 'pl-fin')).length /
+                            tickets.length) *
+                            100
+                        )
+                      : 100}
+                    %
+                  </strong>
                 </button>
               </>
             )}
@@ -2637,7 +2651,7 @@ export default function HubSpotProCrmApp() {
               initialItemId={settingsItemId}
               homeScreenLabel={
                 homeScreenPreference && systemHasAccess(getHomeScreen(homeScreenPreference).system, userModuleAccess)
-                  ? `${getHomeScreen(homeScreenPreference).system === 'CHAMADOS' ? 'STI HUB Desk Service' : getHomeScreen(homeScreenPreference).system} - ${getHomeScreen(homeScreenPreference).label}`
+                  ? `${getHomeScreen(homeScreenPreference).system === 'CHAMADOS' ? 'Desk Service' : getHomeScreen(homeScreenPreference).system} - ${getHomeScreen(homeScreenPreference).label}`
                   : canChooseHomeScreen
                     ? 'Não definida (Visão Geral do primeiro sistema)'
                     : 'Apenas um sistema disponível'
@@ -3245,7 +3259,7 @@ export default function HubSpotProCrmApp() {
           onOpenAdminIam={canOpenAdminCentralUi ? () => setActiveModule("ADMIN_RBAC") : undefined}
           homeScreenLabel={
             homeScreenPreference && systemHasAccess(getHomeScreen(homeScreenPreference).system, userModuleAccess)
-              ? `${getHomeScreen(homeScreenPreference).system === 'CHAMADOS' ? 'STI HUB Desk Service' : getHomeScreen(homeScreenPreference).system} - ${getHomeScreen(homeScreenPreference).label}`
+              ? `${getHomeScreen(homeScreenPreference).system === 'CHAMADOS' ? 'Desk Service' : getHomeScreen(homeScreenPreference).system} - ${getHomeScreen(homeScreenPreference).label}`
               : canChooseHomeScreen
                 ? 'Não definida (Visão Geral do primeiro sistema)'
                 : 'Apenas um sistema disponível'

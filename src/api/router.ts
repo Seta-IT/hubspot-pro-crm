@@ -80,6 +80,7 @@ import {
   reserveSetaDeskTicketKeys,
   syncSetaDeskTickets,
   ticketKeysNeededForRoute,
+  reservePipelineIdForTicketRoute,
   updateSetaDeskPipeline,
   type SetaDeskBaseline,
 } from '../db/setadesk-store';
@@ -2443,10 +2444,7 @@ export class CrmApiRouter {
           if (ticketRoute || routePlan?.sync) setaDeskBaseline = loaded.baseline;
         }
         const needed = setaDeskBaseline ? this.setaDeskTicketKeysNeeded(method, cleanPath, body) : 0;
-        const reservePipelineId =
-          body && typeof body === 'object' && typeof (body as { pipelineId?: unknown }).pipelineId === 'string'
-            ? String((body as { pipelineId: string }).pipelineId)
-            : null;
+        const reservePipelineId = reservePipelineIdForTicketRoute(body as Record<string, unknown>);
         this.repo.reserveTicketKeys(needed > 0 ? await reserveSetaDeskTicketKeys(needed, reservePipelineId) : []);
       } catch (err) {
         setaDeskBaseline = null;
@@ -2462,7 +2460,7 @@ export class CrmApiRouter {
         if (routePlan?.sync && ["POST", "PUT", "PATCH", "DELETE"].includes(method)) {
           return {
             status: 503,
-            body: { error: 'STI HUB Desk Service temporariamente indisponível. Tente de novo em instantes.', code: 'SETADESK_STORE_UNAVAILABLE' },
+            body: { error: 'Desk Service temporariamente indisponível. Tente de novo em instantes.', code: 'SETADESK_STORE_UNAVAILABLE' },
           };
         }
       }
@@ -11657,7 +11655,7 @@ export class CrmApiRouter {
             return {
               status: 400,
               body: {
-                error: `Valor inválido em: ${badTicketEnums.join(', ')}. Use os valores do STI HUB Desk Service (status: ${TICKET_CREATE_ENUMS.status.join(', ')}).`,
+                error: `Valor inválido em: ${badTicketEnums.join(', ')}. Use os valores do Desk Service (status: ${TICKET_CREATE_ENUMS.status.join(', ')}).`,
                 code: 'TICKET_CREATE_FIELD_INVALID',
                 fields: badTicketEnums,
               },
@@ -16738,7 +16736,7 @@ export class CrmApiRouter {
             incrementalNewOrUpdated: Number(body.incrementalCount || 7),
             cursorTimestamp: nowIso,
             status: 'SUCCESS',
-            summary: `Sincronização incremental diária concluída (${elapsed}ms): base STI HUB ERP reconciliada com os schemas de CRM, ERP e STI HUB Desk Service.`,
+            summary: `Sincronização incremental diária concluída (${elapsed}ms): base STI HUB ERP reconciliada com os schemas de CRM, ERP e Desk Service.`,
           };
           this.syncLogs.unshift(newLog);
           return {

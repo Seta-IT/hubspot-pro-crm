@@ -47,6 +47,10 @@ export function sidebarQueuesForPipeline(pipelineId: string | null | undefined):
 export function setaNocQueueLabel(queue: string | null | undefined): string {
   if (!queue) return '';
   if (queue === SETA_NOC_QUEUES[0]) return 'Suporte N1 - Triagem';
+  // 16/12: "NOC" sai dos rotulos visiveis (pedido de 01/12, "remover NOC 24x7").
+  if (queue === SETA_NOC_QUEUES[1]) return 'Suporte N2 - PABX/VoIP & SD-WAN';
+  if (queue === SETA_NOC_QUEUES[2]) return 'Suporte N3 - Links & SD-WAN Core';
+  if (queue === SETA_NOC_QUEUES[3]) return 'Field Service - RMA e troca de equipamento';
   if (queue === SETADESK_FIN_DEFAULT_QUEUE) return 'Financeiro';
   return queue;
 }

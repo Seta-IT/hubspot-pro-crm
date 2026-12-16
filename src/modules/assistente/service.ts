@@ -102,9 +102,9 @@ const execSchema = z.object({ token: z.string().min(10).max(16_000), confirmar: 
 
 function systemPrompt(user: AssistenteUser, now: number, memorias = ''): string {
   const hoje = hojeIso(now);
-  const mods = [user.moduleAccess.crm && 'CRM', user.moduleAccess.erp && 'ERP', user.moduleAccess.chamados && 'STI HUB Desk Service'].filter(Boolean).join(', ') || 'nenhum';
+  const mods = [user.moduleAccess.crm && 'CRM', user.moduleAccess.erp && 'ERP', user.moduleAccess.chamados && 'Desk Service'].filter(Boolean).join(', ') || 'nenhum';
   return [
-    'Você é o Assistente do STI-hub, sistema da Seta Telecom com STI HUB CRM, STI HUB ERP e STI HUB Desk Service.',
+    'Você é o Assistente do STI-hub, sistema da Seta Telecom com STI HUB CRM, STI HUB ERP e Desk Service.',
     'Responda sempre em português do Brasil, de forma curta e direta, sem emojis. Quando houver registro, cite o número dele.',
     `Hoje é ${hoje} (horário de Brasília). Módulos liberados para este usuário: ${mods}.`,
     'Entenda pedidos informais, com erros de digitação e sinônimos: orçamento = proposta; OS = O.S. = ordem de serviço; NF/NF-e/NFS-e/NFCom = nota fiscal; boleto/cobrança = fatura; cliente = empresa; chamado = ticket. Converta datas relativas (hoje, ontem, mês passado, semana passada, últimos 30 dias, outubro) para AAAA-MM-DD.',
@@ -177,7 +177,7 @@ function coerceNumbers(tool: string, args: any): any {
   return args;
 }
 
-const MODULO_ROTULO: Record<string, string> = { crm: 'CRM', erp: 'ERP', chamados: 'STI HUB Desk Service' };
+const MODULO_ROTULO: Record<string, string> = { crm: 'CRM', erp: 'ERP', chamados: 'Desk Service' };
 
 // ---------------------------------------------------------------------------
 // Chat

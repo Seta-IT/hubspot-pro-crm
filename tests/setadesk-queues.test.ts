@@ -36,6 +36,9 @@ describe('SetaDesk filas por pipeline', () => {
     assert.equal(SETADESK_FIN_DEFAULT_QUEUE, 'Financeiro & Faturamento Telecom');
     assert.equal(setaNocQueueLabel(SETA_NOC_QUEUES[0]), 'Suporte N1 - Triagem');
     assert.equal(setaNocQueueLabel(SETADESK_FIN_DEFAULT_QUEUE), 'Financeiro');
+    // 16/12: nenhum rotulo visivel de fila mostra "NOC" (o valor gravado nao muda).
+    for (const q of SETA_NOC_QUEUES) assert.doesNotMatch(setaNocQueueLabel(q), /NOC/);
+    assert.equal(setaNocQueueLabel(SETA_NOC_QUEUES[1]), 'Suporte N2 - PABX/VoIP & SD-WAN');
     assert.equal(sidebarQueueLabel(SETA_NOC_QUEUES[1]), 'PABX/VoIP & SD-WAN (N2)');
     assert.equal(sidebarQueueLabel(SETA_NOC_QUEUES[2]), 'Links & SD-WAN Core (N3)');
   });

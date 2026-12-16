@@ -50,4 +50,4 @@ export function buildAutoEmail(kind: SetaDeskAutoEmailKind, ticketKey: string): 
   return kind === 'CONFIRMATION' ? buildConfirmationEmail(ticketKey) : buildAnalysisNoticeEmail(ticketKey);
 }
 
-export const SETADESK_SYSTEM_AUTHOR = 'SetaDesk (automático)';
+export const SETADESK_SYSTEM_AUTHOR = 'Desk Service (automático)';
