@@ -3,7 +3,7 @@
 // Chamadas, notas, reuniões e tarefas do HubSpot ficam numa tabela própria no Postgres
 // (crm_hubspot_activities), fora do crm_state_v1: não pesam no salvamento do CRM nem no
 // bootstrap. Os e-mails vão para crm_email_messages (source HUBSPOT), já existente.
-// Leitura do HubSpot pelo servidor com HUBSPOT_PRIVATE_APP_TOKEN (app privado, só leitura).
+// Leitura do HubSpot pelo servidor com HUBSPOT_PRIVATE_APP_TOKEN (chave de serviço ou app privado, só leitura).
 // Idempotente: id = hs-<tipo>-<id do HubSpot>; reimportar não duplica.
 // Sem DATABASE_URL (testes/local): implementação em memória com o mesmo contrato.
 // ============================================================================
@@ -530,7 +530,9 @@ export const HUBSPOT_API = 'https://api.hubapi.com';
 
 export function hubspotImportToken(): string | null {
   const t = String(process.env.HUBSPOT_PRIVATE_APP_TOKEN || '').trim();
-  return /^pat-[a-z0-9]+-[0-9a-f-]{20,}$/i.test(t) ? t : null;
+  // Aceita token de app privado (pat-...) e chave de serviço do HubSpot (formato novo): só exige
+  // um valor sem espaços e de tamanho plausível; quem valida de fato é a API do HubSpot.
+  return /^[A-Za-z0-9._:-]{20,512}$/.test(t) ? t : null;
 }
 
 export class HubSpotApiError extends Error {
