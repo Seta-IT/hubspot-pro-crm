@@ -55,6 +55,8 @@ export interface DashboardInput {
   forecastPeriod?: 'month' | 'quarter';
   /** Mês de referência AAAA-MM (padrão: mês atual em Brasília). */
   forecastRef?: string;
+  /** Rótulo do canal de aquisição (valor interno do HubSpot => rótulo da lista). */
+  originLabel?: (raw: string) => string;
 }
 
 /** Mês AAAA-MM no fuso de Brasília (UTC-3). */
@@ -166,7 +168,8 @@ export function buildCrmDashboard(input: DashboardInput) {
   // 3) Origem dos negócios (canal de aquisição).
   const originAgg = new Map<string, { origin: string; dealCount: number; wonCount: number; value: number }>();
   for (const d of deals) {
-    const o = dealOrigin(d, contactById);
+    const raw = dealOrigin(d, contactById);
+    const o = input.originLabel && raw !== 'Não informado' ? input.originLabel(raw) || raw : raw;
     const a = originAgg.get(o) || { origin: o, dealCount: 0, wonCount: 0, value: 0 };
     a.dealCount += 1;
     if (d.status === 'WON') a.wonCount += 1;

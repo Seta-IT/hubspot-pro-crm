@@ -266,6 +266,7 @@ import type { SequenceExitRuleTrigger } from '../db/types';
 import { AiInsightsService } from '../modules/ai-insights/ai-insights-service';
 import { buildCrmDashboard, buildForecast, brMonthKey, dealForecastCategory, shiftBrMonth } from '../modules/dashboard/crm-dashboard';
 import { resolveActor as resolveAnalyticsActor } from './analytics-routes';
+import { normalizeEnumCustomProperties, optionLabel, validatePropertyInput, type CrmPropertyObjectType } from '../modules/properties/property-definitions';
 import nodemailer from 'nodemailer';
 import { STI_HUB_MODULES_LIST, canEditCrmContacts, canEditCrmDealsKanban, canEditRbacItems, isModuleFullControl } from '../modules/erp/rbac-seed';
 import { canAccessWebForms, mergeWebFormsActor, type WebFormsAction } from '../modules/web-forms/forms-rbac';
@@ -4206,6 +4207,23 @@ export class CrmApiRouter {
   }
 
   /** 403 DEAL_NOT_OWNER (a pessoa VÊ o negócio, então não é 404), com auditoria sem dado pessoal do negócio. */
+  /**
+   * Propriedades de lista (paridade HubSpot, 16/12): rótulo vira o valor interno e valor fora
+   * da lista dá 400. Só valida o que mudou. Retorna a resposta de erro ou null.
+   */
+  private normalizeEnumProps(
+    objectType: CrmPropertyObjectType,
+    body: Record<string, unknown>,
+    existingCp: Record<string, unknown> | undefined
+  ): { status: number; body: unknown } | null {
+    const cp = body.customProperties;
+    if (!cp || typeof cp !== 'object' || Array.isArray(cp)) return null;
+    const r = normalizeEnumCustomProperties(this.repo.listPropertyDefinitions(), objectType, cp as Record<string, unknown>, existingCp);
+    if (!r.ok) return { status: 400, body: { error: r.error, code: 'PROPERTY_OPTION_INVALID' } };
+    body.customProperties = r.customProperties;
+    return null;
+  }
+
   private rejectDealNotOwner(
     deal: Pick<Deal, 'id' | 'ownerId'>,
     method: string,
@@ -9361,6 +9379,8 @@ export class CrmApiRouter {
           if (!ownerFields.ok) return ownerFields.response;
           const patchBody = ownerFields.body;
           if (!ctx.trustedInternal && !ctx.serviceAccount) delete patchBody.id;
+          const enumContact = this.normalizeEnumProps('CONTACT', patchBody as Record<string, unknown>, before.customProperties);
+          if (enumContact) return enumContact;
           const beforeSnapshot = JSON.parse(JSON.stringify(before)) as Record<string, unknown>;
           let updated = this.repo.updateContact(id, patchBody);
           if (updated) {
@@ -9627,6 +9647,8 @@ export class CrmApiRouter {
           const companyBeforeSnapshot = companyBefore
             ? (JSON.parse(JSON.stringify(companyBefore)) as Record<string, unknown>)
             : null;
+          const enumCompany = this.normalizeEnumProps('COMPANY', body as Record<string, unknown>, companyBefore?.customProperties);
+          if (enumCompany) return enumCompany;
           const updated = this.repo.updateCompany(id, body);
           if (!updated) {
             return { status: 404, body: { error: 'Empresa não encontrada.' } };
@@ -9748,6 +9770,8 @@ export class CrmApiRouter {
           if (!body.title) {
             return { status: 400, body: { error: 'O campo "title" é obrigatório.' } };
           }
+          const enumCreate = this.normalizeEnumProps('DEAL', body as Record<string, unknown>, undefined);
+          if (enumCreate) return enumCreate;
           const placementCreate = checkDealPlacement(this.repo.listPipelines(), body as Record<string, unknown>, null);
           if (!placementCreate.ok) {
             return { status: 400, body: { error: placementCreate.error, code: placementCreate.code } };
@@ -9927,6 +9951,8 @@ export class CrmApiRouter {
             return { status: 400, body: { error: 'Categoria de previsão inválida.', code: 'DEAL_FORECAST_CATEGORY_INVALID' } };
           }
           if (body.forecastCategory === '') (body as Record<string, unknown>).forecastCategory = null;
+          const enumPatch = this.normalizeEnumProps('DEAL', body as Record<string, unknown>, existing.customProperties);
+          if (enumPatch) return enumPatch;
           const stageChanging = body.stageId && body.stageId !== existing.stageId;
           // Número e Link da Proposta são editáveis, com validação (link só http/https; inválido => 400).
           // O vínculo proposalId continua protegido contra troca pelo cliente.
@@ -16943,6 +16969,49 @@ export class CrmApiRouter {
       }
 
       // ======================================================================
+      // PROPRIEDADES DO CRM (/api/properties, /api/properties/:id) — paridade HubSpot
+      // Leitura: qualquer usuário do CRM. Criar/editar/arquivar: administrador.
+      // ======================================================================
+      if (cleanPath === '/api/properties' || cleanPath.startsWith('/api/properties/')) {
+        const actor = resolveAnalyticsActor(this.repo, query, ctx);
+        if ('status' in actor) return actor;
+        const all = this.repo.listPropertyDefinitions();
+        if (cleanPath === '/api/properties' && method === 'GET') {
+          const ot = String(query.objectType || '').toUpperCase();
+          const list = all.filter((d) => (!ot || d.objectType === ot) && (query.includeArchived === '1' || !d.archived));
+          return { status: 200, body: { data: list, canEdit: actor.isAdmin } };
+        }
+        if (!actor.isAdmin) return { status: 403, body: { error: 'Só administradores editam propriedades.' } };
+        const nowIso = new Date().toISOString();
+        if (cleanPath === '/api/properties' && method === 'POST') {
+          const v = validatePropertyInput(body as Record<string, unknown>);
+          if (!v.ok) return { status: 400, body: { error: v.error } };
+          if (all.some((d) => d.objectType === v.def.objectType && d.name === v.def.name)) {
+            return { status: 409, body: { error: 'Já existe uma propriedade com esse nome interno.' } };
+          }
+          const saved = this.repo.savePropertyDefinition({ ...v.def, system: false, id: `prop-${v.def.objectType.toLowerCase()}-${v.def.name}`, createdAt: nowIso, updatedAt: nowIso, updatedBy: actor.email });
+          return { status: 201, body: { data: saved } };
+        }
+        const propId = decodeURIComponent(cleanPath.slice('/api/properties/'.length));
+        const current = all.find((d) => d.id === propId);
+        if (!current) return { status: 404, body: { error: 'Propriedade não encontrada.' } };
+        if (method === 'PATCH' || method === 'PUT') {
+          const v = validatePropertyInput(body as Record<string, unknown>, current);
+          if (!v.ok) return { status: 400, body: { error: v.error } };
+          if (current.system && v.def.archived) return { status: 400, body: { error: 'Propriedades do HubSpot não podem ser arquivadas.' } };
+          const saved = this.repo.savePropertyDefinition({ ...v.def, id: current.id, createdAt: current.createdAt, updatedAt: nowIso, updatedBy: actor.email });
+          return { status: 200, body: { data: saved } };
+        }
+        if (method === 'DELETE') {
+          if (current.system) return { status: 400, body: { error: 'Propriedades do HubSpot não podem ser excluídas.' } };
+          // Arquiva (os valores já gravados nos registros continuam lá).
+          const saved = this.repo.savePropertyDefinition({ ...current, archived: true, updatedAt: nowIso, updatedBy: actor.email });
+          return { status: 200, body: { data: saved } };
+        }
+        return { status: 405, body: { error: 'Método não permitido.' } };
+      }
+
+      // ======================================================================
       // PAINEL DO CRM E PREVISAO (/api/dashboard/crm, /api/forecast, /api/forecast/goals)
       // Paridade HubSpot (16/12/2026): números reais no Início/Painéis e Previsão com metas.
       // ======================================================================
@@ -16964,6 +17033,7 @@ export class CrmApiRouter {
           this.repo.listSalesGoals().filter((g) => !actor.restricted || this.repo.listDeals().some((d) => d.ownerId === g.ownerId && actor.canSeeDeal(d.id)));
 
         if (cleanPath === '/api/dashboard/crm' && method === 'GET') {
+          const canalDef = this.repo.listPropertyDefinitions().find((d) => d.objectType === 'DEAL' && d.name === 'canal_de_aquisicao');
           const data = buildCrmDashboard({
             deals: this.repo.listDeals(),
             pipelines: this.repo.listPipelines(),
@@ -16973,6 +17043,7 @@ export class CrmApiRouter {
             now,
             forecastPeriod: period,
             forecastRef: ref,
+            originLabel: (raw: string) => optionLabel(canalDef, raw),
             ...scoped,
           });
           return { status: 200, body: { data: { ...data, scope: { restricted: actor.restricted } } } };

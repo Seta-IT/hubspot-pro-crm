@@ -2757,6 +2757,8 @@ export interface CrmDatabaseState {
   tasks?: CrmTask[];
   /** Metas de vendas por vendedor e mês (Previsão). */
   salesGoals?: SalesGoal[];
+  /** Propriedades do CRM editadas pelo administrador (as de fábrica vêm do código). */
+  crmPropertyDefinitions?: import('../modules/properties/property-definitions').CrmPropertyDefinition[];
   /**
    * Lote 1-b: ids apagados por colecao ("contacts", "erp.invoices"...) -> ISO da exclusao.
    * Impede que o journal antigo do navegador (ou o backfill de seed) recrie o registro.

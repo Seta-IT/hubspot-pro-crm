@@ -179,6 +179,7 @@ import { omitMaskedTicketOverwrite } from '../app/lib/setadesk-ticket-search';
 import type { SetaDeskPipeline } from './types';
 import type { CrmCompanyAlias, CrmCompanyMergeSnapshot } from './types';
 import type { SalesGoal } from './types';
+import { mergePropertyDefinitions, type CrmPropertyDefinition } from '../modules/properties/property-definitions';
 import {
   CRM_RECORD_AUDIT_MAX,
   COMPANY_MERGE_SNAPSHOT_MAX,
@@ -8956,6 +8957,22 @@ export class CrmRepository {
     if (this.state.emailTemplates.length === before) return false;
     this.save();
     return true;
+  }
+
+  /** Propriedades do CRM (de fábrica + criadas/editadas pelo administrador). */
+  listPropertyDefinitions(): CrmPropertyDefinition[] {
+    return mergePropertyDefinitions(this.state.crmPropertyDefinitions);
+  }
+
+  /** Grava (cria ou substitui por objeto+nome) uma definição de propriedade. */
+  savePropertyDefinition(def: CrmPropertyDefinition): CrmPropertyDefinition {
+    if (!Array.isArray(this.state.crmPropertyDefinitions)) this.state.crmPropertyDefinitions = [];
+    const list = this.state.crmPropertyDefinitions;
+    const idx = list.findIndex((d) => d.objectType === def.objectType && d.name === def.name);
+    if (idx >= 0) list[idx] = def;
+    else list.push(def);
+    this.save();
+    return mergePropertyDefinitions(list).find((d) => d.objectType === def.objectType && d.name === def.name)!;
   }
 
   /** Metas de vendas (Previsão). */
