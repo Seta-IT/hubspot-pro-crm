@@ -10,6 +10,7 @@ import { claimsMayManageIam, isIamAdminRoute, isSelfProfileRoute } from './app/l
 import { isSensitiveProposalPath, SENSITIVE_PROPOSAL_HEADERS } from './app/lib/sensitive-paths';
 import { isCronOidcConfigured, looksLikeBearerJwt } from './app/lib/cron-oidc-config';
 import { evaluateOriginLock } from './app/lib/origin-lock';
+import { chatwootDashboardOrigin } from './modules/chatwoot/config';
 
 const PUBLIC_PATH_PREFIXES = [
   '/login',
@@ -64,6 +65,10 @@ export function isPublicStiHubPath(pathname: string, method = 'GET'): boolean {
   ) {
     return true;
   }
+  // Chatwoot (16/12): só a casca do painel /chatwoot (GET exato). Não traz dado nenhum; tudo
+  // vem de /api/chatwoot/*, que exige sessão MFA. Sem isso o iframe cairia no /login (que não
+  // pode ser emoldurado) em vez de mostrar o botão "Entrar no STI-hub".
+  if (clean === '/chatwoot' && String(method || 'GET').toUpperCase() === 'GET') return true;
   // Parecer CISO 04/11: rastreio do e-mail do CRM. So GET e so o formato exato do caminho
   // assinado (o HMAC e conferido na rota; sem chave a rota nao toca o banco). Nada mais sob
   // /api/email-track e publico.
@@ -378,6 +383,10 @@ export function evaluateStiHubRouteProtection(input: {
   };
 }
 
+export function isChatwootPanelPath(pathname: string): boolean {
+  return ((pathname || '/').replace(/\/+$/, '') || '/') === '/chatwoot';
+}
+
 export function applyBaseSecurityHeaders(res: NextResponse, guardReason: string, pathname = ''): NextResponse {
   res.headers.set('x-stihub-auth-guard', guardReason);
   res.headers.set('X-Content-Type-Options', 'nosniff');
@@ -389,6 +398,12 @@ export function applyBaseSecurityHeaders(res: NextResponse, guardReason: string,
   if ((res.status === 401 || res.status === 403) && !res.headers.get('Cache-Control')) {
     res.headers.set('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0');
     res.headers.set('Pragma', 'no-cache');
+  }
+  // Painel do Chatwoot: só esta página pode ser emoldurada, e só pelo Chatwoot configurado.
+  if (isChatwootPanelPath(pathname)) {
+    const cw = chatwootDashboardOrigin();
+    res.headers.delete('X-Frame-Options');
+    res.headers.set('Content-Security-Policy', `frame-ancestors 'self'${cw ? ` ${cw}` : ''}`);
   }
   if (isSensitiveProposalPath(pathname)) {
     // Pacote G: /proposta/* e /api/erp/proposals/* => no-referrer, no-store, noindex.

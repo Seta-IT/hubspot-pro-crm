@@ -1,0 +1,343 @@
+// ============================================================================
+// STI-hub — Integração Chatwoot (etapa 1, 16/12/2026): painel na conversa, contato criado
+// sozinho, empresa vinculada/sugerida com confirmação e envio do link do cliente.
+// ============================================================================
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import { NextResponse } from 'next/server';
+import { chatwootOriginFrom, readChatwootConfig } from '../src/modules/chatwoot/config';
+import { createChatwootClient, parseMessage, type ChatwootClient, type CwContact, type CwMessage } from '../src/modules/chatwoot/client';
+import {
+  candidatosEmpresa,
+  chaveTelefone,
+  contatoCasa,
+  conversaDoAppContext,
+  dominioCorporativo,
+  mensagemLinkProposta,
+  pedidoRascunhoIa,
+  sugestaoEmpresaNova,
+} from '../src/modules/chatwoot/core';
+import { contexto, criarEmpresa, enviarProposta, vincularEmpresa, type ApiCall, type ChatwootDeps } from '../src/modules/chatwoot/service';
+import { isAllowedChatwootRoute } from '../src/modules/chatwoot/api-caller';
+import { applyBaseSecurityHeaders, isPublicStiHubPath } from '../src/middleware';
+
+const CW_CONTATO: CwContact = { id: 7, name: 'Maria Souza', email: 'maria@acme.com.br', phone: '+55 11 98888-7777', companyName: 'ACME Ltda' };
+const MSGS: CwMessage[] = [
+  { id: 1, messageType: 0, privada: false, content: 'Oi, preciso de 10 switches de 48 portas', createdAt: 100 },
+  { id: 2, messageType: 1, privada: true, content: 'nota interna: cliente grande', createdAt: 101 },
+  { id: 3, messageType: 2, privada: false, content: 'Conversa atribuída', createdAt: 102 },
+  { id: 4, messageType: 1, privada: false, content: 'Claro! Locação ou compra?', createdAt: 103 },
+  { id: 5, messageType: 0, privada: false, content: 'Locação por 36 meses', createdAt: 104 },
+];
+
+function fakeCw(over: Partial<ChatwootClient> = {}): ChatwootClient & { enviadas: Array<{ id: number; content: string }> } {
+  const enviadas: Array<{ id: number; content: string }> = [];
+  return {
+    enviadas,
+    getConversation: async (id) => ({ id, inboxId: 1, status: 'open', contact: CW_CONTATO }),
+    listMessages: async () => MSGS,
+    getContact: async () => CW_CONTATO,
+    listAgentEmails: async () => ['ana@seta.test'],
+    sendMessage: async (id, content) => {
+      enviadas.push({ id, content });
+      return { id: 99 };
+    },
+    ...over,
+  };
+}
+
+type Rota = (body: any, path: string) => { status: number; body: any } | undefined;
+function fakeApi(rotas: Record<string, Rota>) {
+  const chamadas: Array<{ method: string; path: string; body?: any }> = [];
+  const api: ApiCall = async (req) => {
+    chamadas.push(req);
+    const chave = `${req.method} ${req.path.split('?')[0]}`;
+    const r = rotas[chave]?.(req.body, req.path);
+    return r || { status: 404, body: { error: 'não encontrado' } };
+  };
+  return { api, chamadas };
+}
+
+const ANA = { uid: 'u1', email: 'ana@seta.test', name: 'Ana', moduleAccess: { crm: true, erp: true } };
+const deps = (cw: ChatwootClient, api: ApiCall, user = ANA): ChatwootDeps => ({
+  cw,
+  api,
+  user,
+  isAgent: async (e) => (await cw.listAgentEmails()).includes(e),
+});
+
+describe('chatwoot — configuração', () => {
+  it('só aceita origem https sem caminho e exige as três variáveis', () => {
+    assert.equal(chatwootOriginFrom('https://wapp.setatelecom.com.br/'), 'https://wapp.setatelecom.com.br');
+    assert.equal(chatwootOriginFrom('http://wapp.setatelecom.com.br'), null);
+    assert.equal(chatwootOriginFrom('https://wapp.setatelecom.com.br/app'), null);
+    assert.equal(chatwootOriginFrom('https://u:p@wapp.setatelecom.com.br'), null);
+    assert.equal(readChatwootConfig({ CHATWOOT_BASE_URL: 'https://wapp.setatelecom.com.br', CHATWOOT_ACCOUNT_ID: '1' }), null);
+    const cfg = readChatwootConfig({ CHATWOOT_BASE_URL: 'https://wapp.setatelecom.com.br', CHATWOOT_ACCOUNT_ID: '1', CHATWOOT_API_TOKEN: 'tok-12345678' });
+    assert.equal(cfg?.accountId, '1');
+  });
+});
+
+describe('chatwoot — regras puras', () => {
+  it('casa contato por e-mail ou pelos 8 últimos dígitos do telefone', () => {
+    assert.equal(chaveTelefone('+55 (11) 98888-7777'), '88887777');
+    assert.equal(contatoCasa(CW_CONTATO, { email: 'MARIA@acme.com.br' }), 'email');
+    assert.equal(contatoCasa(CW_CONTATO, { email: 'x@y.com', phone: '(11) 8888-7777' }), 'telefone');
+    assert.equal(contatoCasa(CW_CONTATO, { email: 'x@y.com', phone: '1111' }), null);
+  });
+
+  it('domínio corporativo ignora provedores gratuitos', () => {
+    assert.equal(dominioCorporativo('a@gmail.com'), '');
+    assert.equal(dominioCorporativo('a@acme.com.br'), 'acme.com.br');
+  });
+
+  it('empresa candidata por domínio do site ou nome normalizado (sem Ltda/acentos)', () => {
+    const empresas = [
+      { id: 'c1', name: 'ACME LTDA.', domain: null },
+      { id: 'c2', name: 'Outra', domain: 'https://www.acme.com.br/' },
+      { id: 'c3', name: 'Nada a ver', domain: 'xyz.com' },
+    ];
+    assert.deepEqual(candidatosEmpresa(CW_CONTATO, empresas).map((e) => e.id), ['c1', 'c2']);
+    assert.deepEqual(sugestaoEmpresaNova({ email: 'a@gmail.com', companyName: '' }), null);
+    assert.deepEqual(sugestaoEmpresaNova({ email: 'a@beta.com.br', companyName: '' }), { nome: 'Beta', dominio: 'beta.com.br' });
+  });
+
+  it('pedido à IA usa só mensagens públicas do cliente/agente e cabe no limite', () => {
+    const p = pedidoRascunhoIa({ empresa: 'ACME', contato: 'Maria', mensagens: MSGS });
+    assert.match(p, /para a empresa ACME/);
+    assert.match(p, /Cliente: Oi, preciso de 10 switches/);
+    assert.match(p, /Seta: Claro! Locação ou compra\?/);
+    assert.doesNotMatch(p, /nota interna|atribuída/);
+    const longas = Array.from({ length: 40 }, (_, i) => ({ id: i, messageType: 0, privada: false, content: 'x'.repeat(300), createdAt: i }));
+    const p2 = pedidoRascunhoIa({ mensagens: longas });
+    assert.ok(p2.length <= 1900);
+  });
+
+  it('mensagem com o link do cliente', () => {
+    const m = mensagemLinkProposta({ code: '4737', title: 'Locação switches' }, 'https://sti-hub.setatelecom.com.br/p/abcdefghij', 'Maria Souza');
+    assert.match(m, /^Olá, Maria!/);
+    assert.match(m, /nº 4737 \(Locação switches\)/);
+    assert.match(m, /https:\/\/sti-hub\.setatelecom\.com\.br\/p\/abcdefghij/);
+  });
+
+  it('appContext do Chatwoot', () => {
+    assert.equal(conversaDoAppContext(JSON.stringify({ event: 'appContext', data: { conversation: { id: 42 } } })), 42);
+    assert.equal(conversaDoAppContext('chatwoot-dashboard-app:fetch-info'), null);
+    assert.equal(conversaDoAppContext({ event: 'outro', data: { conversation: { id: 1 } } }), null);
+  });
+});
+
+describe('chatwoot — cliente HTTP', () => {
+  it('manda o token só no cabeçalho e não vaza em erro', async () => {
+    const vistos: any[] = [];
+    const cfg = readChatwootConfig({ CHATWOOT_BASE_URL: 'https://wapp.test', CHATWOOT_ACCOUNT_ID: '3', CHATWOOT_API_TOKEN: 'segredo-123456' })!;
+    const cli = createChatwootClient(cfg, async (url, init) => {
+      vistos.push({ url, init });
+      return { ok: false, status: 401, json: async () => ({}) };
+    });
+    await assert.rejects(cli.listMessages(5), (e: any) => e.code === 'CHATWOOT_TOKEN' && !String(e.message).includes('segredo'));
+    assert.equal(vistos[0].url, 'https://wapp.test/api/v1/accounts/3/conversations/5/messages');
+    assert.equal(vistos[0].init.headers.api_access_token, 'segredo-123456');
+    assert.ok(!vistos[0].url.includes('segredo'));
+  });
+
+  it('posta mensagem pública de saída', async () => {
+    let corpo: any = null;
+    const cfg = readChatwootConfig({ CHATWOOT_BASE_URL: 'https://wapp.test', CHATWOOT_ACCOUNT_ID: '3', CHATWOOT_API_TOKEN: 'segredo-123456' })!;
+    const cli = createChatwootClient(cfg, async (_url, init) => {
+      corpo = JSON.parse(init.body || '{}');
+      return { ok: true, status: 200, json: async () => ({ id: 11 }) };
+    });
+    assert.deepEqual(await cli.sendMessage(5, 'oi'), { id: 11 });
+    assert.deepEqual(corpo, { content: 'oi', message_type: 'outgoing', private: false });
+  });
+
+  it('message_type textual vira número', () => {
+    assert.equal(parseMessage({ id: 1, message_type: 'incoming', content: 'a' })?.messageType, 0);
+    assert.equal(parseMessage({ id: 1, message_type: 1, private: true, content: 'a' })?.privada, true);
+  });
+});
+
+describe('chatwoot — contexto da conversa', () => {
+  it('quem não é agente do Chatwoot não lê a conversa', async () => {
+    const { api, chamadas } = fakeApi({});
+    const r = await contexto('5', deps(fakeCw(), api, { ...ANA, email: 'intruso@seta.test' }));
+    assert.equal(r.status, 403);
+    assert.equal(r.body.code, 'CHATWOOT_NAO_AGENTE');
+    assert.equal(chamadas.length, 0);
+  });
+
+  it('conversa inválida → 400', async () => {
+    const { api } = fakeApi({});
+    assert.equal((await contexto('abc', deps(fakeCw(), api))).status, 400);
+  });
+
+  it('contato novo é criado sozinho e ligado à única empresa que já existe', async () => {
+    const { api, chamadas } = fakeApi({
+      'GET /api/contacts': () => ({ status: 200, body: { data: [] } }),
+      'POST /api/contacts': (b) => ({ status: 201, body: { data: { id: 'ct-1', ...b, companyId: null } } }),
+      'GET /api/companies': () => ({ status: 200, body: { data: [{ id: 'co-1', name: 'ACME Ltda', domain: 'acme.com.br' }] } }),
+      'PATCH /api/contacts/ct-1': (b) => ({ status: 200, body: { data: { id: 'ct-1', companyId: b.companyId } } }),
+      'GET /api/erp/proposals': () => ({ status: 200, body: { data: [{ id: 'p1', code: '4737', title: 'Switches', status: 'RASCUNHO', companyId: 'co-1', totalValue: 1000 }, { id: 'p2', companyId: 'co-9' }] } }),
+      'POST /api/timeline': () => ({ status: 201, body: { data: {} } }),
+    });
+    const r = await contexto(5, deps(fakeCw(), api));
+    assert.equal(r.status, 200);
+    const d: any = r.body.data;
+    assert.equal(d.contatoCriado, true);
+    assert.equal(d.contato.id, 'ct-1');
+    assert.equal(d.empresa.id, 'co-1');
+    assert.deepEqual(d.propostas.map((p: any) => p.id), ['p1'], 'só as propostas da empresa');
+    assert.equal(d.propostas[0].valor, 1000);
+    const criacao = chamadas.find((c) => c.method === 'POST' && c.path === '/api/contacts');
+    assert.deepEqual(criacao?.body, { firstName: 'Maria', lastName: 'Souza', email: 'maria@acme.com.br', phone: '+55 11 98888-7777' });
+    assert.ok(chamadas.some((c) => c.method === 'PATCH' && c.body.companyId === 'co-1'));
+    assert.match(d.pedidoIa, /ACME/);
+  });
+
+  it('empresa que não existe vira sugestão (nada é criado sem confirmar)', async () => {
+    const { api, chamadas } = fakeApi({
+      'GET /api/contacts': () => ({ status: 200, body: { data: [] } }),
+      'POST /api/contacts': (b) => ({ status: 201, body: { data: { id: 'ct-1', ...b, companyId: null } } }),
+      'GET /api/companies': () => ({ status: 200, body: { data: [] } }),
+      'POST /api/timeline': () => ({ status: 201, body: { data: {} } }),
+    });
+    const d: any = (await contexto(5, deps(fakeCw(), api))).body.data;
+    assert.equal(d.empresa, null);
+    assert.deepEqual(d.empresaSugerida, { nome: 'ACME Ltda', dominio: 'acme.com.br' });
+    assert.ok(!chamadas.some((c) => c.method === 'POST' && c.path === '/api/companies'));
+  });
+
+  it('várias empresas possíveis: o vendedor escolhe (não liga sozinho)', async () => {
+    const { api, chamadas } = fakeApi({
+      'GET /api/contacts': () => ({ status: 200, body: { data: [] } }),
+      'POST /api/contacts': (b) => ({ status: 201, body: { data: { id: 'ct-1', ...b, companyId: null } } }),
+      'GET /api/companies': () => ({ status: 200, body: { data: [{ id: 'a', name: 'ACME', domain: null }, { id: 'b', name: 'X', domain: 'acme.com.br' }] } }),
+      'POST /api/timeline': () => ({ status: 201, body: { data: {} } }),
+    });
+    const d: any = (await contexto(5, deps(fakeCw(), api))).body.data;
+    assert.equal(d.empresasCandidatas.length, 2);
+    assert.ok(!chamadas.some((c) => c.method === 'PATCH'));
+  });
+
+  it('contato que já existe (pelo telefone) não é recriado', async () => {
+    const { api, chamadas } = fakeApi({
+      'GET /api/contacts': (_b, path) =>
+        path.includes('maria') ? { status: 200, body: { data: [] } } : { status: 200, body: { data: [{ id: 'ct-9', firstName: 'Maria', email: 'outro@acme.com.br', phone: '11 8888-7777', companyId: 'co-1' }] } },
+      'GET /api/companies/co-1': () => ({ status: 200, body: { data: { id: 'co-1', name: 'ACME' } } }),
+      'GET /api/erp/proposals': () => ({ status: 200, body: { data: [] } }),
+    });
+    const d: any = (await contexto(5, deps(fakeCw(), api))).body.data;
+    assert.equal(d.contato.id, 'ct-9');
+    assert.equal(d.contatoCriado, false);
+    assert.equal(d.empresa.name, 'ACME');
+    assert.ok(!chamadas.some((c) => c.method === 'POST'));
+  });
+
+  it('contatos duplicados no STI-hub: não cria outro', async () => {
+    const dup = { email: 'maria@acme.com.br' };
+    const { api, chamadas } = fakeApi({
+      'GET /api/contacts': () => ({ status: 200, body: { data: [{ id: 'a', ...dup }, { id: 'b', ...dup }] } }),
+    });
+    const d: any = (await contexto(5, deps(fakeCw(), api))).body.data;
+    assert.equal(d.contatosAmbiguos.length, 2);
+    assert.ok(!chamadas.some((c) => c.method === 'POST'));
+  });
+});
+
+describe('chatwoot — empresa e envio', () => {
+  it('criar empresa exige confirmação explícita', async () => {
+    const { api, chamadas } = fakeApi({});
+    const r = await criarEmpresa({ contactId: 'ct-1', nome: 'ACME' }, deps(fakeCw(), api));
+    assert.equal(r.status, 428);
+    assert.equal(chamadas.length, 0);
+  });
+
+  it('criar empresa confirmada cria, liga o contato e anota', async () => {
+    const { api, chamadas } = fakeApi({
+      'POST /api/companies': (b) => ({ status: 201, body: { data: { id: 'co-2', name: b.name, domain: b.domain } } }),
+      'PATCH /api/contacts/ct-1': () => ({ status: 200, body: { data: {} } }),
+      'POST /api/timeline': () => ({ status: 201, body: { data: {} } }),
+    });
+    const r = await criarEmpresa({ contactId: 'ct-1', nome: 'ACME', dominio: 'acme.com.br', confirmado: true }, deps(fakeCw(), api));
+    assert.equal(r.status, 201);
+    assert.deepEqual(chamadas.map((c) => `${c.method} ${c.path}`), ['POST /api/companies', 'PATCH /api/contacts/ct-1', 'POST /api/timeline']);
+  });
+
+  it('vincular empresa repassa a recusa do roteador (carteira)', async () => {
+    const { api } = fakeApi({ 'PATCH /api/contacts/ct-1': () => ({ status: 404, body: { error: 'Registro não encontrado.' } }) });
+    const r = await vincularEmpresa({ contactId: 'ct-1', companyId: 'co-x' }, deps(fakeCw(), api));
+    assert.equal(r.status, 404);
+  });
+
+  it('enviar: gera o link do cliente pelo roteador, posta na conversa e anota no negócio', async () => {
+    const cw = fakeCw();
+    const { api, chamadas } = fakeApi({
+      'GET /api/erp/proposals/p1': () => ({ status: 200, body: { data: { id: 'p1', code: '4737', title: 'Switches', status: 'RASCUNHO', dealId: 'd1', companyId: 'co-1', contactId: 'ct-1' } } }),
+      'POST /api/erp/proposals/p1/public-link': () => ({ status: 200, body: { data: { shortUrl: 'https://sti-hub.setatelecom.com.br/p/abcdefghij', url: 'https://x/proposta/p1?t=tok', proposalStatus: 'ENVIADA' } } }),
+      'POST /api/timeline': () => ({ status: 201, body: { data: {} } }),
+    });
+    const r = await enviarProposta({ conversationId: 5, proposalId: 'p1' }, deps(cw, api));
+    assert.equal(r.status, 200);
+    assert.equal((r.body.data as any).proposalStatus, 'ENVIADA');
+    assert.equal(cw.enviadas.length, 1);
+    assert.match(cw.enviadas[0].content, /\/p\/abcdefghij/);
+    assert.doesNotMatch(cw.enviadas[0].content, /\?t=tok/, 'prefere o link curto');
+    const n = chamadas.find((c) => c.path === '/api/timeline');
+    assert.equal(n?.body.dealId, 'd1');
+    assert.doesNotMatch(JSON.stringify(n?.body), /abcdefghij|tok/, 'a timeline não guarda o link');
+  });
+
+  it('enviar: sem alçada para o link, nada vai ao Chatwoot', async () => {
+    const cw = fakeCw();
+    const { api } = fakeApi({
+      'GET /api/erp/proposals/p1': () => ({ status: 200, body: { data: { id: 'p1' } } }),
+      'POST /api/erp/proposals/p1/public-link': () => ({ status: 403, body: { error: 'Seu perfil não tem permissão.', code: 'PROPOSAL_LINK_FORBIDDEN' } }),
+    });
+    const r = await enviarProposta({ conversationId: 5, proposalId: 'p1' }, deps(cw, api));
+    assert.equal(r.status, 403);
+    assert.equal(r.body.code, 'PROPOSAL_LINK_FORBIDDEN');
+    assert.equal(cw.enviadas.length, 0);
+  });
+
+  it('enviar: sem módulo ERP → 403', async () => {
+    const { api } = fakeApi({});
+    const r = await enviarProposta({ conversationId: 5, proposalId: 'p1' }, deps(fakeCw(), api, { ...ANA, moduleAccess: { crm: true, erp: false } }));
+    assert.equal(r.status, 403);
+  });
+});
+
+describe('chatwoot — travas de rota e moldura', () => {
+  it('lista fixa de rotas internas', () => {
+    assert.ok(isAllowedChatwootRoute('POST', '/api/erp/proposals/p1/public-link'));
+    assert.ok(isAllowedChatwootRoute('GET', '/api/contacts?search=x'));
+    assert.ok(!isAllowedChatwootRoute('DELETE', '/api/contacts/1'));
+    assert.ok(!isAllowedChatwootRoute('POST', '/api/erp/proposals/p1/approve'));
+    assert.ok(!isAllowedChatwootRoute('GET', '/api/contacts/../iam/users'));
+    assert.ok(!isAllowedChatwootRoute('POST', '/api/data-health/merge'));
+  });
+
+  it('só a casca /chatwoot é pública; a API não', () => {
+    assert.equal(isPublicStiHubPath('/chatwoot', 'GET'), true);
+    assert.equal(isPublicStiHubPath('/chatwoot/', 'GET'), true);
+    assert.equal(isPublicStiHubPath('/chatwoot', 'POST'), false);
+    assert.equal(isPublicStiHubPath('/chatwoot/x', 'GET'), false);
+    assert.equal(isPublicStiHubPath('/api/chatwoot/contexto', 'GET'), false);
+  });
+
+  it('/chatwoot pode ser emoldurado só pelo Chatwoot; o resto continua SAMEORIGIN', () => {
+    const antes = process.env.CHATWOOT_BASE_URL;
+    process.env.CHATWOOT_BASE_URL = 'https://wapp.setatelecom.com.br';
+    try {
+      const painel = applyBaseSecurityHeaders(NextResponse.next(), 't', '/chatwoot');
+      assert.equal(painel.headers.get('X-Frame-Options'), null);
+      assert.equal(painel.headers.get('Content-Security-Policy'), "frame-ancestors 'self' https://wapp.setatelecom.com.br");
+      const outra = applyBaseSecurityHeaders(NextResponse.next(), 't', '/');
+      assert.equal(outra.headers.get('X-Frame-Options'), 'SAMEORIGIN');
+      assert.equal(outra.headers.get('Content-Security-Policy'), null);
+    } finally {
+      if (antes === undefined) delete process.env.CHATWOOT_BASE_URL;
+      else process.env.CHATWOOT_BASE_URL = antes;
+    }
+  });
+});
