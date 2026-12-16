@@ -1121,7 +1121,7 @@ export default function ErpGestaoClickTab({
         setHighlightedProposalId(found.id);
         setIsCreatingProposalModal(false);
         setEditingProposal(found, focus ? { focus } : undefined);
-      } else if ((erpData.proposalsStorage === 'table' || query === 'validade') && id) {
+      } else if ((erpData.proposalsStorage === 'table' || query === 'validade' || query === 'editar') && id) {
         setIsCreatingProposalModal(false);
         setEditingProposal({ id, __summary: true } as unknown as ErpCommercialProposal, focus ? { focus } : undefined);
       }

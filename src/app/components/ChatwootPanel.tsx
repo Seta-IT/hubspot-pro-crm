@@ -5,10 +5,11 @@
 // o contato/empresa do STI-hub, liga a empresa, pede o rascunho de proposta à IA e envia o
 // link do cliente na conversa. Tudo com a sessão do STI-hub (mesmo site que o Chatwoot).
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Bot, Building2, CheckCircle2, ExternalLink, Loader2, RefreshCw, Send, User } from 'lucide-react';
+import { Bot, Building2, CheckCircle2, ExternalLink, FileText, Loader2, Pencil, RefreshCw, Send, User } from 'lucide-react';
 import AssistenteIaPanel from './AssistenteIaPanel';
 import { ASSISTENTE_PERGUNTAR_EVENT } from '../lib/assistente-chat-texto';
 import { conversaDoAppContext } from '../../modules/chatwoot/core';
+import { buildEditProposalHref } from '../lib/proposal-validity-return';
 
 interface Empresa {
   id: string;
@@ -175,7 +176,16 @@ export default function ChatwootPanel({ chatwootOrigin }: { chatwootOrigin: stri
               <RefreshCw className="w-3.5 h-3.5" />
             </button>
           )}
-          {estado.tipo === 'ok' && <AssistenteIaPanel system="erp" />}
+          {estado.tipo === 'ok' && (
+            <AssistenteIaPanel
+              system="erp"
+              onAbrirRegistro={(alvo) => {
+                // O STI-hub não abre dentro do iframe: o registro vai para outra aba.
+                const href = alvo.type === 'PROPOSAL' ? buildEditProposalHref(alvo.id) : null;
+                window.open(href || '/', '_blank', 'noopener,noreferrer');
+              }}
+            />
+          )}
         </div>
       </header>
 
@@ -313,9 +323,19 @@ export default function ChatwootPanel({ chatwootOrigin }: { chatwootOrigin: stri
                       </button>
                     </div>
                   ) : (
-                    <button type="button" className={`${btnSec} mt-1`} disabled={!!ocupado} onClick={() => setConfirmarEnvio(p)}>
-                      <Send className="w-3.5 h-3.5" /> Enviar link na conversa
-                    </button>
+                    <div className="mt-1 flex flex-wrap gap-2">
+                      {buildEditProposalHref(p.id) && (
+                        <a className={btnSec} href={buildEditProposalHref(p.id) || '#'} target="_blank" rel="noopener noreferrer" title="Abre a proposta no STI-hub em outra aba">
+                          <Pencil className="w-3.5 h-3.5" /> Editar
+                        </a>
+                      )}
+                      <a className={btnSec} href={`/interno/proposta/${encodeURIComponent(p.id)}`} target="_blank" rel="noopener noreferrer" title="Folha interna da proposta">
+                        <FileText className="w-3.5 h-3.5" /> Ver
+                      </a>
+                      <button type="button" className={btnSec} disabled={!!ocupado} onClick={() => setConfirmarEnvio(p)}>
+                        <Send className="w-3.5 h-3.5" /> Enviar link na conversa
+                      </button>
+                    </div>
                   )}
                 </div>
               ))}
