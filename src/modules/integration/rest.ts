@@ -4,11 +4,11 @@
 // /api/v1/openapi.json (leitura da especificacao). Erros RFC 7807.
 // ============================================================================
 import { authenticateBearer, hasScope, verifyMfaSession, type AuthContext } from './auth-context';
-import { audit, beginIdempotency, checkRateLimit, credentialBucket, executeUseCase, finishIdempotency, newRequestId, preauthorizeUseCase } from './executor';
+import { audit, beginIdempotency, checkRateLimit, credentialBucket, executeUseCase, finishIdempotency, IDEMPOTENCY_PREVIOUS_FAILED, newRequestId, preauthorizeUseCase } from './executor';
 import { json, postgresUnavailable, problem, readSessionToken, type IntegrationHttpRequest, type IntegrationHttpResponse } from './http';
 import { getOpenApiDocument } from './openapi';
 import { resolveIntegrationDeps, type IntegrationDeps } from './runtime';
-import { INTEGRATION_USE_CASES, type UseCaseDefinition } from './use-cases';
+import { INTEGRATION_USE_CASES, isUseCaseRoutable, type UseCaseDefinition } from './use-cases';
 
 interface CompiledRoute {
   uc: UseCaseDefinition;
@@ -36,6 +36,9 @@ const ROUTES: CompiledRoute[] = INTEGRATION_USE_CASES.map((uc) => {
 function matchRoute(method: string, path: string): { route: CompiledRoute; params: Record<string, string> } | { allow: string[] } | null {
   const allow = new Set<string>();
   for (const route of ROUTES) {
+    // ponto (9) e fiscal desligados => rota inexistente; commit perigoso desligado => rota existe e o
+    // executor responde 404 OPERATION_DISABLED (CISO 26/11).
+    if (!isUseCaseRoutable(route.uc)) continue;
     const m = route.re.exec(path);
     if (!m) continue;
     if (route.uc.method !== method) {
@@ -81,7 +84,7 @@ export async function handleRestV1(req: IntegrationHttpRequest, depsIn?: Integra
     const authz = req.headers['authorization'];
     let auth: AuthContext | null = null;
     if (authz) {
-      const r = await authenticateBearer(store, authz, { channel: 'rest_v1', requestId, ip: req.ip, now: deps.now() });
+      const r = await authenticateBearer(store, authz, { channel: 'rest_v1', requestId, ip: req.ip, now: deps.now(), listUsers: () => deps.createDataPort().listUsers() });
       if (!r.ok) {
         await audit(store, { requestId, channel: 'rest_v1', authType: 'none', action: 'openapi.get', path, statusCode: r.status, ip: req.ip, startedAt, errorCode: r.code, now: deps.now() });
         return withReq(problem(r.status, r.code, r.title, {}, { 'WWW-Authenticate': 'Bearer realm="stihub-api-v1"' }), requestId);
@@ -112,7 +115,7 @@ export async function handleRestV1(req: IntegrationHttpRequest, depsIn?: Integra
   const { route, params } = matched;
   const uc = route.uc;
 
-  const authResult = await authenticateBearer(store, req.headers['authorization'], { channel: 'rest_v1', requestId, ip: req.ip, now: deps.now() });
+  const authResult = await authenticateBearer(store, req.headers['authorization'], { channel: 'rest_v1', requestId, ip: req.ip, now: deps.now(), listUsers: () => deps.createDataPort().listUsers() });
   if (!authResult.ok) {
     await audit(store, { requestId, channel: 'rest_v1', authType: 'none', action: uc.operationId, path, statusCode: authResult.status, ip: req.ip, startedAt, errorCode: authResult.code, now: deps.now() });
     return withReq(problem(authResult.status, authResult.code, authResult.title, {}, { 'WWW-Authenticate': 'Bearer realm="stihub-api-v1"' }), requestId);
@@ -147,6 +150,10 @@ export async function handleRestV1(req: IntegrationHttpRequest, depsIn?: Integra
       return withReq(problem(pre.status, pre.code, pre.title, pre.extra || {}, rate.headers), requestId);
     }
   }
+  if (uc.requireIdempotencyKey && !req.headers['idempotency-key']) {
+    await audit(store, { requestId, channel: 'rest_v1', authType: auth.authType, auth, scope: uc.requiredScope, action: uc.operationId, path, statusCode: 428, ip: req.ip, startedAt, errorCode: 'IDEMPOTENCY_KEY_REQUIRED', now: deps.now() });
+    return withReq(problem(428, 'IDEMPOTENCY_KEY_REQUIRED', 'Esta criacao exige o cabecalho Idempotency-Key (8-128 caracteres A-Z a-z 0-9 _ . : -).', {}, rate.headers), requestId);
+  }
   if (uc.mutation) {
     idem = await beginIdempotency(store, auth, req.headers['idempotency-key'], method, path, input, deps);
     if (idem.kind === 'invalid') {
@@ -166,7 +173,12 @@ export async function handleRestV1(req: IntegrationHttpRequest, depsIn?: Integra
   const res = result.ok
     ? json(result.status, result.body, rate.headers)
     : problem(result.status, result.code, result.title, result.extra || {}, rate.headers);
-  if (uc.mutation) await finishIdempotency(store, idem, res.status, res.body);
+  if (uc.mutation) {
+    await finishIdempotency(store, idem, res.status, res.body, {
+      writeAttempted: result.writeAttempted === true,
+      failedBody: problem(IDEMPOTENCY_PREVIOUS_FAILED.status, IDEMPOTENCY_PREVIOUS_FAILED.code, IDEMPOTENCY_PREVIOUS_FAILED.title, {}).body,
+    });
+  }
   await audit(store, {
     requestId,
     channel: 'rest_v1',
@@ -179,6 +191,7 @@ export async function handleRestV1(req: IntegrationHttpRequest, depsIn?: Integra
     ip: req.ip,
     startedAt,
     errorCode: result.ok ? null : result.code,
+    details: result.ok && result.audit ? { ...result.audit } : null,
     now: deps.now(),
   });
   return withReq(res, requestId);

@@ -60,6 +60,7 @@ import {
   type JiraHistoryEntry,
 } from './setadesk-jira-map';
 import type { ServiceTicket, TicketComment } from './types';
+import { isTicketTrashed } from './setadesk-trash';
 
 import {
   isLegacyDemoServiceTicket,
@@ -197,6 +198,9 @@ export function rowToServiceTicket(r: TicketRow, comments: TicketComment[]): Ser
     importedAt: iso(r.imported_at),
     importHash: (r.import_hash as string | null) ?? null,
     closedAt: iso(r.closed_at),
+    deletedAt: iso(r.deleted_at),
+    deletedBy: (r.deleted_by as string | null) ?? null,
+    deleteReason: (r.delete_reason as string | null) ?? null,
   };
   return t;
 }
@@ -279,6 +283,9 @@ function ticketToParams(t: ServiceTicket): unknown[] {
   ];
 }
 
+// Lixeira: deleted_at/deleted_by/delete_reason NAO fazem parte de TICKET_COLUMNS de proposito. O upsert
+// generico (sync, importacao Jira, reconciliacao legada) nunca apaga nem restaura da lixeira por
+// acidente; entrar e sair da lixeira so acontece nos UPDATEs dedicados de syncSetaDeskTickets.
 const UPSERT_TICKET_SQL = `
 INSERT INTO setadesk_tickets (${TICKET_COLUMNS.join(', ')})
 VALUES (${TICKET_COLUMNS.map((_, i) => `$${i + 1}`).join(', ')})
@@ -345,7 +352,10 @@ async function reconcileFromLegacyState(
   for (const t of candidates) {
     if (dead.has(t.id)) continue;
     const r = current.has(t.id)
-      ? await client.query(`${UPSERT_TICKET_SQL} WHERE setadesk_tickets.updated_at < EXCLUDED.updated_at`, ticketToParams(t))
+      ? await client.query(
+          `${UPSERT_TICKET_SQL} WHERE setadesk_tickets.updated_at < EXCLUDED.updated_at AND setadesk_tickets.deleted_at IS NULL`,
+          ticketToParams(t)
+        )
       : await client.query(`${UPSERT_TICKET_SQL.split('ON CONFLICT')[0]} ON CONFLICT DO NOTHING`, ticketToParams(t));
     if (r.rowCount) {
       written += 1;
@@ -475,6 +485,11 @@ export type LoadSetaDeskTicketsOptions = {
    * Lista vazia => nenhum chamado (rotas que so criam). undefined => todos.
    */
   keys?: string[];
+  /**
+   * Lixeira. Padrao 'exclude': so chamados ativos (deleted_at IS NULL), em TODA carga (lista,
+   * bootstrap, portal, integracoes). 'only': so os da lixeira (visao Lixeira, restaurar, purge).
+   */
+  deleted?: 'exclude' | 'only';
 };
 
 /** Le os chamados das tabelas SetaDesk. */
@@ -484,6 +499,7 @@ export async function loadSetaDeskTickets(
 ): Promise<{ tickets: ServiceTicket[]; baseline: SetaDeskBaseline } | null> {
   const includeComments = options?.includeComments !== false;
   const reconcileLegacy = options?.reconcileLegacy === true;
+  const trashClause = options?.deleted === 'only' ? 'deleted_at IS NOT NULL' : 'deleted_at IS NULL';
   const keys = Array.isArray(options?.keys)
     ? Array.from(new Set(options!.keys.map((k) => String(k || '').trim().toUpperCase()).filter(Boolean))).slice(0, 500)
     : null;
@@ -498,11 +514,12 @@ export async function loadSetaDeskTickets(
       const t = keys
         ? await client.query(
             `SELECT * FROM setadesk_tickets
-              WHERE UPPER(id) = ANY($1::text[]) OR UPPER(key) = ANY($1::text[]) OR UPPER(legacy_key) = ANY($1::text[])
+              WHERE (UPPER(id) = ANY($1::text[]) OR UPPER(key) = ANY($1::text[]) OR UPPER(legacy_key) = ANY($1::text[]))
+                AND ${trashClause}
               ORDER BY created_at DESC, key DESC`,
             [keys]
           )
-        : await client.query(`SELECT * FROM setadesk_tickets ORDER BY created_at DESC, key DESC`);
+        : await client.query(`SELECT * FROM setadesk_tickets WHERE ${trashClause} ORDER BY created_at DESC, key DESC`);
       const ids = t.rows.map((r) => String(r.id));
       // Carga por chave (portal): a consulta de comentarios roda SEMPRE, mesmo sem chamado,
       // para que "existe" e "nao existe" facam o mesmo caminho no banco.
@@ -513,7 +530,12 @@ export async function loadSetaDeskTickets(
               `SELECT * FROM setadesk_ticket_comments WHERE ticket_id = ANY($1::text[]) ORDER BY created_at ASC, id ASC`,
               [ids]
             )
-          : await client.query(`SELECT * FROM setadesk_ticket_comments ORDER BY created_at ASC, id ASC`);
+          : options?.deleted === 'only'
+            ? await client.query(
+                `SELECT * FROM setadesk_ticket_comments WHERE ticket_id = ANY($1::text[]) ORDER BY created_at ASC, id ASC`,
+                [ids]
+              )
+            : await client.query(`SELECT * FROM setadesk_ticket_comments ORDER BY created_at ASC, id ASC`);
       return { t, c };
     };
     let { t: tRes, c: cRes } = await readAll();
@@ -574,7 +596,7 @@ export async function countSetaDeskTickets(): Promise<number | null> {
   const pool = getPostgresPool();
   if (!pool) return null;
   await ensureSetaDeskSchema(pool);
-  const r = await pool.query<{ n: string }>(`SELECT COUNT(*)::text AS n FROM setadesk_tickets`);
+  const r = await pool.query<{ n: string }>(`SELECT COUNT(*)::text AS n FROM setadesk_tickets WHERE deleted_at IS NULL`);
   return Number(r.rows[0]?.n || 0);
 }
 
@@ -649,6 +671,10 @@ export async function syncSetaDeskTickets(
       for (const row of r.rows) prev.set(String(row.id), row);
     }
     for (const t of changed) {
+      const old = prev.get(t.id);
+      // Lixeira: ticket que NAO foi carregado nesta requisicao (fora da linha de base) e cuja linha
+      // esta na lixeira nao e tocado (ex.: upsert do journal do navegador com um id da lixeira).
+      if (old && old.deleted_at && !baseline.has(t.id)) continue;
       if (!prev.has(t.id)) {
         // Chamado novo cuja chave colide com outro (ex.: chave local de fallback): reemite pela sequencia.
         const clash = await client.query(
@@ -665,7 +691,30 @@ export async function syncSetaDeskTickets(
       }
       await client.query(UPSERT_TICKET_SQL, ticketToParams(t));
       await insertComments(client, t.id, t.comments || []);
-      const old = prev.get(t.id);
+      // Lixeira: entrar (soft delete) e sair (restaurar) so por aqui, com historico de quem/quando.
+      const wasTrashed = Boolean(old?.deleted_at);
+      const nowTrashed = isTicketTrashed(t);
+      if (nowTrashed && !wasTrashed) {
+        await client.query(
+          `UPDATE setadesk_tickets SET deleted_at = $2::timestamptz, deleted_by = $3, delete_reason = $4 WHERE id = $1`,
+          [t.id, ts(t.deletedAt) || new Date().toISOString(), t.deletedBy ?? actor ?? null, t.deleteReason ?? null]
+        );
+        await client.query(
+          `INSERT INTO setadesk_ticket_history (ticket_id, field, old_value, new_value, actor, source)
+           VALUES ($1, 'trash', $2::jsonb, $3::jsonb, $4, 'STIHUB')`,
+          [t.id, JSON.stringify(null), JSON.stringify({ deleted: true, reason: t.deleteReason ?? null }), t.deletedBy ?? actor ?? null]
+        );
+      } else if (!nowTrashed && wasTrashed) {
+        await client.query(
+          `UPDATE setadesk_tickets SET deleted_at = NULL, deleted_by = NULL, delete_reason = NULL WHERE id = $1`,
+          [t.id]
+        );
+        await client.query(
+          `INSERT INTO setadesk_ticket_history (ticket_id, field, old_value, new_value, actor, source)
+           VALUES ($1, 'trash', $2::jsonb, $3::jsonb, $4, 'STIHUB')`,
+          [t.id, JSON.stringify({ deleted: true }), JSON.stringify(null), actor || null]
+        );
+      }
       if (!old) {
         await client.query(
           `INSERT INTO setadesk_notifications (type, ticket_id, title, body, dedupe_key)
@@ -686,19 +735,26 @@ export async function syncSetaDeskTickets(
         }
       }
     }
+    let purged = 0;
     if (deletedIds.length) {
+      // Exclusao DEFINITIVA so de linha que ja esta na lixeira (deleted_at preenchido). Chamado ativo
+      // que some do estado em memoria (bug, journal) nunca e apagado do banco.
       await client.query(
         `INSERT INTO setadesk_ticket_tombstones (id, key, deleted_by)
-         SELECT id, key, $2 FROM setadesk_tickets WHERE id = ANY($1::text[])
+         SELECT id, key, $2 FROM setadesk_tickets WHERE id = ANY($1::text[]) AND deleted_at IS NOT NULL
          ON CONFLICT (id) DO NOTHING`,
         [deletedIds, actor || null]
       );
-      await client.query(`DELETE FROM setadesk_tickets WHERE id = ANY($1::text[])`, [deletedIds]);
+      const del = await client.query(
+        `DELETE FROM setadesk_tickets WHERE id = ANY($1::text[]) AND deleted_at IS NOT NULL`,
+        [deletedIds]
+      );
+      purged = del.rowCount || 0;
     }
     await client.query('COMMIT');
     for (const t of changed) baseline.set(t.id, fingerprintTicket(t));
     for (const id of deletedIds) baseline.delete(id);
-    return { upserted: changed.length, deleted: deletedIds.length };
+    return { upserted: changed.length, deleted: purged };
   } catch (err) {
     try {
       await client.query('ROLLBACK');

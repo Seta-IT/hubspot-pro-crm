@@ -12,14 +12,17 @@
 import { createHmac } from 'node:crypto';
 import { resolveStiHubSigningSecret } from '../../app/lib/auth';
 import { verifyMfaSession } from './auth-context';
+import { effectiveDangerousScopes, superAdminResolver } from './dangerous-grants';
+import { exposedScopes, fiscalOpsEnabled, isFiscalScope } from './flags';
 import { audit, checkRateLimit, newRequestId } from './executor';
 import { json, NO_STORE_HEADERS, postgresUnavailable, readSessionToken, type IntegrationHttpRequest, type IntegrationHttpResponse } from './http';
 import { isProductionRuntime, resolveIntegrationDeps, type IntegrationDeps } from './runtime';
 import { scopesAboveUserAccess } from './use-cases/common';
 import type { IntegrationUser } from './data-port';
 import {
-  INTEGRATION_SCOPES,
   LOTE1_SCOPES as LOTE1_SCOPE_SET,
+  LOTE2_WRITE_SCOPES,
+  LOTE3_DANGEROUS_SCOPES,
   isPortfolioScope,
   moduleForScope,
   narrowestPortfolio,
@@ -63,7 +66,7 @@ export function authorizationServerMetadata(origin: string) {
     code_challenge_methods_supported: ['S256'],
     token_endpoint_auth_methods_supported: ['none', 'client_secret_post', 'client_secret_basic'],
     revocation_endpoint_auth_methods_supported: ['none', 'client_secret_post', 'client_secret_basic'],
-    scopes_supported: [...INTEGRATION_SCOPES],
+    scopes_supported: exposedScopes(),
     authorization_response_iss_parameter_supported: true,
     service_documentation: `${origin}/api/v1/openapi.json`,
   };
@@ -73,7 +76,7 @@ export function protectedResourceMetadata(origin: string) {
   return {
     resource: `${origin}/api/mcp`,
     authorization_servers: [origin],
-    scopes_supported: [...INTEGRATION_SCOPES],
+    scopes_supported: exposedScopes(),
     bearer_methods_supported: ['header'],
     resource_name: 'STI-hub MCP / API v1',
     resource_documentation: `${origin}/api/v1/openapi.json`,
@@ -416,7 +419,7 @@ async function handleRegister(req: IntegrationHttpRequest, store: IntegrationSto
     scope = v.scopes.join(' ');
   } else {
     // Sem scope: cliente pode pedir qualquer escopo do catalogo (o usuario consente cada um).
-    scope = INTEGRATION_SCOPES.join(' ');
+    scope = exposedScopes().join(" ");
   }
   const clientName = String(b.client_name || 'Cliente MCP').replace(/[\u0000-\u001f<>]/g, '').trim().slice(0, 120) || 'Cliente MCP';
   const now = deps.now();
@@ -461,6 +464,11 @@ const CLEAR_SESSION_COOKIE = 'stihub_session=; Path=/; Max-Age=0; HttpOnly; Secu
 /** Opcoes de carteira no consentimento OAuth: sem lista de equipe => nunca EQUIPE (decisao CISO). */
 export function oauthPortfolioOptions(ceiling: PortfolioScope): PortfolioScope[] {
   return ceiling === 'TODOS' ? ['PROPRIOS', 'TODOS'] : ['PROPRIOS'];
+}
+
+/** Lote 3: nome do campo do checkbox do escopo perigoso (nomes distintos; o parser guarda 1 valor por nome). */
+export function dangerousFieldName(scope: string): string {
+  return `grant_${scope.replace(/[^a-z0-9]/gi, '_')}`;
 }
 
 async function handleAuthorize(
@@ -512,18 +520,26 @@ async function handleAuthorize(
       erp: (claims.moduleAccess as { erp?: boolean } | undefined)?.erp === true && user.moduleAccess.erp,
     },
   };
-  // Fase 2 / Lote 1: escopos NOVOS (LOTE1) acima do perfil do usuario NAO derrubam o
+  // Fase 2 / Lotes 1 e 2: escopos NOVOS (LOTE1/LOTE2) acima do perfil do usuario NAO derrubam o
   // consentimento; sao omitidos (nunca concedidos) e listados na tela como "nao concedidos".
   // Escopos da Fase 1 mantem a regra original (invalid_scope).
   const lote1Denied = (s: string) => {
-    if (!LOTE1_SCOPE_SET.has(s)) return false;
+    if (!LOTE1_SCOPE_SET.has(s) && !LOTE2_WRITE_SCOPES.has(s) && !LOTE3_DANGEROUS_SCOPES.has(s)) return false;
     const mod = moduleForScope(s as never);
     if ((mod === 'crm' && !live.moduleAccess.crm) || (mod === 'erp' && !live.moduleAccess.erp)) return true;
     return scopesAboveUserAccess([s], user).length > 0;
   };
-  const notGranted = v.scopes.filter(lote1Denied);
+  // CISO 26/11 (Lote 3, 2): perigoso so com confirmacao do IAM (cliente verificado + cliente/usuario);
+  // fiscal so com INTEGRATION_ENABLE_FISCAL_OPS. Fora disso: omitido (nunca concedido).
+  // CISO 14/12 (e): intersecao pedido ∩ cliente registrado ∩ IAM(cliente verificado) ∩ IAM(usuario).
+  const iamDangerous = await effectiveDangerousScopes(store, { clientId: v.client.clientId, userId: user.id, requested: v.scopes, isActiveSuperAdmin: superAdminResolver(users) });
+  const iamDenied = (s: string) => LOTE3_DANGEROUS_SCOPES.has(s) && !iamDangerous.has(s);
+  const fiscalDenied = (s: string) => isFiscalScope(s) && !fiscalOpsEnabled();
+  const denied = (s: string) => lote1Denied(s) || iamDenied(s) || fiscalDenied(s);
+  const notGranted = v.scopes.filter((s) => lote1Denied(s) || fiscalDenied(s));
+  const notConfirmed = v.scopes.filter((s) => !lote1Denied(s) && !fiscalDenied(s) && iamDenied(s));
   const requestedScopes = v.scopes;
-  v.scopes = v.scopes.filter((s) => !lote1Denied(s));
+  v.scopes = v.scopes.filter((s) => !denied(s));
   if (v.scopes.length === 0) {
     return done(
       redirectWith(a.redirectUri, { error: 'invalid_scope', error_description: 'Nenhum escopo dentro do perfil do usuario.', state: a.state, iss: req.origin }),
@@ -573,15 +589,25 @@ async function handleAuthorize(
       .map(([k, val]) => `<input type="hidden" name="${k}" value="${escapeHtml(val)}">`)
       .join('');
     const scopesHtml = v.scopes
+      .filter((s) => !LOTE3_DANGEROUS_SCOPES.has(s))
       .map((s) => {
         const isWrite = s.endsWith(':write');
         const label = `<code>${escapeHtml(s)}</code> — ${escapeHtml(SCOPE_DESCRIPTIONS[s as keyof typeof SCOPE_DESCRIPTIONS] || '')}`;
         return isWrite ? `<li class="write">&#9888; ESCRITA: ${label}</li>` : `<li>${label}</li>`;
       })
       .join('');
-    const notGrantedHtml = notGranted.length
-      ? `<p>Nao concedidos (acima do seu perfil): ${notGranted.map((s) => `<code>${escapeHtml(s)}</code>`).join(', ')}</p>`
+    // Lote 3: escopos PERIGOSOS vem DESMARCADOS; so entram se o usuario marcar um por um.
+    const dangerousRequested = v.scopes.filter((s) => LOTE3_DANGEROUS_SCOPES.has(s));
+    const dangerousHtml = dangerousRequested.length
+      ? `<div class="warn"><b>&#9888; PERIGO: acoes irreversiveis ou com efeito externo.</b> Marque somente o que voce quer liberar. Cada acao exige previa + confirmacao em duas etapas, mas ao ser confirmada NAO pode ser desfeita (exclusao, merge, envio de e-mail, emissao fiscal, baixa/pagamento...).<ul>${dangerousRequested
+          .map((s) => `<li><label><input type="checkbox" name="${dangerousFieldName(s)}" value="1"> <code>${escapeHtml(s)}</code> — ${escapeHtml(SCOPE_DESCRIPTIONS[s as keyof typeof SCOPE_DESCRIPTIONS] || '')}</label></li>`)
+          .join('')}</ul></div>`
       : '';
+    const notGrantedHtml =
+      (notGranted.length ? `<p>Nao concedidos (acima do seu perfil): ${notGranted.map((s) => `<code>${escapeHtml(s)}</code>`).join(', ')}</p>` : '') +
+      (notConfirmed.length
+        ? `<p>Nao concedidos (acao perigosa sem confirmacao do IAM para este aplicativo/usuario): ${notConfirmed.map((s) => `<code>${escapeHtml(s)}</code>`).join(', ')}</p>`
+        : '');
     let redirectHost = a.redirectUri;
     try {
       const u = new URL(a.redirectUri);
@@ -600,8 +626,9 @@ Os dados e o codigo de acesso serao enviados para:<div class="host">${escapeHtml
 Autorize somente se voce reconhece este endereco.</div>
 <p>Conectado como <b>${escapeHtml(claims.email)}</b>. O aplicativo tera acesso, em seu nome, a:</p><ul>${scopesHtml}</ul>
 ${notGrantedHtml}
-<p>Somente leitura no ERP. Sem exclusao, merge, envio de e-mail, emissao/baixa fiscal ou financeira, sincronizacao ou administracao.</p>
+<p>${v.scopes.some((s) => s.startsWith('erp:') && s.endsWith(':write')) ? 'Escritas no ERP somente reversiveis (criar/editar).' : 'Somente leitura no ERP.'} Acoes perigosas so com os itens marcados abaixo. Nunca: administracao/IAM, certificado, configuracoes fiscais, credenciais/sincronizacao GestaoClick.</p>
 <form method="post" action="/api/oauth/authorize">${hidden}
+${dangerousHtml}
 <p><label>Carteira: <select name="portfolio_scope">${portfolioOptions}</select></label></p>
 <button class="ok" type="submit" name="decision" value="approve">Autorizar</button><button type="submit" name="decision" value="deny">Negar</button></form>`,
         formActionSrc
@@ -628,6 +655,15 @@ ${notGrantedHtml}
   // EQUIPE nao e oferecida (sem lista de equipe no cadastro); qualquer valor fora das opcoes => PROPRIOS.
   const requested = String(source.portfolio_scope || 'PROPRIOS').toUpperCase() as PortfolioScope;
   const portfolio: PortfolioScope = options.includes(requested) ? requested : 'PROPRIOS';
+  // Lote 3: escopos perigosos so com a caixa marcada (ausente/qualquer outro valor => nao concedido).
+  const granted = v.scopes.filter((s) => !LOTE3_DANGEROUS_SCOPES.has(s) || source[dangerousFieldName(s)] === '1');
+  if (granted.length === 0) {
+    return done(redirectWith(a.redirectUri, { error: 'access_denied', error_description: 'Nenhum escopo concedido.', state: a.state, iss: req.origin }), {
+      clientId: v.client.clientId,
+      userId: claims.uid,
+      errorCode: 'access_denied',
+    });
+  }
   const code = generateOAuthCode();
   const now = deps.now();
   await store.insertAuthCode({
@@ -635,7 +671,7 @@ ${notGrantedHtml}
     clientId: v.client.clientId,
     userId: claims.uid,
     redirectUri: a.redirectUri,
-    scope: v.scopes.join(' '),
+    scope: granted.join(' '),
     portfolioScope: portfolio,
     moduleAccess: live.moduleAccess,
     teamMemberIds: [],
@@ -648,7 +684,7 @@ ${notGrantedHtml}
   return done(redirectWith(a.redirectUri, { code, state: a.state, iss: req.origin }), {
     clientId: v.client.clientId,
     userId: claims.uid,
-    scope: v.scopes.join(' '),
+    scope: granted.join(' '),
   });
 }
 

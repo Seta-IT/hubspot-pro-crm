@@ -1,4 +1,5 @@
 import { proposalHasSale } from '../modules/erp/proposal-sale-lock';
+import { diffRecordFields } from '../modules/crm-audit/record-audit';
 import { mergeGcServiceOrders, type GcServiceOrderConflict } from './erp-service-orders-table';
 import {
   buildDefaultCrmItemPermissions,
@@ -56,6 +57,7 @@ import {
   Workflow,
   WorkflowExecution,
   ErpCommercialProposal,
+  ErpProposalGcExportState,
   ErpProposalVersionEntry,
   ErpProposalVersionSnapshot,
   ErpProposalDigitalSignature,
@@ -104,6 +106,14 @@ import {
   LgpdLegalBasis,
 } from './types';
 import { createSeedErpState } from '../modules/erp/erp-seed';
+import {
+  gestaoClickClienteId,
+  mergeImportedGcProposals,
+  sanitizeGcExportMessage,
+  scheduleProposalGcExport,
+  stampProposalGcExportQueue,
+  type ProposalGcExportStore,
+} from '../modules/erp/proposal-gc-export';
 import {
   buildDefaultCrmPermissionsForRole,
   buildDefaultErpPermissionsForRole,
@@ -163,10 +173,32 @@ import {
   SETADESK_SEED_PIPELINES,
   SETADESK_TICKET_KEY_PREFIX,
 } from './setadesk-schema';
+import { cleanTrashReason, isTicketTrashed } from './setadesk-trash';
 import { assertUniquePipelineMailbox } from '../api/setadesk-pipeline-guards';
 import { omitMaskedTicketOverwrite } from '../app/lib/setadesk-ticket-search';
 import type { SetaDeskPipeline } from './types';
-import { applySalesPipelineStageMigration } from '../modules/deals/sales-pipeline-stages';
+import type { CrmCompanyAlias, CrmCompanyMergeSnapshot } from './types';
+import {
+  CRM_RECORD_AUDIT_MAX,
+  COMPANY_MERGE_SNAPSHOT_MAX,
+  auditCapacityStatus,
+  noteAuditCapacityAfterAppend,
+  trimMergeSnapshotsPreservingActive,
+  type AuditCapacityStatus,
+} from '../modules/crm-audit/audit-capacity';
+import {
+  CLOSED_CARD_ID_PREFIX,
+  applyUnifiedPipelinesMigration,
+  closedDealSourceId,
+  ensureClosedDealCard,
+  isClosedPipelineEntryBlocked,
+  isFirstWonTransition,
+  protectClosedDealPatch,
+  sanitizeClientDealCustomProperties,
+  type EnsureClosedDealCardResult,
+} from '../modules/deals/unified-pipelines';
+import { normalizeDealContactIds, HUBSPOT_MIRROR_PIPELINE_IDS } from '../modules/deals/hubspot-mirror-pipelines';
+import { sanitizeJournalDeal } from '../modules/deals/deal-proposal-fields';
 import { deriveServerTotpSecret, isTotpPairingPinnedByServer, unsealIamRecord } from './iam-security';
 import { SALES_AGENT_SERVICE_ID } from '../app/lib/service-account';
 import type { StiHubServiceAccountRecord } from './types';
@@ -204,6 +236,7 @@ export function buildDefaultSalesAgentServiceAccount(): StiHubServiceAccountReco
     allowedOperations: [
       'GET /api/erp/proposals',
       'POST /api/erp/proposals',
+      'PATCH /api/erp/proposals/:id (propostas criadas pela conta ou vindas do GestãoClick; situação/aprovação; desconto até 10%)',
       'GET /api/erp/proposals/:id',
       'GET /api/erp/proposals/:id/acceptance-status',
       'GET /api/companies',
@@ -227,6 +260,7 @@ function generateTotpSecretBase32(seedIdentifier?: string): string {
   return deriveServerTotpSecret(String(seedIdentifier || ''));
 }
 import { calculateCompanyCompleteness, calculateContactCompleteness } from '../modules/data-health/completeness';
+import { syncDealStageForProposalStatus } from '../modules/deals/proposal-deal-stage-sync';
 import {
   mergeGcCatalog,
   mergeGcCompanies,
@@ -248,7 +282,7 @@ export function isPlainEquipmentItem(eq: unknown): boolean {
 }
 
 /** Pacote L (3): o registro do journal so repete o que o servidor ja tem (todas as chaves iguais)? */
-function journalRecordMatches(cur: Record<string, unknown>, inc: Record<string, unknown>): boolean {
+export function journalRecordMatches(cur: Record<string, unknown>, inc: Record<string, unknown>): boolean {
   for (const k of Object.keys(inc)) {
     if (JSON.stringify(cur[k] ?? null) !== JSON.stringify(inc[k] ?? null)) return false;
   }
@@ -948,6 +982,29 @@ export function linkedProposalIdFromDeal(
 }
 
 
+/** CISO 15/12: contexto de auditoria da exclusão de contato feita pelo repositório. */
+export interface ContactDeletionAudit {
+  actorName?: string;
+  actorEmail?: string | null;
+  /** Rota HTTP (ex.: 'DELETE /api/contacts/:id'). */
+  route?: string | null;
+  origin?: 'API' | 'SCRIPT';
+  /** Mescla: não grava DELETE (a mescla grava MERGE e MERGED_INTO). */
+  skipAudit?: boolean;
+}
+
+/** CISO 15/12: ator e rota das exclusões de contato vindas do journal do navegador. */
+export interface JournalDeletionAudit {
+  actorName?: string;
+  actorEmail?: string | null;
+  route?: string | null;
+}
+
+function contactAuditLabel(c: { firstName?: string; lastName?: string; email?: string | null } | null | undefined): string {
+  if (!c) return '';
+  return ((c.firstName || '') + ' ' + (c.lastName || '')).trim() || c.email || '';
+}
+
 // Lote 1-b (anti-ressurreicao): tombstones de ids apagados, gravados DENTRO do estado
 // (crm_state_v1.recordTombstones) -- sem DDL. So bloqueiam a RECRIACAO pelo journal do navegador
 // (e o backfill de seed) de um id que nao existe mais no servidor; codigo do servidor nao e afetado.
@@ -993,8 +1050,12 @@ function snapshotTombstoneIds(
   return out;
 }
 
-/** Teto do log de auditoria de registros do CRM (mais recentes primeiro). */
-export const CRM_RECORD_AUDIT_MAX = 5000;
+/**
+ * Teto do log de auditoria de registros do CRM (mais recentes primeiro). 15/12/2026: 5.000 -> 20.000
+ * (decisão do Marcéllo: "Aumentar o teto do histórico de auditoria."). O teto agora só gera aviso
+ * (>= 80% e no teto); nenhum registro de auditoria é apagado.
+ */
+export { CRM_RECORD_AUDIT_MAX, COMPANY_MERGE_SNAPSHOT_MAX };
 
 export class CrmRepository {
   private state: CrmDatabaseState;
@@ -1021,7 +1082,7 @@ export class CrmRepository {
         const parsed = JSON.parse(raw) as CrmDatabaseState;
         this.state = this.hydrateParsedState(parsed);
         this.lastLoadedMtimeMs = stat.mtimeMs;
-        const salesStagesMigrated = applySalesPipelineStageMigration(this.state).applied;
+        const salesStagesMigrated = applyUnifiedPipelinesMigration(this.state).applied;
         const needsContactBackfill = (parsed.contacts || []).some(
           (c) => !c.ownerName || !c.buyingRole
         );
@@ -1135,6 +1196,14 @@ export class CrmRepository {
 
     // Ensure all 3 Seta Telecom pipelines exist with their canonical names & stages while preserving custom pipelines
     const parsedPipelines = Array.isArray(parsed.pipelines) ? parsed.pipelines : [];
+    // Funis espelho do HubSpot: NÃO são injetados na hidratação (CISO PR #115); ficam só se já
+    // estiverem gravados (produção já os tem via script) ou num ambiente novo criado pelo seed.
+    if (Array.isArray(parsed.pipelines)) {
+      const parsedIds = new Set(parsedPipelines.map((p) => p.id));
+      seedFallback.pipelines = seedFallback.pipelines.filter(
+        (p) => !HUBSPOT_MIRROR_PIPELINE_IDS.includes(p.id) || parsedIds.has(p.id)
+      );
+    }
     const seedPipeIds = new Set(seedFallback.pipelines.map((p) => p.id));
     const mergedPipelines = [...seedFallback.pipelines].sort((a, b) => a.name.localeCompare(b.name, 'pt-BR'));
     for (const p of parsedPipelines) {
@@ -1383,7 +1452,7 @@ export class CrmRepository {
         this.state = this.hydrateParsedState(parsed);
         this.persistPath = candidatePath;
         this.lastLoadedMtimeMs = stat.mtimeMs;
-        if (applySalesPipelineStageMigration(this.state).applied) {
+        if (applyUnifiedPipelinesMigration(this.state).applied) {
           this.save();
         }
       }
@@ -1442,6 +1511,13 @@ export class CrmRepository {
         const legacyOverGc = isLegacyProposalCode(incCode) && !isLegacyProposalCode(curCode);
         const codeOk = incCode && !legacyOverGc && (refKey(incCode) === refKey(curCode) || !occupied.has(refKey(incCode)));
         const next = { ...inc } as ErpCommercialProposal;
+        // O journal do navegador nunca define o vínculo com o GestãoClick (id do orçamento e fila).
+        delete (next as Partial<ErpCommercialProposal>).gestaoClickOrcamentoId;
+        delete (next as Partial<ErpCommercialProposal>).gestaoClickExport;
+        delete (next as Partial<ErpCommercialProposal>).gcSource;
+        if (cur.gestaoClickOrcamentoId) next.gestaoClickOrcamentoId = cur.gestaoClickOrcamentoId;
+        if (cur.gestaoClickExport) next.gestaoClickExport = cur.gestaoClickExport;
+        if (cur.gcSource) next.gcSource = cur.gcSource;
         if ('code' in inc || !curCode) next.code = codeOk ? incCode : curCode;
         if (codeOk && refKey(incCode) !== refKey(curCode)) occupied.add(refKey(incCode));
         out.push(next);
@@ -1449,7 +1525,11 @@ export class CrmRepository {
       }
       const again = batchNewCodes.get(inc.id);
       if (again !== undefined) {
-        out.push({ ...inc, code: again } as ErpCommercialProposal); // mesma proposta nova repetida no lote
+        const rep = { ...inc, code: again } as ErpCommercialProposal; // mesma proposta nova repetida no lote
+        delete (rep as Partial<ErpCommercialProposal>).gestaoClickOrcamentoId;
+        delete (rep as Partial<ErpCommercialProposal>).gestaoClickExport;
+        delete (rep as Partial<ErpCommercialProposal>).gcSource;
+        out.push(rep);
         continue;
       }
       if (occupied.has(refKey(inc.id))) continue; // sombra por caixa ou pelo codigo de outra
@@ -1459,7 +1539,11 @@ export class CrmRepository {
       occupied.add(refKey(inc.id));
       occupied.add(refKey(code));
       batchNewCodes.set(inc.id, code);
-      out.push({ ...inc, code, items: Array.isArray(inc.items) ? inc.items : [] } as ErpCommercialProposal);
+      const fresh = { ...inc, code, items: Array.isArray(inc.items) ? inc.items : [] } as ErpCommercialProposal;
+      delete (fresh as Partial<ErpCommercialProposal>).gestaoClickOrcamentoId;
+      delete (fresh as Partial<ErpCommercialProposal>).gestaoClickExport;
+      delete (fresh as Partial<ErpCommercialProposal>).gcSource;
+      out.push(fresh);
     }
     return out;
   }
@@ -1571,7 +1655,7 @@ export class CrmRepository {
 
   reconcileClientState(
     journal?: ClientDurableJournal | null,
-    options?: { canIssueFiscalDocuments?: boolean }
+    options?: { canIssueFiscalDocuments?: boolean; audit?: JournalDeletionAudit }
   ): {
     reconciled: boolean;
     appliedCount: number;
@@ -1594,8 +1678,10 @@ export class CrmRepository {
 
     // 1. Apply deletions first
     const deletedContacts = new Set(journal.deletedContactIds || []);
+    const journalDeletedContacts: Contact[] = [];
     if (deletedContacts.size > 0) {
       const before = this.state.contacts.length;
+      journalDeletedContacts.push(...this.state.contacts.filter((c) => deletedContacts.has(c.id)));
       this.state.contacts = this.state.contacts.filter((c) => !deletedContacts.has(c.id));
       appliedCount += before - this.state.contacts.length;
     }
@@ -1614,13 +1700,20 @@ export class CrmRepository {
       appliedCount += before - this.state.deals.length;
     }
 
+    // Lixeira: exclusao vinda do journal do navegador tambem NAO apaga; vai para a lixeira.
     const deletedTickets = new Set(journal.deletedTicketIds || []);
     if (deletedTickets.size > 0 && Array.isArray(this.state.serviceTickets)) {
-      const before = this.state.serviceTickets.length;
-      this.state.serviceTickets = this.state.serviceTickets.filter(
-        (t) => !deletedTickets.has(t.id) && !deletedTickets.has(t.key)
-      );
-      appliedCount += before - this.state.serviceTickets.length;
+      const nowIso = new Date().toISOString();
+      for (const t of this.state.serviceTickets) {
+        if (isTicketTrashed(t)) continue;
+        if (deletedTickets.has(t.id) || deletedTickets.has(t.key)) {
+          t.deletedAt = nowIso;
+          t.deletedBy = 'journal-cliente';
+          t.deleteReason = null;
+          t.updatedAt = nowIso;
+          appliedCount += 1;
+        }
+      }
     }
 
     // Helper for upserting collections keeping new records at the top
@@ -1672,9 +1765,51 @@ export class CrmRepository {
         })
       : incomingCompanies;
     upsertCollection(this.state.companies, companiesForUpsert, deletedCompanies);
-    upsertCollection(this.state.contacts, this.canonicalizeJournalIds(this.state.contacts, journal.upsertedContacts), deletedContacts);
+    // Carteira lote 2 (CISO 10/12): as rotas devolvem customProperties do contato só com a
+    // allowlist; o eco do navegador faz merge (nunca apaga chave que o cliente não recebeu).
+    const incomingContacts = this.canonicalizeJournalIds(this.state.contacts, journal.upsertedContacts);
+    const contactsForUpsert = Array.isArray(incomingContacts)
+      ? incomingContacts.map((c) => {
+          if (!c || !c.id) return c;
+          const existing = this.state.contacts.find((x) => x.id === c.id);
+          if (!existing) return c;
+          return { ...c, customProperties: { ...(existing.customProperties || {}), ...(c.customProperties || {}) } };
+        })
+      : incomingContacts;
+    upsertCollection(this.state.contacts, contactsForUpsert, deletedContacts);
     upsertCollection(this.state.pipelines, journal.upsertedPipelines);
-    upsertCollection(this.state.deals, this.canonicalizeJournalIds(this.state.deals, journal.upsertedDeals), deletedDeals);
+    // CISO 14/12 (CSR-4 + CSR-9, encadeados): o journal do navegador não cria ids deal-fechado-*,
+    // não forja nem apaga o vínculo do card (sourceDealId etc.), não dá valor/proposta/outro funil a
+    // um card do servidor (protectClosedDealPatch) e edita número/link da proposta só se válidos,
+    // sem nunca trocar o vínculo proposalId (sanitizeJournalDeal). As duas proteções valem em toda gravação via journal.
+    const dealsIncomingRaw = this.canonicalizeJournalIds(this.state.deals, journal.upsertedDeals);
+    const dealsIncoming = Array.isArray(dealsIncomingRaw)
+      ? dealsIncomingRaw.flatMap((d) => {
+          if (!d || typeof d !== 'object' || typeof d.id !== 'string') return [];
+          const current = this.state.deals.find((x) => x.id === d.id);
+          // CISO PR #115: o journal do navegador nunca grava contactIds/contactId. Existente mantém os
+          // valores do servidor (a chave sai do item, o merge preserva o gravado); novo nasce sem eles.
+          // Só POST/PATCH /api/deals alteram esses campos, com validação e visibilidade.
+          d = { ...d };
+          delete (d as unknown as Record<string, unknown>).contactIds;
+          delete (d as unknown as Record<string, unknown>).contactId;
+          if (!current) {
+            if (d.id.trim().toLowerCase().startsWith(CLOSED_CARD_ID_PREFIX)) return [];
+            // Negócio novo pelo journal não nasce no funil Negócios Fechados (só o servidor abre card).
+            if (isClosedPipelineEntryBlocked(this.state.pipelines, d as unknown as Record<string, unknown>, null)) return [];
+            const fresh = { ...d, customProperties: sanitizeClientDealCustomProperties(null, d.customProperties as Record<string, unknown> | undefined) };
+            return [sanitizeJournalDeal(fresh as unknown as Record<string, unknown>, undefined) as unknown as Deal];
+          }
+          const protectedPatch = protectClosedDealPatch(current, d);
+          return [
+            sanitizeJournalDeal(
+              protectedPatch as unknown as Record<string, unknown>,
+              current as unknown as Record<string, unknown>
+            ) as unknown as Deal,
+          ];
+        })
+      : dealsIncomingRaw;
+    upsertCollection(this.state.deals, dealsIncoming, deletedDeals);
     if (!this.state.serviceTickets) this.state.serviceTickets = [];
     upsertCollection(this.state.serviceTickets, journal.upsertedTickets, deletedTickets);
     if (!this.state.webForms) this.state.webForms = [];
@@ -1843,6 +1978,22 @@ export class CrmRepository {
 
     if (appliedCount > 0) {
       for (const [key, before] of tombBeforeReconcile) this.recordDeletedSince(key, before);
+      // CISO 15/12: exclusão de contato vinda do journal do navegador também gera audit DELETE
+      // (origem JOURNAL), com o ator e a rota informados pelo router.
+      for (const c of journalDeletedContacts) {
+        this.pushCrmRecordAudit({
+          actorName: options?.audit?.actorName || 'Sistema STI-hub',
+          actorEmail: options?.audit?.actorEmail ?? null,
+          action: 'DELETE',
+          entityType: 'CONTACT',
+          entityId: c.id,
+          entityLabel: contactAuditLabel(c),
+          changes: diffRecordFields(c as unknown as Record<string, unknown>, {}),
+          details: 'Contato excluído pelo journal do navegador.',
+          source: 'JOURNAL',
+          route: options?.audit?.route ?? null,
+        });
+      }
       this.save();
     }
     const result: { reconciled: boolean; appliedCount: number; fiscalDropped?: number; tombstoneBlocked?: number } = {
@@ -1878,6 +2029,9 @@ export class CrmRepository {
         }
       }
     }
+    // Funis unificados (Vendas/Locação 9 etapas + Negócios Fechados): também no caminho Postgres
+    // (crm_state_v1). Idempotente; se mudar algo, a próxima gravação da requisição persiste.
+    applyUnifiedPipelinesMigration(cloned);
     this.state = cloned;
     this.save();
   }
@@ -2090,7 +2244,8 @@ export class CrmRepository {
           : existing.jobTitle;
     const jobInfo = normalizeAndClassifyJobTitle(rawJobTitle || undefined);
 
-    const nextEmail = patch.email !== undefined ? String(patch.email) : existing.email;
+    // Auditoria 15/12: email null (API/integração) virava o texto "null"; null = limpar o e-mail.
+    const nextEmail = patch.email !== undefined ? (patch.email === null ? '' : String(patch.email)) : existing.email || '';
     const emailVal = validateEmail(nextEmail);
     const storedEmail =
       patch.email === undefined
@@ -2122,8 +2277,8 @@ export class CrmRepository {
       ...existing,
       ...patch,
       id: existing.id,
-      firstName: patch.firstName !== undefined ? String(patch.firstName).trim() : existing.firstName,
-      lastName: patch.lastName !== undefined ? String(patch.lastName).trim() : existing.lastName,
+      firstName: patch.firstName !== undefined ? String(patch.firstName ?? '').trim() : existing.firstName,
+      lastName: patch.lastName !== undefined ? String(patch.lastName ?? '').trim() : existing.lastName,
       email: storedEmail,
       phone:
         patch.phone !== undefined
@@ -2187,12 +2342,28 @@ export class CrmRepository {
     return updated;
   }
 
-  deleteContact(id: string): boolean {
+  deleteContact(id: string, audit?: ContactDeletionAudit): boolean {
     const tombBefore = this.tombstoneIdsOf('contacts');
+    const existing = this.state.contacts.find((c) => c.id === id);
     const before = this.state.contacts.length;
     this.state.contacts = this.state.contacts.filter((c) => c.id !== id);
     if (this.state.contacts.length < before) {
       this.recordDeletedSince('contacts', tombBefore);
+      // CISO 15/12: a exclusão fica auditada no repositório (ator, rota e origem), junto com a
+      // própria exclusão. A mescla passa skipAudit e grava MERGE + MERGED_INTO.
+      if (!audit?.skipAudit && existing) {
+        this.pushCrmRecordAudit({
+          actorName: audit?.actorName || 'Sistema STI-hub',
+          actorEmail: audit?.actorEmail ?? null,
+          action: 'DELETE',
+          entityType: 'CONTACT',
+          entityId: id,
+          entityLabel: contactAuditLabel(existing),
+          changes: diffRecordFields(existing as unknown as Record<string, unknown>, {}),
+          source: audit?.origin || 'API',
+          route: audit?.route ?? null,
+        });
+      }
       this.save();
       return true;
     }
@@ -2227,7 +2398,108 @@ export class CrmRepository {
   }
 
   getCompanyById(id: string): Company | undefined {
+    const direct = this.state.companies.find((c) => c.id === id);
+    if (direct) return direct;
+    // Base principal (15/12): empresa arquivada num merge => alias que aponta para a principal.
+    const primaryId = this.resolveCompanyAliasId(id);
+    return primaryId ? this.state.companies.find((c) => c.id === primaryId) : undefined;
+  }
+
+  /** Empresa só pelo id exato (sem resolver alias). */
+  getCompanyByExactId(id: string): Company | undefined {
     return this.state.companies.find((c) => c.id === id);
+  }
+
+  /** Id da principal para um alias de empresa arquivada (segue a cadeia; null se não for alias). */
+  resolveCompanyAliasId(id: string): string | null {
+    const aliases = this.state.companyAliases;
+    if (!id || !aliases || !aliases.length) return null;
+    let current = id;
+    let resolved: string | null = null;
+    for (let hop = 0; hop < 10; hop++) {
+      const a = aliases.find((x) => x.aliasId === current);
+      if (!a) break;
+      resolved = a.primaryId;
+      current = a.primaryId;
+    }
+    return resolved;
+  }
+
+  listCompanyAliases(): CrmCompanyAlias[] {
+    return [...(this.state.companyAliases || [])];
+  }
+
+  /**
+   * Arquiva a empresa duplicada de um merge como alias da principal (não apaga referências:
+   * o merge já reapontou tudo). Tombstone impede que o journal antigo do navegador a recrie.
+   */
+  archiveCompanyAsAlias(duplicateId: string, primaryId: string, mergeId: string): CrmCompanyAlias | null {
+    const dup = this.state.companies.find((c) => c.id === duplicateId);
+    if (!dup || duplicateId === primaryId) return null;
+    const tombBefore = this.tombstoneIdsOf('companies');
+    this.state.companies = this.state.companies.filter((c) => c.id !== duplicateId);
+    this.recordDeletedSince('companies', tombBefore);
+    const alias: CrmCompanyAlias = {
+      aliasId: dup.id,
+      primaryId,
+      mergeId,
+      archivedAt: new Date().toISOString(),
+      name: dup.name,
+      cnpj: dup.cnpj || null,
+    };
+    const list = (this.state.companyAliases ||= []);
+    const prev = list.findIndex((a) => a.aliasId === dup.id);
+    if (prev >= 0) list.splice(prev, 1);
+    list.push(alias);
+    this.save();
+    return alias;
+  }
+
+  /** Desfazer do merge: devolve a empresa arquivada para a lista e remove o alias/tombstone. */
+  restoreArchivedCompany(company: Company): Company {
+    if (this.state.companies.some((c) => c.id === company.id)) {
+      throw new Error(`Empresa ${company.id} já existe na base.`);
+    }
+    this.state.companyAliases = (this.state.companyAliases || []).filter((a) => a.aliasId !== company.id);
+    const bucket = this.state.recordTombstones?.companies;
+    if (bucket && Object.prototype.hasOwnProperty.call(bucket, company.id)) delete bucket[company.id];
+    const restored: Company = { ...company, updatedAt: new Date().toISOString() };
+    this.state.companies.unshift(restored);
+    this.save();
+    return restored;
+  }
+
+  /** Fotos de merge de empresas, mais recentes primeiro (filtro opcional por empresa). */
+  listCompanyMergeSnapshots(filter: { companyId?: string; status?: 'ACTIVE' | 'UNDONE' } = {}): CrmCompanyMergeSnapshot[] {
+    const all = this.state.companyMergeSnapshots || [];
+    return all.filter(
+      (s) =>
+        (!filter.companyId || s.keptId === filter.companyId || s.mergedId === filter.companyId) &&
+        (!filter.status || s.status === filter.status)
+    );
+  }
+
+  getCompanyMergeSnapshot(id: string): CrmCompanyMergeSnapshot | undefined {
+    return (this.state.companyMergeSnapshots || []).find((s) => s.id === id);
+  }
+
+  appendCompanyMergeSnapshot(snapshot: CrmCompanyMergeSnapshot): CrmCompanyMergeSnapshot {
+    const list = (this.state.companyMergeSnapshots ||= []);
+    list.unshift(snapshot);
+    // 15/12/2026 (Marcéllo): guardar todas as fotos que ainda podem ser desfeitas, mesmo acima do teto.
+    trimMergeSnapshotsPreservingActive(list, COMPANY_MERGE_SNAPSHOT_MAX);
+    this.save();
+    return snapshot;
+  }
+
+  markCompanyMergeUndone(id: string, by: string): CrmCompanyMergeSnapshot | undefined {
+    const s = (this.state.companyMergeSnapshots || []).find((x) => x.id === id);
+    if (!s) return undefined;
+    s.status = 'UNDONE';
+    s.undoneAt = new Date().toISOString();
+    s.undoneBy = by;
+    this.save();
+    return s;
   }
 
   createCompany(input: Partial<Company> & { name: string }): Company {
@@ -2560,6 +2832,19 @@ export class CrmRepository {
       }
     }
     assertNewRecordId(this.state.deals, input.id, 'DEAL_ID_CONFLICT', 'um negócio'); // Pacote J (A1)
+    // CISO 14/12 (CSR-4): o espaço de ids deal-fechado-* é do servidor (card idempotente por
+    // sourceDealId); o cliente não "pré-registra" o card de outro negócio.
+    if (typeof input.id === 'string' && input.id.trim().toLowerCase().startsWith(CLOSED_CARD_ID_PREFIX)) {
+      throw new RecordIdConflictError('DEAL_ID_CONFLICT', 'Este identificador é reservado ao sistema.');
+    }
+    input = {
+      ...input,
+      customProperties: sanitizeClientDealCustomProperties(null, input.customProperties as Record<string, unknown> | undefined),
+    };
+    // CISO 14/12 (CSR-4): o funil Negócios Fechados só recebe o card aberto pelo servidor no ganho.
+    if (isClosedPipelineEntryBlocked(this.state.pipelines, input as unknown as Record<string, unknown>, null)) {
+      throw new RecordIdConflictError('DEAL_PIPELINE_RESERVED', 'O funil Negócios Fechados é preenchido só pelo sistema, no ganho do negócio.');
+    }
     const now = new Date().toISOString();
     const defaultPipeline = this.state.pipelines[0];
     const matchedPipeForStage = input.stageId
@@ -2598,6 +2883,8 @@ export class CrmRepository {
       (totalValue >= 150000 ? "ALTA" : totalValue >= 60000 ? "MEDIA" : "BAIXA");
 
     const ownerName = input.ownerName || "Marcelo Lopes Mira";
+    const normalizedContactIds = normalizeDealContactIds(input.contactIds, input.contactId);
+
     const ownerId =
       input.ownerId ||
       (ownerName.toLowerCase().includes("evelyn")
@@ -2620,10 +2907,11 @@ export class CrmRepository {
       stageId,
       probability: input.probability ?? stage?.defaultProbability ?? 20,
       expectedCloseDate: input.expectedCloseDate ?? null,
-      contactId: input.contactId ?? null,
+      contactId: input.contactId ?? (normalizedContactIds?.[0] || null),
       companyId: input.companyId ?? null,
       ownerId,
       ownerName,
+      ...(normalizedContactIds ? { contactIds: normalizedContactIds } : {}),
       status: input.status || (stage?.isWon ? "WON" : stage?.isClosed ? "LOST" : "OPEN"),
       stageEnteredAt: input.stageEnteredAt || now,
       lastActivityAt: input.lastActivityAt || now,
@@ -2651,11 +2939,13 @@ export class CrmRepository {
     return deal;
   }
 
-  updateDeal(id: string, patch: Partial<Deal>): Deal | null {
+  updateDeal(id: string, patchIn: Partial<Deal>): Deal | null {
     const idx = this.state.deals.findIndex((d) => d.id === id);
     if (idx === -1) return null;
 
     const existing = this.state.deals[idx];
+    // CISO 14/12 (CSR-4): vínculo do card (sourceDealId etc.) e campos do card do servidor são do servidor.
+    const patch = protectClosedDealPatch(existing, patchIn);
     const now = new Date().toISOString();
     const stageChanged = Boolean(patch.stageId && patch.stageId !== existing.stageId);
 
@@ -2700,6 +2990,7 @@ export class CrmRepository {
         ? Number(patch.mrr) || 0
         : existing.mrr || Math.round(nextValue / nextContractMonths);
 
+
     const updated: Deal = {
       ...existing,
       ...patch,
@@ -2716,6 +3007,10 @@ export class CrmRepository {
       lastActivityAt: now,
       updatedAt: now,
     };
+    if (patch.contactIds !== undefined) {
+      updated.contactIds =
+        normalizeDealContactIds(patch.contactIds, patch.contactId !== undefined ? patch.contactId : existing.contactId) || [];
+    }
 
     const nextProposalId = linkedProposalIdFromDeal(updated);
     if (nextProposalId) {
@@ -2768,6 +3063,11 @@ export class CrmRepository {
       });
     }
 
+    if (isFirstWonTransition(existing, updated, this.state.pipelines)) {
+      // Primeira ida para Ganho (Vendas/Locação): abre o card em Negócios Fechados (idempotente).
+      this.openClosedDealCard(updated);
+    }
+
     try {
       const { syncProposalFollowupOnDealChange } = require('../modules/deals/proposal-followup-service') as typeof import('../modules/deals/proposal-followup-service');
       syncProposalFollowupOnDealChange(this, existing, updated);
@@ -2777,6 +3077,38 @@ export class CrmRepository {
 
     this.save();
     return updated;
+  }
+
+  /**
+   * Garante o card em Negócios Fechados de um negócio que está na etapa de ganho (Vendas/Locação).
+   * Idempotente por sourceDealId. Usado após a aprovação da proposta (afterProposalOutcome), que
+   * pode criar o negócio já em Ganho sem passar por updateDeal. null se não está ganho/fora do escopo.
+   */
+  ensureClosedDealCardForWonDeal(dealId: string): EnsureClosedDealCardResult | null {
+    const deal = this.state.deals.find((d) => d.id === dealId);
+    if (!deal) return null;
+    const stage = this.getPipelineById(deal.pipelineId)?.stages.find((s) => s.id === deal.stageId);
+    if (!stage?.isWon) return null;
+    const res = this.openClosedDealCard(deal);
+    if (res?.created) this.save();
+    return res;
+  }
+
+  private openClosedDealCard(source: Deal): EnsureClosedDealCardResult | null {
+    const res = ensureClosedDealCard(this.state, source);
+    if (res?.created) {
+      this.createTimelineEvent({
+        type: "STAGE_CHANGE",
+        title: "Card aberto em Negócios Fechados",
+        body: `O negócio "${source.title}" foi ganho e ganhou um card de pós-venda em Negócios Fechados (${res.card.id}). Valor, MRR e proposta continuam neste negócio.`,
+        contactId: source.contactId,
+        companyId: source.companyId,
+        dealId: source.id,
+        actor: source.ownerName || "Sistema STI-hub",
+        metadata: { closedDealCardId: res.card.id, closedDealStageId: res.card.stageId },
+      });
+    }
+    return res;
   }
 
   deleteDeal(id: string): boolean {
@@ -2803,7 +3135,13 @@ export class CrmRepository {
     let list = [...this.state.timelineEvents];
     if (filters?.contactId) list = list.filter((e) => e.contactId === filters.contactId);
     if (filters?.companyId) list = list.filter((e) => e.companyId === filters.companyId);
-    if (filters?.dealId) list = list.filter((e) => e.dealId === filters.dealId);
+    if (filters?.dealId) {
+      // Negócios Fechados: o card mostra o histórico do negócio de origem por referência
+      // (sourceDealId), sem copiar atividades.
+      const card = this.state.deals.find((d) => d.id === filters.dealId);
+      const sourceId = closedDealSourceId(card);
+      list = list.filter((e) => e.dealId === filters.dealId || (sourceId !== null && e.dealId === sourceId));
+    }
     if (filters?.type) list = list.filter((e) => e.type === filters.type);
     return list.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
   }
@@ -3454,9 +3792,40 @@ export class CrmRepository {
     const enrollments = this.listSequenceEnrollments();
     const timeline = this.listTimelineEvents();
 
+    // Auditoria 15/12: índices de um passe (antes era empresas x contatos x linha do tempo, ~4 s
+    // com 4,4 mil empresas e 8 mil contatos, dentro da abertura do CRM). Mesmo resultado.
+    const contactsByCompany = new Map<string, Contact[]>();
+    for (const c of contacts) {
+      if (!c.companyId) continue;
+      const list = contactsByCompany.get(c.companyId);
+      if (list) list.push(c);
+      else contactsByCompany.set(c.companyId, [c]);
+    }
+    const timelineContactIds = new Set<string>();
+    const timelineCompanyIds = new Set<string>();
+    for (const e of timeline) {
+      if (e.contactId) timelineContactIds.add(e.contactId);
+      if (e.companyId) timelineCompanyIds.add(e.companyId);
+    }
+    const enrolledContactIds = new Set<string>();
+    const activeEnrollmentsByContact = new Map<string, number>();
+    for (const enr of enrollments) {
+      if (enr.contactId) enrolledContactIds.add(enr.contactId);
+      if (enr.status === 'ACTIVE' && enr.contactId) {
+        activeEnrollmentsByContact.set(enr.contactId, (activeEnrollmentsByContact.get(enr.contactId) || 0) + 1);
+      }
+    }
+    const openDealsByCompany = new Map<string, Deal[]>();
+    for (const d of deals) {
+      if (!d.companyId || d.status !== 'OPEN') continue;
+      const list = openDealsByCompany.get(d.companyId);
+      if (list) list.push(d);
+      else openDealsByCompany.set(d.companyId, [d]);
+    }
+
     return companies
       .map((comp) => {
-        const companyContacts = contacts.filter((c) => c.companyId === comp.id);
+        const companyContacts = contactsByCompany.get(comp.id) || [];
         const additionalFromProps = Array.isArray(
           (comp.customProperties as { additionalContacts?: Array<{ id?: string; name?: string; email?: string; role?: string }> })?.additionalContacts
         )
@@ -3464,8 +3833,8 @@ export class CrmRepository {
           : [];
 
         const engagedList = companyContacts.filter((c) => {
-          const hasTimeline = timeline.some((e) => e.contactId === c.id || e.companyId === comp.id);
-          const hasEnrollment = enrollments.some((enr) => enr.contactId === c.id);
+          const hasTimeline = timelineContactIds.has(c.id) || timelineCompanyIds.has(comp.id);
+          const hasEnrollment = enrolledContactIds.has(c.id);
           return c.leadScore >= 50 || hasTimeline || hasEnrollment;
         });
 
@@ -3489,15 +3858,10 @@ export class CrmRepository {
         ];
 
         // Deduplicate by email or name in case Marina & Marina S. Costa are both on comp-nubank, or keep distinct professionals
-        const activeCadencesCount = enrollments.filter(
-          (enr) =>
-            enr.status === 'ACTIVE' &&
-            companyContacts.some((c) => c.id === enr.contactId)
-        ).length;
+        let activeCadencesCount = 0;
+        for (const id of new Set(companyContacts.map((c) => c.id))) activeCadencesCount += activeEnrollmentsByContact.get(id) || 0;
 
-        const companyOpenDeals = deals.filter(
-          (d) => d.companyId === comp.id && d.status === 'OPEN'
-        );
+        const companyOpenDeals = openDealsByCompany.get(comp.id) || [];
         const openPipelineValueBrl = companyOpenDeals.reduce((s, d) => s + d.value, 0);
         const engagedContactsCount = engagedContactsFormatted.length;
         const totalContactsCount = Math.max(
@@ -3539,13 +3903,27 @@ export class CrmRepository {
       this.getAccountBasedEngagementSummary().map((a) => [a.companyId, a])
     );
 
+    const suppressions = this.listSuppressionEntries();
+    // Mesmo contato que canSendMarketingEmailToContact(c.id) encontraria: o primeiro com esse id.
+    const firstById = new Map<string, Contact>();
+    for (const c of this.state.contacts) if (!firstById.has(c.id)) firstById.set(c.id, c);
+    const eligible = new Map<string, boolean>();
+    const canSend = (c: Contact): boolean => {
+      let ok = eligible.get(c.id);
+      if (ok === undefined) {
+        ok = this.marketingEligibility(firstById.get(c.id) || null, String(c.id || '').trim().toLowerCase(), suppressions).allowed;
+        eligible.set(c.id, ok);
+      }
+      return ok;
+    };
+
     return this.state.marketingSegments.map((seg) => {
       if (seg.type === 'STATIC') {
         return { ...seg };
       }
       const crit = seg.criteria || {};
       const matched = contacts.filter((c) => {
-        if (crit.onlySubscribedEligible !== false && !this.canSendMarketingEmailToContact(c.id).allowed) {
+        if (crit.onlySubscribedEligible !== false && !canSend(c)) {
           return false;
         }
         const comp = c.companyId ? companiesMap.get(c.companyId) : null;
@@ -3667,9 +4045,22 @@ export class CrmRepository {
     const clean = (contactIdOrEmail || '').trim().toLowerCase();
     const contact =
       this.state.contacts.find(
-        (c) => c.id === contactIdOrEmail || c.email.toLowerCase() === clean
+        (c) => c.id === contactIdOrEmail || (c.email || "").toLowerCase() === clean
       ) || null;
-    const emailToCheck = contact ? contact.email.toLowerCase() : clean;
+    return this.marketingEligibility(contact, clean, this.listSuppressionEntries());
+  }
+
+  /**
+   * Regra de canSendMarketingEmailToContact para um contato já encontrado. Os segmentos dinâmicos
+   * chamam direto (com a lista de supressão lida uma vez), em vez de procurar cada contato de novo
+   * na base (auditoria 15/12: ~2 s por segmento com 8 mil contatos).
+   */
+  private marketingEligibility(
+    contact: Contact | null,
+    clean: string,
+    suppressions: SuppressionEntry[]
+  ): { allowed: boolean; reason: string; contact: Contact | null } {
+    const emailToCheck = contact ? (contact.email || "").toLowerCase() : clean;
 
     if (!emailToCheck || isInventedContactEmail(emailToCheck)) {
       return {
@@ -3679,7 +4070,7 @@ export class CrmRepository {
       };
     }
 
-    const suppressed = this.listSuppressionEntries().find(
+    const suppressed = suppressions.find(
       (s) => s.email.toLowerCase() === emailToCheck || (contact && s.contactId === contact.id)
     );
     if (suppressed) {
@@ -3754,7 +4145,7 @@ export class CrmRepository {
       this.state.contacts.find(
         (c) =>
           (input.contactId && c.id === input.contactId) ||
-          (cleanEmail && c.email.toLowerCase() === cleanEmail)
+          (cleanEmail && (c.email || "").toLowerCase() === cleanEmail)
       ) || null;
 
     let suppressionEntry: SuppressionEntry | null = null;
@@ -3803,7 +4194,7 @@ export class CrmRepository {
     }
 
     if (input.action === 'UNSUBSCRIBE_MARKETING') {
-      const targetEmail = contact ? contact.email.toLowerCase() : cleanEmail;
+      const targetEmail = contact ? (contact.email || "").toLowerCase() : cleanEmail;
       if (contact) {
         contact.subscriptionStatus = 'UNSUBSCRIBED_MARKETING';
         contact.lgpdConsent = false;
@@ -3876,7 +4267,7 @@ export class CrmRepository {
 
     // Fase 3: reclamacao de spam => supressao permanente e global (nunca reenviar).
     if (input.action === 'RECORD_SPAM_COMPLAINT') {
-      const targetEmail = contact ? contact.email.toLowerCase() : cleanEmail;
+      const targetEmail = contact ? (contact.email || "").toLowerCase() : cleanEmail;
       if (contact) {
         contact.subscriptionStatus = 'SUPPRESSED_SPAM';
         contact.lgpdConsent = false;
@@ -3909,7 +4300,7 @@ export class CrmRepository {
     }
 
     if (input.action === 'RECORD_HARD_BOUNCE') {
-      const targetEmail = contact ? contact.email.toLowerCase() : cleanEmail;
+      const targetEmail = contact ? (contact.email || "").toLowerCase() : cleanEmail;
       if (contact) {
         contact.subscriptionStatus = 'SUPPRESSED_BOUNCE';
         contact.isValidEmail = false;
@@ -3958,7 +4349,7 @@ export class CrmRepository {
     }
 
     if (input.action === 'RESUBSCRIBE_WITH_CONSENT') {
-      const targetEmail = contact ? contact.email.toLowerCase() : cleanEmail;
+      const targetEmail = contact ? (contact.email || "").toLowerCase() : cleanEmail;
       if (contact) {
         contact.subscriptionStatus = 'SUBSCRIBED';
         contact.lgpdConsent = true;
@@ -4010,7 +4401,8 @@ export class CrmRepository {
     search?: string;
   }): ServiceTicket[] {
     if (!this.state.serviceTickets) this.state.serviceTickets = [];
-    let list = [...this.state.serviceTickets];
+    // Lixeira: chamado com deletedAt nunca entra em lista, KPI, SLA, relatorio ou integracao.
+    let list = this.state.serviceTickets.filter((t) => !isTicketTrashed(t));
     if (filters?.status) list = list.filter((t) => t.status === filters.status);
     if (filters?.priority) list = list.filter((t) => t.priority === filters.priority);
     if (filters?.slaStatus) list = list.filter((t) => t.slaStatus === filters.slaStatus);
@@ -4033,10 +4425,24 @@ export class CrmRepository {
     return list;
   }
 
+  /** Chamado ATIVO por id ou chave. Chamado na lixeira nao e encontrado (use getTrashedServiceTicket). */
   getServiceTicketById(idOrKey: string): ServiceTicket | undefined {
     if (!this.state.serviceTickets) this.state.serviceTickets = [];
     return this.state.serviceTickets.find(
-      (t) => t.id === idOrKey || t.key.toLowerCase() === idOrKey.toLowerCase()
+      (t) => !isTicketTrashed(t) && (t.id === idOrKey || t.key.toLowerCase() === idOrKey.toLowerCase())
+    );
+  }
+
+  /** Lixeira: so chamados com deletedAt (mais recentes primeiro). */
+  listTrashedServiceTickets(): ServiceTicket[] {
+    return (this.state.serviceTickets || [])
+      .filter((t) => isTicketTrashed(t))
+      .sort((a, b) => String(b.deletedAt).localeCompare(String(a.deletedAt)));
+  }
+
+  getTrashedServiceTicket(idOrKey: string): ServiceTicket | undefined {
+    return (this.state.serviceTickets || []).find(
+      (t) => isTicketTrashed(t) && (t.id === idOrKey || t.key.toLowerCase() === idOrKey.toLowerCase())
     );
   }
 
@@ -4385,7 +4791,7 @@ export class CrmRepository {
   private applyServiceTicketUpdate(idOrKey: string, patch: Partial<ServiceTicket>): ServiceTicket | null {
     if (!this.state.serviceTickets) this.state.serviceTickets = [];
     const idx = this.state.serviceTickets.findIndex(
-      (t) => t.id === idOrKey || t.key.toLowerCase() === idOrKey.toLowerCase()
+      (t) => !isTicketTrashed(t) && (t.id === idOrKey || t.key.toLowerCase() === idOrKey.toLowerCase())
     );
     if (idx === -1) return null;
 
@@ -4522,6 +4928,9 @@ export class CrmRepository {
       technicianName?: string;
       totalAmount?: number;
       description?: string;
+      /** Vendedor = usuario da sessao (tela) ou ator da integracao (API v1); sem isso, 'Sistema STI-hub'. */
+      sellerName?: string;
+      sellerUserId?: string;
     }
   ): { ticket: ServiceTicket; serviceOrder: ErpServiceOrder } | null {
     const ticket = this.getServiceTicketById(idOrKey);
@@ -4550,7 +4959,9 @@ export class CrmRepository {
       id: `os-${Date.now()}`,
       code: nextCode,
       companyName: company?.name || 'Cliente Seta Telecom',
-      sellerName: 'Marcelo Mira',
+      // CISO 26/11 (Lote 2, 2): vendedor = quem abriu (sessao/ator); sem isso, autoria neutra.
+      sellerName: options?.sellerName || 'Sistema STI-hub',
+      ...(options?.sellerUserId ? { sellerUserId: options.sellerUserId } : {}),
       technicianName: options?.technicianName || ticket.assignee || 'NOC N2 - Voz SIP, PABX IP & SD-WAN',
       entryDate: nowDateBr,
       exitDate: '—',
@@ -4592,17 +5003,50 @@ export class CrmRepository {
     return { ticket, serviceOrder: newOs };
   }
 
-  deleteServiceTicket(idOrKey: string): boolean {
-    if (!this.state.serviceTickets) return false;
-    const before = this.state.serviceTickets.length;
-    this.state.serviceTickets = this.state.serviceTickets.filter(
-      (t) => t.id !== idOrKey && t.key.toLowerCase() !== idOrKey.toLowerCase()
+  /**
+   * "Excluir" chamado = mandar para a LIXEIRA (soft delete). Nunca remove o registro.
+   * Marca deletedAt/deletedBy/deleteReason; o chamado some de listas, KPIs, SLA, portal e e-mail.
+   * Devolve false se o chamado nao existe ou ja esta na lixeira.
+   * Exclusao definitiva: purgeServiceTicket (so admin, so de chamado ja na lixeira).
+   */
+  deleteServiceTicket(idOrKey: string, opts?: { by?: string | null; reason?: unknown }): boolean {
+    return this.trashServiceTicket(idOrKey, opts) !== null;
+  }
+
+  trashServiceTicket(idOrKey: string, opts?: { by?: string | null; reason?: unknown }): ServiceTicket | null {
+    if (!this.state.serviceTickets) return null;
+    const t = this.state.serviceTickets.find(
+      (x) => !isTicketTrashed(x) && (x.id === idOrKey || x.key.toLowerCase() === idOrKey.toLowerCase())
     );
-    if (this.state.serviceTickets.length < before) {
-      this.save();
-      return true;
-    }
-    return false;
+    if (!t) return null;
+    const nowIso = new Date().toISOString();
+    t.deletedAt = nowIso;
+    t.deletedBy = (opts?.by && String(opts.by).slice(0, 200)) || 'sistema';
+    t.deleteReason = cleanTrashReason(opts?.reason);
+    t.updatedAt = nowIso;
+    this.save();
+    return t;
+  }
+
+  /** Restaura da lixeira: limpa deletedAt/deletedBy/deleteReason. null se nao estiver na lixeira. */
+  restoreServiceTicket(idOrKey: string): ServiceTicket | null {
+    const t = this.getTrashedServiceTicket(idOrKey);
+    if (!t) return null;
+    t.deletedAt = null;
+    t.deletedBy = null;
+    t.deleteReason = null;
+    t.updatedAt = new Date().toISOString();
+    this.save();
+    return t;
+  }
+
+  /** Exclusao DEFINITIVA. So de chamado que ja esta na lixeira (nunca de chamado ativo). */
+  purgeServiceTicket(idOrKey: string): ServiceTicket | null {
+    const t = this.getTrashedServiceTicket(idOrKey);
+    if (!t || !this.state.serviceTickets) return null;
+    this.state.serviceTickets = this.state.serviceTickets.filter((x) => x !== t);
+    this.save();
+    return t;
   }
 
   // ==========================================================================
@@ -4880,7 +5324,7 @@ export class CrmRepository {
     const issSavedBySv31Stf = Math.round(totalRentalBilled * 0.05 * 100) / 100;
 
     const totalReceivablesOpen = erp.financialEntries
-      .filter((f) => f.type === 'RECEBER' && f.status !== 'PAGO')
+      .filter((f) => f.type === 'RECEBER' && f.status !== 'PAGO' && f.status !== 'CANCELADO')
       .reduce((s, f) => s + f.amount, 0);
     const totalReceivablesPaid = erp.financialEntries
       .filter((f) => f.type === 'RECEBER' && f.status === 'PAGO')
@@ -4989,6 +5433,9 @@ export class CrmRepository {
     // id OU codigo de outra proposta, sem caixa) => 409; sem codigo => proximo codigo livre.
     const occupied = occupiedRefs(erp.proposals, (p) => [p.id, p.code]);
     if (ext) for (const r of ext.occupiedRefs) occupied.add(refKey(r));
+    delete (input as Partial<ErpCommercialProposal>).gestaoClickExport;
+    delete (input as Partial<ErpCommercialProposal>).gestaoClickOrcamentoId;
+    delete (input as Partial<ErpCommercialProposal>).gcSource;
     const inputId = input.id !== undefined && input.id !== null ? String(input.id).trim() : '';
     if (inputId && occupied.has(refKey(inputId))) {
       throw new RecordIdConflictError('PROPOSAL_ID_CONFLICT', 'Já existe uma proposta com este identificador. Crie sem informar "id" (o servidor gera um novo).');
@@ -5217,8 +5664,10 @@ export class CrmRepository {
     if (serverOptions?.sellerUserId) proposal.sellerUserId = String(serverOptions.sellerUserId);
     else delete proposal.sellerUserId;
     ensureProposalInitializedWithVersion(proposal);
+    const gcQueue = this.stampGcExport(proposal);
     erp.proposals.unshift(proposal);
     this.save();
+    if (gcQueue === 'pending') this.scheduleGcExport(proposal.id);
     return proposal;
   }
 
@@ -5228,6 +5677,10 @@ export class CrmRepository {
     serverOptions?: { sellerUserId?: string }
   ): ErpCommercialProposal | null {
     const erp = this.ensureErp();
+    const clientPatch = patch as Partial<ErpCommercialProposal>;
+    delete clientPatch.gestaoClickExport;
+    delete clientPatch.gestaoClickOrcamentoId;
+    delete clientPatch.gcSource;
     const idx = erp.proposals.findIndex(
       (p) => p.id === idOrCode || String(p.code || '').toLowerCase() === idOrCode.toLowerCase()
     );
@@ -5453,9 +5906,66 @@ export class CrmRepository {
       candidate.statusHistory = prevStatusHistory;
     }
 
+    const gcQueue = this.stampGcExport(candidate);
     erp.proposals[idx] = candidate;
+    if (candidate.status !== current.status) {
+      // Regra 5 (02/12/2026): aprovada/recusada move o negócio para a etapa de ganho/perda.
+      syncDealStageForProposalStatus(this, {
+        dealId: candidate.dealId,
+        proposalId: candidate.id,
+        proposalCode: candidate.code,
+        previousStatus: current.status,
+        nextStatus: candidate.status,
+        reason: statusObs || null,
+      });
+    }
     this.save();
+    if (gcQueue === 'pending') this.scheduleGcExport(candidate.id);
     return candidate;
+  }
+
+  /** Fila STI-hub → GestãoClick. Não lança: falha de rede não desfaz o salvamento. */
+  private stampGcExport(proposal: ErpCommercialProposal): 'pending' | 'skipped' | 'unchanged' {
+    try {
+      return stampProposalGcExportQueue(proposal);
+    } catch (err) {
+      console.error('[gc-export]', sanitizeGcExportMessage(err instanceof Error ? err.message : String(err)));
+      return 'unchanged';
+    }
+  }
+
+  private scheduleGcExport(proposalId: string): void {
+    const store = this.gcExportStore();
+    queueMicrotask(() => {
+      try {
+        scheduleProposalGcExport(store, proposalId);
+      } catch (err) {
+        console.error('[gc-export]', sanitizeGcExportMessage(err instanceof Error ? err.message : String(err)));
+      }
+    });
+  }
+
+  private gcExportStore(): ProposalGcExportStore {
+    return {
+      getProposal: (id) => this.ensureErp().proposals.find((p) => p.id === id) || null,
+      listProposals: () => this.listProposals(),
+      lookupsFor: (proposal) => ({
+        // A fila automática não consulta o GestãoClick. produto_id e servico_id
+        // só entram na carga do CLI, depois do GET que confirma o item.
+        // Sem itemLinks, o orçamento da fila sai com nome e valor.
+        clienteId: gestaoClickClienteId(proposal, proposal.companyId ? this.getCompanyById(proposal.companyId) : undefined),
+        catalog: this.ensureErp().catalog || [],
+      }),
+      recordProposalGcExport: (id, state, orcamentoId) => this.recordProposalGcExport(id, state, orcamentoId),
+    };
+  }
+
+  recordProposalGcExport(id: string, state: ErpProposalGcExportState, orcamentoId: string | null): void {
+    const proposal = this.ensureErp().proposals.find((p) => p.id === id);
+    if (!proposal) return;
+    proposal.gestaoClickExport = state;
+    proposal.gestaoClickOrcamentoId = orcamentoId;
+    this.save();
   }
 
   /**
@@ -6685,6 +7195,7 @@ export class CrmRepository {
     // comercial (itens, valores, cliente) do contrato e da fatura vem do servidor.
     // Link assinado (29/10/2026): sem proposta => null (o antigo upsert por `proposal`/`title` foi removido).
     if (!proposal) return null;
+    const previousProposalStatus = proposal.status;
     // Pacote L (4): item legado sem ncmOrServiceCode (ou nao-objeto) nao derruba o aceite (500).
     const proposalItems = (Array.isArray(proposal.items) ? proposal.items : []).filter(
       (i): i is ErpCommercialProposal["items"][number] => Boolean(i) && typeof i === "object" && !Array.isArray(i)
@@ -6831,6 +7342,14 @@ export class CrmRepository {
       this.updateDeal(proposal.dealId, {
         status: 'WON',
         wonReason: `Proposta ${proposal.code} aprovada e convertida no Contrato ${contract.contractNumber}`,
+      });
+      // Regra 5 (02/12/2026): leva o negócio para a etapa de ganho do funil.
+      syncDealStageForProposalStatus(this, {
+        dealId: proposal.dealId,
+        proposalId: proposal.id,
+        proposalCode: proposal.code,
+        previousStatus: previousProposalStatus,
+        nextStatus: 'CONVERTIDA_CONTRATO',
       });
     }
 
@@ -7877,6 +8396,30 @@ export class CrmRepository {
     return [...this.ensureErp().financialEntries];
   }
 
+  /**
+   * CISO 26/11 (Lote 3, item 5): cancela a fatura/NF E os recebiveis em aberto vinculados a ela
+   * (invoiceId) na MESMA mutacao de estado — um unico save() => uma unica transacao no persist.
+   * Recebivel ja PAGO nao e tocado (a fatura paga nem chega aqui). null = documento inexistente.
+   */
+  cancelInvoiceWithReceivables(idOrDoc: string): { invoice: ErpFiscalInvoice; cancelledReceivableIds: string[] } | null {
+    const erp = this.ensureErp();
+    const inv = erp.invoices.find((i) => i.id === idOrDoc || String(i.documentNumber || '').toLowerCase() === idOrDoc.toLowerCase());
+    if (!inv) return null;
+    const now = new Date().toISOString();
+    inv.status = 'CANCELADA' as ErpFiscalInvoice['status'];
+    (inv as unknown as Record<string, unknown>).updatedAt = now;
+    const cancelledReceivableIds: string[] = [];
+    for (const f of erp.financialEntries) {
+      if (f.invoiceId === inv.id && f.type === 'RECEBER' && f.status !== 'PAGO' && f.status !== 'CANCELADO') {
+        f.status = 'CANCELADO';
+        f.cancelledAt = now;
+        cancelledReceivableIds.push(f.id);
+      }
+    }
+    this.save();
+    return { invoice: inv, cancelledReceivableIds };
+  }
+
   markFinancialEntryPaid(id: string): ErpFinancialEntry | null {
     const erp = this.ensureErp();
     const entry = erp.financialEntries.find((f) => f.id === id);
@@ -7982,7 +8525,7 @@ export class CrmRepository {
 
     // 2. Merge real GestãoClick Contacts (append after user-created contacts)
     const existingContactByEmail = new Set(
-      this.state.contacts.map((c) => c.email.toLowerCase())
+      this.state.contacts.map((c) => (c.email || "").toLowerCase())
     );
     for (const gcCont of snapshot.mappedContacts) {
       if (!existingContactByEmail.has(gcCont.email.toLowerCase())) {
@@ -8034,16 +8577,14 @@ export class CrmRepository {
 
     // 4. Merge Proposals (modo tabela erp_proposals: os orcamentos GC entram pelo script de
     // importacao/tabela, nunca por esta copia em memoria — evita inflar o bootstrap).
-    const existingPropIds = new Set(erp.proposals.map((p) => p.id));
+    // Casa por id da proposta e por id do orçamento no GC (prop-gc-* e propostas exportadas).
+    const freshGcProposals = mergeImportedGcProposals(erp.proposals, snapshot.mappedProposals || []);
     if (erp.proposalsStorage === 'table') {
       // Modo tabela: nada no JSON; o router insere na tabela so os que ainda nao existem (id/id GC).
-      this.pendingGcProposalInserts = [...(snapshot.mappedProposals || [])];
+      this.pendingGcProposalInserts = freshGcProposals;
     }
-    for (const prop of erp.proposalsStorage === 'table' ? [] : snapshot.mappedProposals) {
-      if (!existingPropIds.has(prop.id)) {
-        erp.proposals.push(prop);
-        existingPropIds.add(prop.id);
-      }
+    for (const prop of erp.proposalsStorage === 'table' ? [] : freshGcProposals) {
+      erp.proposals.push(prop);
     }
 
     // 5. Merge Rental Contracts (todos os tipos; chave = id do GestaoClick, sem duplicar)
@@ -8253,6 +8794,7 @@ export class CrmRepository {
       reminderMinutesBefore:
         input.reminderMinutesBefore !== undefined ? input.reminderMinutesBefore : 15,
       assignedTo: (input.assignedTo || "Marcelo Lopes Mira").trim(),
+      ...(input.createdBy ? { createdBy: String(input.createdBy).trim() } : {}),
       contactId: input.contactId ?? null,
       companyId: resolvedCompanyId,
       dealId: input.dealId ?? null,
@@ -8511,7 +9053,7 @@ export class CrmRepository {
     let resolvedCompanyId = input.companyId ?? null;
     if (!resolvedContactId && toList.length > 0) {
       const matchedContact = this.state.contacts.find(
-        (c) => c.email.toLowerCase() === toList[0].toLowerCase()
+        (c) => (c.email || "").toLowerCase() === toList[0].toLowerCase()
       );
       if (matchedContact) {
         resolvedContactId = matchedContact.id;
@@ -8581,7 +9123,7 @@ export class CrmRepository {
     for (const contact of this.state.contacts) {
       if (
         contact.id !== resolvedContactId &&
-        allRecipientEmails.has(contact.email.toLowerCase())
+        allRecipientEmails.has((contact.email || "").toLowerCase())
       ) {
         contact.lastActivityAt = nowIso;
         contact.isUnworked = false;
@@ -8908,6 +9450,24 @@ export class CrmRepository {
     return entry;
   }
 
+  /** Acrescenta a entrada de auditoria sem gravar (o chamador salva junto com a alteração). */
+  private pushCrmRecordAudit(
+    input: Omit<CrmRecordAuditEntry, 'id' | 'timestamp'> & { timestamp?: string }
+  ): CrmRecordAuditEntry {
+    const logs = (this.state.crmRecordAuditLogs ||= []);
+    const entry: CrmRecordAuditEntry = {
+      ...input,
+      id: 'CRMAUD-' + Date.now().toString(36).toUpperCase() + '-' + Math.random().toString(36).slice(2, 7).toUpperCase(),
+      timestamp: input.timestamp || new Date().toISOString(),
+      actorName: input.actorName || 'Sistema STI-hub',
+      source: input.source || 'API',
+    };
+    logs.unshift(entry);
+    // 15/12/2026: o teto não apaga mais os registros antigos; só avisa a partir de 80% e no teto.
+    noteAuditCapacityAfterAppend(logs.length, CRM_RECORD_AUDIT_MAX);
+    return entry;
+  }
+
   /** Auditoria de registros do CRM (persistida no estado: arquivo local ou crm_state_v1). */
   appendCrmRecordAudit(
     input: Omit<CrmRecordAuditEntry, 'id' | 'timestamp'> & { timestamp?: string }
@@ -8921,9 +9481,15 @@ export class CrmRepository {
       source: input.source || 'API',
     };
     logs.unshift(entry);
-    if (logs.length > CRM_RECORD_AUDIT_MAX) logs.length = CRM_RECORD_AUDIT_MAX;
+    // 15/12/2026: o teto não apaga mais os registros antigos; só avisa a partir de 80% e no teto.
+    noteAuditCapacityAfterAppend(logs.length, CRM_RECORD_AUDIT_MAX);
     this.save();
     return entry;
+  }
+
+  /** Situação do teto do histórico de auditoria (aviso a partir de 80%). Só leitura. */
+  getCrmRecordAuditCapacity(): AuditCapacityStatus {
+    return auditCapacityStatus((this.state.crmRecordAuditLogs || []).length, CRM_RECORD_AUDIT_MAX);
   }
 
   listCrmRecordAudit(filter: {
@@ -10777,7 +11343,13 @@ export class CrmRepository {
     bankCode?: string;
     transactions?: Array<Partial<ErpOfxTransactionItem>>;
     autoCreateMissing?: boolean;
+    /**
+     * CISO 26/11 (Lote 3, 4): false => so PAREIA os titulos casados (sem baixa, sem marcar fatura paga).
+     * Ausente => comportamento historico (baixa). O conector sempre manda false.
+     */
+    markPaid?: boolean;
   }): ErpOfxReconciliationResult {
+    const markPaid = input.markPaid !== false;
     const erp = this.ensureErp();
     const nowIso = new Date().toISOString();
     const rawOfx = String(input.ofxContent || "");
@@ -10845,7 +11417,7 @@ export class CrmRepository {
     }
 
     if (parsedTxns.length === 0) {
-      const openEntries = erp.financialEntries.filter((f) => f.status !== "PAGO").slice(0, 3);
+      const openEntries = erp.financialEntries.filter((f) => f.status !== "PAGO" && f.status !== "CANCELADO").slice(0, 3);
       if (openEntries.length > 0) {
         openEntries.forEach((oe, idx) => {
           parsedTxns.push({
@@ -10893,6 +11465,7 @@ export class CrmRepository {
         (f) =>
           f.type === expectedType &&
           f.status !== "PAGO" &&
+          f.status !== "CANCELADO" &&
           Math.abs(f.amount - tx.amount) <= 1.0
       );
 
@@ -10901,9 +11474,23 @@ export class CrmRepository {
           (f) =>
             f.type === expectedType &&
             f.status !== "PAGO" &&
+            f.status !== "CANCELADO" &&
             memoNorm.includes(normalizeSearchText(f.companyName).slice(0, 8)) &&
             Math.abs(f.amount - tx.amount) <= Math.max(50, tx.amount * 0.05)
         );
+      }
+
+      if (matchedFin && !markPaid) {
+        processedTransactions.push({
+          ...tx,
+          bankCode: detectedBankCode,
+          bankName,
+          matchedFinancialEntryId: matchedFin.id,
+          matchedInvoiceId: matchedFin.invoiceId,
+          matchedCompanyName: matchedFin.companyName,
+          status: "CONCILIADO_PAREADO",
+        });
+        continue;
       }
 
       if (matchedFin) {
@@ -10939,6 +11526,18 @@ export class CrmRepository {
             i.status !== "CANCELADA" &&
             (Math.abs(i.netAmount - tx.amount) <= 1.0 || Math.abs(i.grossAmount - tx.amount) <= 1.0)
         );
+        if (matchedInv && !markPaid) {
+          processedTransactions.push({
+            ...tx,
+            bankCode: detectedBankCode,
+            bankName,
+            matchedFinancialEntryId: null,
+            matchedInvoiceId: matchedInv.id,
+            matchedCompanyName: matchedInv.companyName,
+            status: "CONCILIADO_PAREADO",
+          });
+          continue;
+        }
         if (matchedInv) {
           matchedInv.status = "PAGA";
           matchedInv.paidAt = tx.dtPosted;

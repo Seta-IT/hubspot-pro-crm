@@ -4,7 +4,8 @@ import { CannotDeleteModal } from './CannotDeleteModal';
 import ContactFieldSelect from './ContactFieldSelect';
 import { CONTACT_DEPARTMENT_KIND, CONTACT_POSITION_KIND } from '../lib/contact-field-lists';
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
+import { attachCompaniesToContacts } from '../lib/contacts-pages';
 import {
   Users,
   Building2,
@@ -33,6 +34,8 @@ import CrmRecordEmailSection, { CrmEmailComposerModal } from './email/CrmRecordE
 import AssocRecordCard from './AssocRecordCard';
 import { enrichmentFeedbackMessage } from '../lib/contact-record';
 import HubSpotTasksQueueView from './HubSpotTasksQueueView';
+import CompaniesListView from './company-record/CompaniesListView';
+import ContactsListView from './ContactsListView';
 import { displayContactEmail, contactEmailForRead } from '../../modules/data-health/invented-contact-email';
 import {
   BUYING_ROLE_OPTIONS,
@@ -130,15 +133,32 @@ interface ContactsCompaniesTabProps {
   canSendContactEmail?: boolean;
   canSendCompanyEmail?: boolean;
   onRefreshList?: (sub: 'CONTACTS' | 'COMPANIES') => Promise<boolean | void> | void;
+  /** Perf 15/12: muda quando a listagem de contatos deve ser relida do servidor (sem baixar todos). */
+  contactsRefreshKey?: string | number;
   initialCompanyDetailId?: string | null;
   onClearInitialCompanyDetail?: () => void;
   onOpenDeal?: (id: string) => void;
   /** Abre a página completa do contato (nome/linha/Ficha 360°). Sem ela, abre o drawer. */
   onOpenContactRecord?: (id: string) => void;
+  /** Abre a página completa da empresa (nome na lista, no contato e nos cards). Sem ela, abre o drawer. */
+  onOpenCompanyRecord?: (id: string) => void;
+  /** Muda quando a base de empresas muda (a lista paginada recarrega). */
+  companiesRefreshKey?: unknown;
   canViewContacts?: boolean;
   canViewCompanies?: boolean;
   canViewDeals?: boolean;
   onShowToast?: (msg: string) => void;
+  /** RBAC (crm.contacts / crm.companies): ações em massa das listas. */
+  canEditContacts?: boolean;
+  canDeleteContacts?: boolean;
+  canEditCompanies?: boolean;
+  canDeleteCompanies?: boolean;
+  /** Alçada "Exportar dados" do CRM. */
+  canExportCrm?: boolean;
+  /** Usuários ativos (Atribuir proprietário em massa). */
+  ownerOptions?: Array<{ id: string; name: string }>;
+  /** Id/e-mail da sessão: visualizações salvas por usuário. */
+  listUserKey?: string | null;
 }
 
 export default function ContactsCompaniesTab({
@@ -166,15 +186,28 @@ export default function ContactsCompaniesTab({
   canSendContactEmail = false,
   canSendCompanyEmail = false,
   onRefreshList,
+  contactsRefreshKey,
   initialCompanyDetailId,
   onClearInitialCompanyDetail,
   onOpenDeal,
   onOpenContactRecord,
+  onOpenCompanyRecord,
+  companiesRefreshKey,
   canViewContacts = false,
   canViewCompanies = false,
   canViewDeals = false,
   onShowToast,
+  canEditContacts = false,
+  canDeleteContacts = false,
+  canEditCompanies = false,
+  canDeleteCompanies = false,
+  canExportCrm = false,
+  ownerOptions = [],
+  listUserKey = null,
 }: ContactsCompaniesTabProps) {
+  // Lista de Contatos no padrão das listas do CRM (visualizações, colunas, ações em massa).
+  // Sem a página completa do contato (onOpenContactRecord), segue a lista antiga.
+  const useContactsListView = Boolean(onOpenContactRecord);
   const [subView, setSubView] = useState<'CONTACTS' | 'COMPANIES' | 'TASKS'>(initialSubView || 'CONTACTS');
   const [refreshingList, setRefreshingList] = useState(false);
   const [cannotDeleteText, setCannotDeleteText] = useState<string | null>(null);
@@ -277,6 +310,71 @@ export default function ContactsCompaniesTab({
   const [savingContact, setSavingContact] = useState(false);
   const [newlySavedContactIds, setNewlySavedContactIds] = useState<string[]>([]);
 
+  // CCE-2: a lista de Contatos vem paginada de GET /api/contacts (busca, filtros, ordenação e
+  // contagem no servidor). A empresa é resolvida pelo mapa de empresas (não vem mais embutida).
+  const CONTACTS_LIST_PAGE_SIZE = 50;
+  const [contactsPage, setContactsPage] = useState(1);
+  const [serverContacts, setServerContacts] = useState<{ rows: EnrichedContactItem[]; total: number; allTotal: number } | null>(null);
+  const [contactsListLoading, setContactsListLoading] = useState(true);
+  const [contactsListError, setContactsListError] = useState(false);
+  const contactsListSeq = useRef(0);
+  // Revisão Nova: ao trocar filtro/busca, volta para a página 1 antes de buscar (ajuste durante o render).
+  const contactsFilterKey = `${searchQuery.trim()}|${stageFilter}|${buyingRoleFilter}|${minScoreFilter}|${activeSegment}`;
+  const [prevContactsFilterKey, setPrevContactsFilterKey] = useState(contactsFilterKey);
+  if (prevContactsFilterKey !== contactsFilterKey) {
+    setPrevContactsFilterKey(contactsFilterKey);
+    setContactsPage(1);
+  }
+  const loadContactsPage = useCallback(async () => {
+    if (useContactsListView) {
+      setContactsListLoading(false);
+      return;
+    }
+    const my = ++contactsListSeq.current;
+    const q = new URLSearchParams();
+    q.set('limit', String(CONTACTS_LIST_PAGE_SIZE));
+    q.set('offset', String((contactsPage - 1) * CONTACTS_LIST_PAGE_SIZE));
+    // Revisão Nova: mais recentes primeiro, para o contato novo aparecer no topo.
+    q.set('sort', 'recent');
+    if (searchQuery.trim()) q.set('search', searchQuery.trim());
+    if (stageFilter !== 'ALL') q.set('lifecycleStage', stageFilter);
+    if (buyingRoleFilter !== 'ALL') q.set('buyingRole', buyingRoleFilter);
+    if (minScoreFilter > 0) q.set('minScore', String(minScoreFilter));
+    if (activeSegment !== 'ALL') q.set('segment', activeSegment);
+    setContactsListLoading(true);
+    try {
+      const [res, allRes] = await Promise.all([
+        fetch(`/api/contacts?${q.toString()}`, { cache: 'no-store' }),
+        fetch('/api/contacts?limit=1&offset=0', { cache: 'no-store' }),
+      ]);
+      if (my !== contactsListSeq.current) return; // resposta fora de ordem
+      if (!res.ok) {
+        setContactsListError(true);
+        return;
+      }
+      const json = await res.json().catch(() => null);
+      const allJson = allRes.ok ? await allRes.json().catch(() => null) : null;
+      if (my !== contactsListSeq.current) return;
+      if (!json || !Array.isArray(json.data)) {
+        setContactsListError(true);
+        return;
+      }
+      const rows = attachCompaniesToContacts(json.data as EnrichedContactItem[], companies) as EnrichedContactItem[];
+      setServerContacts({ rows, total: typeof json.total === 'number' ? json.total : rows.length, allTotal: typeof allJson?.total === 'number' ? allJson.total : contacts.length });
+      setContactsListError(false);
+    } catch {
+      if (my === contactsListSeq.current) setContactsListError(true);
+    } finally {
+      if (my === contactsListSeq.current) setContactsListLoading(false);
+    }
+    // Revisão Nova: depende da quantidade de contatos, não do array inteiro.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [contactsPage, contactsFilterKey, companies, contacts.length, useContactsListView]);
+  useEffect(() => {
+    const t = setTimeout(() => void loadContactsPage(), 250);
+    return () => clearTimeout(t);
+  }, [loadContactsPage]);
+
   const [showNewCompanyModal, setShowNewCompanyModal] = useState(false);
   const [gestaoClickModalCompany, setGestaoClickModalCompany] = useState<EnrichedCompanyItem | null>(null);
   const [gestaoClickModalMode, setGestaoClickModalMode] = useState<'VIEW' | 'EDIT'>('EDIT');
@@ -378,6 +476,14 @@ export default function ContactsCompaniesTab({
     setConfirmCompanyDelete(false);
     setEnrichmentFeedback(null);
     fetchCompanyDetail(id);
+  };
+
+  const openCompanyView = (id: string) => {
+    if (onOpenCompanyRecord && canViewCompanies) {
+      onOpenCompanyRecord(id);
+      return;
+    }
+    handleSelectCompany(id);
   };
 
   const handleSaveCompanyEdit = async (e: React.FormEvent) => {
@@ -637,6 +743,19 @@ export default function ContactsCompaniesTab({
       return 0;
     });
 
+  // Linhas exibidas: página do servidor quando carregada; senão, filtro local (compatibilidade).
+  const displayedContacts = (serverContacts ? serverContacts.rows : filteredContacts).slice().sort((a, b) => {
+    const aNewIdx = newlySavedContactIds.indexOf(a.id);
+    const bNewIdx = newlySavedContactIds.indexOf(b.id);
+    if (aNewIdx !== -1 && bNewIdx === -1) return -1;
+    if (bNewIdx !== -1 && aNewIdx === -1) return 1;
+    if (aNewIdx !== -1 && bNewIdx !== -1) return aNewIdx - bNewIdx;
+    return 0;
+  });
+  const displayedContactsTotal = serverContacts ? serverContacts.total : filteredContacts.length;
+  const allContactsTotal = serverContacts ? serverContacts.allTotal : contacts.length;
+  const contactsPageCount = Math.max(1, Math.ceil(displayedContactsTotal / CONTACTS_LIST_PAGE_SIZE));
+
   const filteredCompanies = companies.filter((comp) => {
     if (activeSegment === 'MARCELO') {
       const ow = normalizeSearch(comp.ownerName || (comp.customProperties?.accountExecutive as string));
@@ -689,68 +808,12 @@ export default function ContactsCompaniesTab({
     return true;
   });
 
-  return (
-    <div className="space-y-4">
-      {/* ====================================================================
-          HUBSPOT CRM OBJECT INDEX HEADER & SAVED VIEWS BAR
-      ==================================================================== */}
-      <div className="bg-white rounded-[6px] border border-[#cbd6e2] shadow-2xs overflow-hidden">
-        {/* Top Row: Object Type Switcher + Primary HubSpot Actions */}
-        <div className="px-5 py-3.5 border-b border-[#cbd6e2] flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-          <div className="flex flex-wrap items-center gap-3">
-            <div className="inline-flex rounded-[4px] bg-[#eaf0f6] p-0.5 border border-[#cbd6e2]">
-              <button
-                type="button"
-                onClick={() => { setSubView("CONTACTS"); onSubViewChange?.("CONTACTS"); }}
-                className={`inline-flex items-center gap-2 px-3.5 py-1.5 rounded-[3px] text-xs font-semibold transition cursor-pointer ${
-                  subView === "CONTACTS"
-                    ? "bg-white text-[#33475b] shadow-2xs border border-[#cbd6e2]"
-                    : "text-[#516f90] hover:text-[#33475b]"
-                }`}
-              >
-                <Users className="w-3.5 h-3.5 text-[#0091ae]" />
-                Contatos ({contacts.length})
-              </button>
-              <button
-                type="button"
-                onClick={() => { setSubView("COMPANIES"); onSubViewChange?.("COMPANIES"); }}
-                className={`inline-flex items-center gap-2 px-3.5 py-1.5 rounded-[3px] text-xs font-semibold transition cursor-pointer ${
-                  subView === "COMPANIES"
-                    ? "bg-white text-[#33475b] shadow-2xs border border-[#cbd6e2]"
-                    : "text-[#516f90] hover:text-[#33475b]"
-                }`}
-              >
-                <Building2 className="w-3.5 h-3.5 text-[#0091ae]" />
-                Empresas B2B ({companies.length})
-              </button>
-              <button
-                type="button"
-                onClick={() => { setSubView("TASKS"); onSubViewChange?.("TASKS"); }}
-                className={`inline-flex items-center gap-2 px-3.5 py-1.5 rounded-[3px] text-xs font-semibold transition cursor-pointer ${
-                  subView === "TASKS"
-                    ? "bg-white text-[#33475b] shadow-2xs border border-[#cbd6e2]"
-                    : "text-[#516f90] hover:text-[#33475b]"
-                }`}
-              >
-                <CheckSquare className="w-3.5 h-3.5 text-accent" />
-                Tarefas &amp; Follow-up STI HUB CRM
-              </button>
-            </div>
-            <span className="text-xs text-[#516f90]">
-              Exibindo{" "}
-              <strong className="text-[#33475b]">
-                {subView === "CONTACTS" ? filteredContacts.length : filteredCompanies.length}
-              </strong>{" "}
-              de{" "}
-              <strong className="text-[#33475b]">
-                {subView === "CONTACTS" ? contacts.length : companies.length}
-              </strong>{" "}
-              registros sincronizados (STI HUB CRM + STI HUB ERP)
-            </span>
-          </div>
 
-          <div className="flex flex-wrap items-center gap-2">
-            {onRefreshList && subView !== 'TASKS' && (
+  // Ações do cabeçalho da página (Atualizar, Enriquecer Base IA): no topo do card antigo (Tarefas e
+  // listas legadas) ou à direita do título "Contatos ▾"/"Empresas ▾" das listas novas.
+  const refreshButton = (
+    <>
+      {onRefreshList && subView !== 'TASKS' && (
               <ListRefreshButton
                 listing={subView === 'COMPANIES' ? 'companies' : 'contacts'}
                 loading={refreshingList}
@@ -765,7 +828,10 @@ export default function ContactsCompaniesTab({
                 }}
               />
             )}
-            <button
+    </>
+  );
+  const enrichButton = (
+    <button
               type="button"
               disabled={batchEnriching}
               onClick={handleBatchEnrich}
@@ -774,7 +840,48 @@ export default function ContactsCompaniesTab({
               <Sparkles className="w-3.5 h-3.5 text-[#0091ae]" />
               {batchEnriching ? "Enriquecendo..." : "Enriquecer Base IA"}
             </button>
+  );
+  const inListMode = (subView === 'CONTACTS' && useContactsListView) || (subView === 'COMPANIES' && Boolean(onOpenCompanyRecord));
+  const listHeaderActions = (
+    <>
+      {refreshButton}
+      {enrichButton}
+    </>
+  );
+  return (
+    <div className="space-y-4">
+      {/* ====================================================================
+          HUBSPOT CRM OBJECT INDEX HEADER & SAVED VIEWS BAR
+      ==================================================================== */}
+      {!inListMode && (
+      <div className="bg-white rounded-[6px] border border-[#cbd6e2] shadow-2xs overflow-hidden">
+        {/* Top Row: Object Type Switcher + Primary HubSpot Actions */}
+        <div className="px-5 py-3.5 border-b border-[#cbd6e2] flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-3">
+            {/* Cada objeto tem a sua página no menu lateral (Contatos, Empresas, Tarefas): sem abas de troca aqui. */}
+            <h1 className="text-[20px] leading-none font-semibold text-[#33475b]" data-testid="crm-object-page-title">
+              {subView === 'COMPANIES' ? 'Empresas' : subView === 'TASKS' ? 'Tarefas & Follow-up' : 'Contatos'}
+            </h1>
+            {!(subView === 'COMPANIES' && onOpenCompanyRecord) && !(subView === 'CONTACTS' && useContactsListView) && (
+            <span className="text-xs text-[#516f90]">
+              Exibindo{" "}
+              <strong className="text-[#33475b]">
+                {subView === "CONTACTS" ? displayedContactsTotal : filteredCompanies.length}
+              </strong>{" "}
+              de{" "}
+              <strong className="text-[#33475b]">
+                {subView === "CONTACTS" ? allContactsTotal : companies.length}
+              </strong>{" "}
+              registros sincronizados (STI HUB CRM + STI HUB ERP)
+            </span>
+            )}
+          </div>
 
+          <div className="flex flex-wrap items-center gap-2">
+            {refreshButton}
+            {enrichButton}
+
+            {!(subView === 'COMPANIES' && onOpenCompanyRecord) && (
             <button
               type="button"
               onClick={() => {
@@ -786,6 +893,7 @@ export default function ContactsCompaniesTab({
               <Plus className="w-3.5 h-3.5 text-[#0091ae]" />
               Criar Empresa
             </button>
+            )}
 
             <button
               type="button"
@@ -799,10 +907,10 @@ export default function ContactsCompaniesTab({
         </div>
 
         {/* HubSpot Index Saved Views Tabs (Active Lists) */}
-        {(subView === "CONTACTS" || subView === "COMPANIES") && (
+        {subView === "CONTACTS" && !useContactsListView && (
           <div className="px-5 bg-white border-b border-[#cbd6e2] flex flex-wrap items-center gap-1">
             {[
-              { id: "ALL", label: subView === "CONTACTS" ? `Todos os Contatos (${contacts.length})` : `Todas as Empresas (${companies.length})` },
+              { id: "ALL", label: subView === "CONTACTS" ? `Todos os Contatos (${allContactsTotal})` : `Todas as Empresas (${companies.length})` },
               { id: "MARCELO", label: "Minha Carteira — Marcelo Mira" },
               { id: "EVELYN", label: "Carteira — Evelyn Ternero" },
               { id: "GESTAOCLICK", label: "Sincronizados STI HUB ERP" },
@@ -848,11 +956,53 @@ export default function ContactsCompaniesTab({
         )}
 
       </div>
+      )}
 
-      {subView === 'CONTACTS' && (
+      {inListMode && enrichmentFeedback && (
+        <div className="p-3 rounded-[4px] bg-[#e5f8f6] border border-[#00bda5] flex items-center justify-between gap-2 text-xs text-[#007a6c] font-semibold" data-testid="crm-list-enrich-feedback">
+          <span>{enrichmentFeedback}</span>
+          <button type="button" onClick={() => setEnrichmentFeedback(null)} aria-label="Fechar aviso" className="text-[#007a6c] hover:text-[#33475b] cursor-pointer">
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
+
+      {subView === 'CONTACTS' && useContactsListView && (
+        <ContactsListView
+          companies={companies}
+          onOpenContact={openContactView}
+          onOpenCompany={openCompanyView}
+          canViewCompanies={canViewCompanies}
+          canCreateContact
+          onCreateContact={() => setShowNewContactModal(true)}
+          canEditContacts={canEditContacts}
+          canDeleteContacts={canDeleteContacts}
+          canExport={canExportCrm}
+          ownerOptions={ownerOptions}
+          userKey={listUserKey}
+          refreshKey={contactsRefreshKey ?? contacts.length}
+          onBulkChanged={() => {
+            void onRefreshList?.('CONTACTS');
+          }}
+          onShowToast={onShowToast}
+          headerActions={listHeaderActions}
+        />
+      )}
+
+      {subView === 'CONTACTS' && !useContactsListView && (
         <>
+          {/* Revisão Nova: mensagens de carregando, erro e lista vazia. */}
+          {contactsListLoading && !serverContacts && (
+            <div data-testid="contacts-list-loading" className="px-4 py-3 text-xs text-[#516f90]">Carregando contatos…</div>
+          )}
+          {contactsListError && (
+            <div role="alert" data-testid="contacts-list-error" className="px-4 py-3 text-xs font-semibold text-rose-700">Não foi possível carregar a lista de contatos. Tente atualizar.</div>
+          )}
+          {serverContacts && !contactsListLoading && !contactsListError && displayedContacts.length === 0 && (
+            <div data-testid="contacts-list-empty" className="px-4 py-6 text-center text-xs text-[#516f90]">Nenhum contato encontrado.</div>
+          )}
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5 lg:hidden">
-            {filteredContacts.map((contact) => {
+            {displayedContacts.map((contact) => {
               const scoreStyle = getScoreColorClasses(contact.leadScore);
               const isEnriching = enrichingId === contact.id;
               return (
@@ -940,7 +1090,7 @@ export default function ContactsCompaniesTab({
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200/80 text-xs">
-                {filteredContacts.map((contact) => {
+                {displayedContacts.map((contact) => {
                   const scoreStyle = getScoreColorClasses(contact.leadScore);
                   const isEnriching = enrichingId === contact.id;
 
@@ -986,7 +1136,21 @@ export default function ContactsCompaniesTab({
                       <td className="py-3.5 px-4">
                         {contact.company ? (
                           <div>
-                            <div className="font-semibold text-slate-800">{contact.company.name}</div>
+                            {canViewCompanies && onOpenCompanyRecord ? (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  openCompanyView(contact.company!.id);
+                                }}
+                                className="font-semibold text-[#0091ae] hover:underline text-left cursor-pointer"
+                                data-testid="contacts-row-company"
+                              >
+                                {contact.company.name}
+                              </button>
+                            ) : (
+                              <div className="font-semibold text-slate-800">{contact.company.name}</div>
+                            )}
                             <div className="text-[11px] text-slate-400">
                               {contact.company.industry || contact.company.domain}
                             </div>
@@ -1111,10 +1275,51 @@ export default function ContactsCompaniesTab({
             </table>
           </div>
         </div>
+        {serverContacts && (
+          <div className="flex items-center justify-between gap-3 px-1 text-xs text-[#516f90]" data-testid="contacts-pagination">
+            <span>
+              {displayedContactsTotal === 0
+                ? '0 contatos'
+                : `${(contactsPage - 1) * CONTACTS_LIST_PAGE_SIZE + 1}–${Math.min(contactsPage * CONTACTS_LIST_PAGE_SIZE, displayedContactsTotal)} de ${displayedContactsTotal} contatos`}
+            </span>
+            <div className="flex items-center gap-2">
+              <button type="button" disabled={contactsPage <= 1} onClick={() => setContactsPage((p) => Math.max(1, p - 1))} className="px-2.5 py-1 rounded-md border border-[#cbd6e2] bg-white font-semibold disabled:opacity-40 cursor-pointer">
+                Anterior
+              </button>
+              <span>Página {contactsPage} de {contactsPageCount}</span>
+              <button type="button" disabled={contactsPage >= contactsPageCount} onClick={() => setContactsPage((p) => Math.min(contactsPageCount, p + 1))} className="px-2.5 py-1 rounded-md border border-[#cbd6e2] bg-white font-semibold disabled:opacity-40 cursor-pointer">
+                Próxima
+              </button>
+            </div>
+          </div>
+        )}
         </>
       )}
 
-      {subView === 'COMPANIES' && (
+      {subView === 'COMPANIES' && onOpenCompanyRecord && (
+        <CompaniesListView
+          onOpenCompany={openCompanyView}
+          onOpenContact={openContactView}
+          canViewContacts={canViewContacts}
+          canCreateCompany
+          onCreateCompany={() => {
+            setGestaoClickModalCompany(null);
+            setShowNewCompanyModal(true);
+          }}
+          refreshKey={companiesRefreshKey ?? companies}
+          onShowToast={onShowToast}
+          canEditCompanies={canEditCompanies}
+          canDeleteCompanies={canDeleteCompanies}
+          ownerOptions={ownerOptions}
+          userKey={listUserKey}
+          onBulkChanged={() => {
+            void onRefreshList?.('COMPANIES');
+          }}
+          headerActions={listHeaderActions}
+        />
+      )}
+
+      {subView === 'COMPANIES' && !onOpenCompanyRecord && (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
           {filteredCompanies.map((company) => (
             <div
@@ -1292,6 +1497,10 @@ export default function ContactsCompaniesTab({
           onOpenCompany={(id) => {
             setSelectedContactId(null);
             setContactDetail(null);
+            if (onOpenCompanyRecord && canViewCompanies) {
+              onOpenCompanyRecord(id);
+              return;
+            }
             setSubView('COMPANIES');
             setSelectedCompanyId(id);
             fetchCompanyDetail(id);
@@ -1660,7 +1869,7 @@ export default function ContactsCompaniesTab({
                   {/* HUBSPOT TASKS & FOLLOW-UPS FOR THIS COMPANY */}
                   <HubSpotRecordTasksSection
                     companyId={companyDetail.id}
-                    defaultAssignee={editCompOwner || "Marcelo Lopes Mira"}
+                    defaultAssignee={companyDetail.ownerName || undefined}
                     initialTasks={companyDetail.tasks}
                     onTasksChanged={() => {
                       if (selectedCompanyId) fetchCompanyDetail(selectedCompanyId);
@@ -1673,7 +1882,7 @@ export default function ContactsCompaniesTab({
                     <h4 className="text-xs font-semibold uppercase tracking-wider text-slate-500">
                       Contatos Vinculados ({companyDetail.contacts?.length || 0})
                     </h4>
-                    {companyDetail.contacts?.length === 0 ? (
+                    {!companyDetail.contacts?.length ? (
                       <p className="text-xs text-slate-400">Nenhum executivo vinculado a esta empresa.</p>
                     ) : (
                       <div className="space-y-2">
@@ -1712,7 +1921,8 @@ export default function ContactsCompaniesTab({
                     <h4 className="text-xs font-semibold uppercase tracking-wider text-slate-500">
                       Negócios no Pipeline ({companyDetail.deals?.length || 0})
                     </h4>
-                    {companyDetail.deals?.length === 0 ? (
+                    {/* Versão mínima (empresa fora da carteira, só cadastro): sem a lista de negócios. */}
+                    {!companyDetail.deals?.length ? (
                       <p className="text-xs text-slate-400">Nenhum negócio vinculado a esta empresa.</p>
                     ) : (
                       <div className="space-y-2">

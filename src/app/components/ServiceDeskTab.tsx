@@ -2,6 +2,17 @@
 
 import ListRefreshButton from './ListRefreshButton';
 import { isSetaDeskFinancePipeline } from '../../db/setadesk-attachment-storage';
+import {
+  SETA_NOC_QUEUES,
+  SETADESK_FIN_DEFAULT_QUEUE,
+  queuesForPipeline,
+  setaNocQueueLabel,
+  sidebarQueueLabel,
+  sidebarQueuesForPipeline,
+  ticketMatchesQueue,
+  ticketQueueLabel,
+  visibleQueuesForPipeline,
+} from '../lib/setadesk-queues';
 import { computeRealtimeTicketSla, computeRealtimeTicketsAndKpis } from '../../modules/setadesk/sla';
 import { buildTicketThread, type TicketThreadEmail } from '../../modules/setadesk/ticket-thread';
 import { contactEmailForRead, displayContactEmail } from '../../modules/data-health/invented-contact-email';
@@ -51,12 +62,19 @@ import {
   TicketStatus,
 } from '../../db/types';
 import { formatDateTimeBR, formatRelativeDays } from './ui-helpers';
-import { displayTicketCommentBody, displayTicketCompanyCnpj, displayTicketDescription, displayTicketSubject, looksLikeCnpjOrAccountQuery, normalizeTicketSearchText, ticketMatchesSearch } from '../lib/setadesk-ticket-search';
+import { displayTicketCommentBody, displayTicketCompanyCnpj, displayTicketDescription, displayTicketSubject, looksLikeCnpjOrAccountQuery, ticketMatchesSearch } from '../lib/setadesk-ticket-search';
 
 /** E1: tamanho da pagina das listas de chamados na tela. */
 const TICKET_LIST_PAGE_SIZE = 50;
 import ClientEmailComposerModal, { ClientEmailInitialPayload } from './ClientEmailComposerModal';
 import DataHealthTab from './DataHealthTab';
+import ServiceDeskTrashDialog from './ServiceDeskTrashDialog';
+import {
+  TICKET_TRASH_BUTTON_LABEL,
+  TICKET_TRASH_BUTTON_TITLE,
+  TICKET_TRASH_SIDEBAR_LABEL,
+  ticketTrashConfirmText,
+} from '../lib/setadesk-trash-copy';
 import { ShieldCheck } from 'lucide-react';
 
 export type TicketsViewMode =
@@ -100,13 +118,7 @@ export interface ServiceDeskKpis {
   avgCsat: number;
 }
 
-export const SETA_NOC_QUEUES = [
-  'NOC N1 - Triagem & Monitoramento Zabbix',
-  'NOC N2 - Voz SIP, PABX IP & SD-WAN',
-  'NOC N3 - Engenharia Core & Entroncamento E1',
-  'Field Service - RMA & Substituição de Locação',
-  'Financeiro & Faturamento Telecom',
-] as const;
+export { SETA_NOC_QUEUES, SETADESK_FIN_DEFAULT_QUEUE, setaNocQueueLabel } from '../lib/setadesk-queues';
 
 interface ServiceDeskTabProps {
   tickets: EnrichedServiceTicket[];
@@ -139,7 +151,8 @@ interface ServiceDeskTabProps {
     ticketIdOrKey: string,
     patch: Partial<ServiceTicket>
   ) => Promise<void>;
-  onDeleteTicket?: (ticketIdOrKey: string) => Promise<void>;
+  /** Manda o chamado para a lixeira (soft delete; reason opcional). Nao apaga. */
+  onDeleteTicket?: (ticketIdOrKey: string, reason?: string) => Promise<void>;
   onCreateOsFromTicket?: (
     ticketIdOrKey: string,
     payload?: { technicianName?: string; description?: string }
@@ -281,6 +294,7 @@ export default function ServiceDeskTab({
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [chamadosMobileDrawerOpen, setChamadosMobileDrawerOpen] = useState(false);
   const [linkedOsOnlyFilter, setLinkedOsOnlyFilter] = useState(false);
+  const [trashOpen, setTrashOpen] = useState(false);
   const [queuesAccordionOpen, setQueuesAccordionOpen] = useState(true);
 
   useEffect(() => {
@@ -483,14 +497,24 @@ export default function ServiceDeskTab({
     () => computeRealtimeTicketsAndKpis(pipelineTickets, new Date(nowMs)).kpis,
     [pipelineTickets, nowMs]
   );
-  const allQueues = Array.from(
-    new Set([
-      ...(pipelineFilter === 'pl-fin' ? [] : SETA_NOC_QUEUES),
-      ...pipelineTickets.map((t) => t.assignee).filter(Boolean),
-    ])
+  const allQueues = useMemo(
+    () => visibleQueuesForPipeline(pipelineFilter, pipelineTickets),
+    [pipelineFilter, pipelineTickets]
   );
+  const formQueues = useMemo(() => {
+    const official = queuesForPipeline(newPipelineId || (pipelineFilter !== 'ALL' ? pipelineFilter : 'pl-tec'));
+    if (official.length === 0) return [SETADESK_FIN_DEFAULT_QUEUE];
+    return official;
+  }, [newPipelineId, pipelineFilter]);
 
-  const normTicketStr = (v: unknown) => normalizeTicketSearchText(v);
+  useEffect(() => {
+    if (queueFilter === 'ALL') return;
+    if (!allQueues.includes(queueFilter)) setQueueFilter('ALL');
+  }, [pipelineFilter, allQueues, queueFilter]);
+
+  useEffect(() => {
+    if (!formQueues.includes(newAssignee)) setNewAssignee(formQueues[0]);
+  }, [formQueues, newAssignee]);
 
   const sensitiveSearch = looksLikeCnpjOrAccountQuery(searchQuery);
   const ticketsForSearch = sensitiveSearch && serverSearchHits ? serverSearchHits : tickets;
@@ -500,12 +524,8 @@ export default function ServiceDeskTab({
     const liveSla = computeLiveSlaCountdown(t, nowMs);
     if (priorityFilter !== 'ALL' && t.priority !== priorityFilter) return false;
     if (slaFilter !== 'ALL' && liveSla.slaStatus !== slaFilter) return false;
-    if (queueFilter !== 'ALL') {
-      const qNorm = normTicketStr(queueFilter);
-      const aNorm = normTicketStr(t.assignee);
-      if (aNorm !== qNorm && !aNorm.includes(qNorm) && !qNorm.includes(aNorm)) {
-        return false;
-      }
+    if (queueFilter !== 'ALL' && !ticketMatchesQueue(t, queueFilter)) {
+      return false;
     }
     if (categoryFilter !== 'ALL' && t.category !== categoryFilter) return false;
     if (pipelineFilter !== 'ALL' && t.pipelineId !== pipelineFilter) return false;
@@ -761,14 +781,18 @@ export default function ServiceDeskTab({
 
   const handleDeleteActiveTicket = async () => {
     if (!onDeleteTicket || !activeTicket || deletingTicket) return;
+    // Lixeira: confirmacao explicita; o texto diz que o chamado vai para a lixeira (nao e apagado).
+    // window.prompt: OK = confirma (com motivo opcional); Cancelar = aborta.
+    const reason = window.prompt(ticketTrashConfirmText(activeTicket.key), '');
+    if (reason === null) return;
     setTicketActionError(null);
     setDeletingTicket(true);
     try {
-      await onDeleteTicket(activeTicket.id);
+      await onDeleteTicket(activeTicket.id, reason.trim() || undefined);
       closeTicketDialog();
     } catch (err) {
       setTicketActionError(
-        err instanceof Error && err.message ? err.message : 'Não foi possível excluir o chamado.'
+        err instanceof Error && err.message ? err.message : 'Não foi possível enviar o chamado para a lixeira.'
       );
     } finally {
       setDeletingTicket(false);
@@ -919,48 +943,18 @@ export default function ServiceDeskTab({
                           closeMobile();
                         },
                       },
-                      {
-                        id: 'NOC_24X7',
-                        label: 'Fila N1',
-                        active:
-                          chamadosMacroTab === 'OPERATIONS' &&
-                          queueFilter === SETA_NOC_QUEUES[0],
+                      ...sidebarQueuesForPipeline(pipelineFilter).map((q) => ({
+                        id: q,
+                        label: sidebarQueueLabel(q),
+                        active: chamadosMacroTab === 'OPERATIONS' && queueFilter === q,
                         onClick: () => {
                           setChamadosMacroTab('OPERATIONS');
                           setLinkedOsOnlyFilter(false);
-                          setQueueFilter(SETA_NOC_QUEUES[0]);
+                          setQueueFilter(q);
                           setPriorityFilter('ALL');
                           closeMobile();
                         },
-                      },
-                      {
-                        id: 'PABX_VOIP',
-                        label: 'PABX/VoIP & SD-WAN (N2)',
-                        active:
-                          chamadosMacroTab === 'OPERATIONS' &&
-                          queueFilter === SETA_NOC_QUEUES[1],
-                        onClick: () => {
-                          setChamadosMacroTab('OPERATIONS');
-                          setLinkedOsOnlyFilter(false);
-                          setQueueFilter(SETA_NOC_QUEUES[1]);
-                          setPriorityFilter('ALL');
-                          closeMobile();
-                        },
-                      },
-                      {
-                        id: 'LINKS_SDWAN',
-                        label: 'Links & SD-WAN Core (N3)',
-                        active:
-                          chamadosMacroTab === 'OPERATIONS' &&
-                          queueFilter === SETA_NOC_QUEUES[2],
-                        onClick: () => {
-                          setChamadosMacroTab('OPERATIONS');
-                          setLinkedOsOnlyFilter(false);
-                          setQueueFilter(SETA_NOC_QUEUES[2]);
-                          setPriorityFilter('ALL');
-                          closeMobile();
-                        },
-                      },
+                      })),
                       {
                         id: 'CRITICOS_SLA',
                         label: 'Críticos / SLA (P1)',
@@ -975,7 +969,7 @@ export default function ServiceDeskTab({
                           closeMobile();
                         },
                       },
-                    ].map((sub) => (
+                                        ].map((sub) => (
                       <button
                         key={sub.id}
                         type="button"
@@ -1057,6 +1051,21 @@ export default function ServiceDeskTab({
                   <span className="truncate">Data Health (Chamados)</span>
                 </span>
               </button>
+              {onDeleteTicket && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setTrashOpen(true);
+                    closeMobile();
+                  }}
+                  className="w-full px-2.5 py-2 rounded-md flex items-center justify-between text-[12px] transition cursor-pointer text-slate-600 hover:bg-white font-semibold"
+                >
+                  <span className="flex items-center gap-2 truncate">
+                    <Trash2 className="w-4 h-4 shrink-0 text-slate-500" />
+                    <span className="truncate">{TICKET_TRASH_SIDEBAR_LABEL}</span>
+                  </span>
+                </button>
+              )}
             </div>
           </nav>
         </div>
@@ -1237,12 +1246,12 @@ export default function ServiceDeskTab({
                 </h4>
                 <div className="space-y-2.5">
                   {allQueues.map((q) => {
-                    const cnt = pipelineTickets.filter((t) => t.assignee === q).length;
+                    const cnt = pipelineTickets.filter((t) => ticketMatchesQueue(t, q)).length;
                     const pct = Math.max(12, Math.round((cnt / Math.max(1, pipelineTickets.length)) * 100));
                     return (
                       <div key={q} className="space-y-1">
                         <div className="flex items-center justify-between">
-                          <span className="font-semibold text-slate-800">{q}</span>
+                          <span className="font-semibold text-slate-800">{setaNocQueueLabel(q)}</span>
                           <strong className="text-slate-900">{cnt} protocolo(s) ({pct}%)</strong>
                         </div>
                         <div className="w-full h-3 bg-slate-200 rounded-full overflow-hidden">
@@ -1409,7 +1418,7 @@ export default function ServiceDeskTab({
             <option value="ALL">Todas as Filas</option>
             {allQueues.map((q) => (
               <option key={q} value={q}>
-                {q}
+                {setaNocQueueLabel(q)}
               </option>
             ))}
           </select>
@@ -1571,9 +1580,11 @@ export default function ServiceDeskTab({
                                 </div>
                               )}
 
+                              {ticketQueueLabel(t) ? (
                               <div className="text-[10px] font-semibold text-slate-500 truncate">
-                                Fila: {t.assignee}
+                                Fila: {ticketQueueLabel(t)}
                               </div>
+                              ) : null}
 
                               {t.equipmentSerial && (
                                 <div className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-100 text-slate-700 font-mono text-[10px]">
@@ -1664,7 +1675,7 @@ export default function ServiceDeskTab({
                         </td>
                         <td className="py-3 px-3">{getPriorityBadge(t.priority)}</td>
                         <td className="py-3 px-3">{renderRealtimeSlaBadge(t)}</td>
-                        <td className="py-3 px-3 font-semibold text-slate-700">{t.assignee}</td>
+                        <td className="py-3 px-3 font-semibold text-slate-700">{ticketQueueLabel(t)}</td>
                         <td className="py-3 px-3" onClick={(e) => e.stopPropagation()}>
                           <select
                             value={t.status}
@@ -1725,7 +1736,7 @@ export default function ServiceDeskTab({
                     <div>{renderRealtimeSlaBadge(t)}</div>
                   </div>
                   <div className="pt-2 border-t border-slate-100 flex items-center justify-between gap-2 text-[11px]">
-                    <span className="text-slate-500 truncate">{t.assignee}</span>
+                    <span className="text-slate-500 truncate">{ticketQueueLabel(t)}</span>
                     <button
                       type="button"
                       onClick={(e) => {
@@ -1809,7 +1820,7 @@ export default function ServiceDeskTab({
                             <strong className="text-slate-900">{displayTicketSubject(t.subject)}</strong>
                           </div>
                           <div className="text-[11px] text-slate-500 mt-0.5">
-                            {t.company?.name || 'Cliente Seta'} • Fila: {t.assignee}
+                            {t.company?.name || 'Cliente Seta'}{ticketQueueLabel(t) ? ` • Fila: ${ticketQueueLabel(t)}` : ''}
                           </div>
                         </div>
                         <div className="flex items-center gap-2 shrink-0">
@@ -1839,7 +1850,7 @@ export default function ServiceDeskTab({
           {viewMode === 'BY_QUEUE_TECH' && (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               {allQueues.map((queueName) => {
-                const qTickets = filteredTickets.filter((t) => t.assignee === queueName);
+                const qTickets = filteredTickets.filter((t) => ticketMatchesQueue(t, queueName));
                 const openCnt = qTickets.filter(
                   (t) => t.status !== 'RESOLVED' && t.status !== 'CLOSED'
                 ).length;
@@ -1851,7 +1862,7 @@ export default function ServiceDeskTab({
                   >
                     <div className="flex items-center justify-between gap-2 border-b border-slate-100 pb-2.5">
                       <div>
-                        <h4 className="text-sm font-semibold text-accent">{queueName}</h4>
+                        <h4 className="text-sm font-semibold text-accent">{setaNocQueueLabel(queueName)}</h4>
                         <span className="text-[11px] text-slate-500">
                           {qTickets.length} protocolo(s) • <strong>{openCnt} em aberto</strong>
                         </span>
@@ -1895,6 +1906,13 @@ export default function ServiceDeskTab({
             </div>
           )}
         </div>
+
+      {trashOpen && onDeleteTicket && (
+        <ServiceDeskTrashDialog
+          onClose={() => setTrashOpen(false)}
+          onChanged={() => onRefreshTickets?.()}
+        />
+      )}
 
       {/* Detalhe do chamado: janela flutuante sobre o quadro */}
       {activeTicket && (
@@ -1963,10 +1981,10 @@ export default function ServiceDeskTab({
                       type="button"
                       onClick={() => void handleDeleteActiveTicket()}
                       disabled={deletingTicket}
-                      title="Excluir chamado"
-                      className="p-1.5 rounded-lg text-slate-500 hover:text-rose-700 hover:bg-rose-50 cursor-pointer disabled:opacity-40"
+                      title={TICKET_TRASH_BUTTON_TITLE}
+                      className="px-2 py-1 rounded-lg bg-white border border-slate-200 text-[10px] font-semibold text-slate-600 hover:text-rose-700 hover:bg-rose-50 cursor-pointer disabled:opacity-40 inline-flex items-center gap-1"
                     >
-                      <Trash2 className="w-3.5 h-3.5" />
+                      <Trash2 className="w-3 h-3" /> {TICKET_TRASH_BUTTON_LABEL}
                     </button>
                   )}
                   <button
@@ -2057,7 +2075,7 @@ export default function ServiceDeskTab({
                   >
                     {allQueues.map((q) => (
                       <option key={q} value={q}>
-                        {q}
+                        {setaNocQueueLabel(q)}
                       </option>
                     ))}
                   </select>
@@ -2467,9 +2485,9 @@ export default function ServiceDeskTab({
                   onChange={(e) => setNewAssignee(e.target.value)}
                   className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs bg-white"
                 >
-                  {SETA_NOC_QUEUES.map((q) => (
+                  {formQueues.map((q) => (
                     <option key={q} value={q}>
-                      {q}
+                      {setaNocQueueLabel(q)}
                     </option>
                   ))}
                 </select>

@@ -25,6 +25,8 @@ import DealsKanbanTab, { EnrichedDeal, EnrichedPipeline } from './components/Dea
 import { formatPipelineDisplayName } from './lib/pipeline-display';
 import ContactRecordPage from './components/contact-record/ContactRecordPage';
 import { buildContactRecordHref, parseContactRecordDeepLink } from './lib/contact-record';
+import CompanyRecordPage from './components/company-record/CompanyRecordPage';
+import { buildCompanyRecordHref, parseCompanyRecordDeepLink } from './lib/company-record';
 import ContactsCompaniesTab, {
   EnrichedCompanyItem,
   EnrichedContactItem,
@@ -43,6 +45,7 @@ import ErpGestaoClickTab, { ErpOverviewPayload, GestaoClickMenuSection } from '.
 import { EnrichedEnrollment } from './components/SequencesSection';
 import StiHubAdminRbacPanel from './components/StiHubAdminRbacPanel';
 import { useErpConfigAccess } from './components/useErpConfigAccess';
+import { pendingAccessHint } from './lib/hubspot-pending-ui';
 import UserAccountModal from './components/UserAccountModal';
 import HomeScreenPreferenceModal from './components/HomeScreenPreferenceModal';
 import {
@@ -74,10 +77,13 @@ import type { NavAccessContext, NavTarget } from './lib/hubspot-nav';
 import { resolveActiveRbacUser, resolveNavModuleAccess, readSavedSessionUserId } from './lib/nav-access';
 import type { MarketingHubSubView } from './components/MarketingAndSalesHubSuites';
 import GlobalHeaderSearch, { SearchResultEntry } from './components/GlobalHeaderSearch';
+import { resolveSearchOpenTarget } from './lib/global-search-open';
 import { CrmEmailTemplate, StiHubRbacState, StiHubUserRecord } from '../db/types';
 import { Settings, Menu, User, LogOut } from 'lucide-react';
 import { formatBRL } from './components/ui-helpers';
+import { dealEditActorFromSession, dealSaveErrorMessage, DEAL_NOT_OWNER_MESSAGE, type DealEditActor } from './lib/deal-owner-edit';
 import { canDeleteDealsFromPermissions, canEditCrmItemFromPermissions, canEditDealsFromPermissions, canViewCrmItemFromPermissions } from './lib/deal-sidebar-edit';
+import { canDeleteCrmItemFromPermissions, canExportCrmDataFromUser } from './lib/crm-list';
 import { canSendCrmEmailFromPermissions } from './lib/email-composer';
 import ClientEmailComposerModal, { ClientEmailInitialPayload } from './components/ClientEmailComposerModal';
 import AssistenteIaPanel from './components/AssistenteIaPanel';
@@ -99,7 +105,6 @@ import {
   recordDeletedCompany,
   recordDeletedContact,
   recordDeletedDeal,
-  recordDeletedTicket,
   recordTimelineEvent,
   recordUpsertedCompany,
   recordUpsertedContact,
@@ -109,6 +114,8 @@ import {
   recordUpsertedTicket,
   recordUpsertedWorkflow,
 } from './lib/durable-storage';
+import { attachCompaniesToContacts, fetchAllContactPages } from './lib/contacts-pages';
+import { TICKET_TRASH_TOAST } from './lib/setadesk-trash-copy';
 
 import {
   AiInsightsReport,
@@ -158,6 +165,8 @@ export default function HubSpotProCrmApp() {
   const [initialContactIdForDrawer, setInitialContactIdForDrawer] = useState<string | null>(null);
   /** Página completa do contato (URL própria: ?tela=CRM_CONTACT_RECORD&contato=<id>). */
   const [contactRecordId, setContactRecordId] = useState<string | null>(null);
+  /** Página completa da empresa (URL própria: ?tela=CRM_COMPANY_RECORD&empresa=<id>). */
+  const [companyRecordId, setCompanyRecordId] = useState<string | null>(null);
   const [initialCompanyIdForModal, setInitialCompanyIdForModal] = useState<string | null>(null);
   const [initialCompanyDetailId, setInitialCompanyDetailId] = useState<string | null>(null);
   const [initialDealIdForDrawer, setInitialDealIdForDrawer] = useState<string | null>(null);
@@ -198,6 +207,11 @@ export default function HubSpotProCrmApp() {
   // Central de Administração: só admin com 2FA (sessão do servidor + matriz rbac.ts). null = carregando => oculto.
   const adminCentralAccess = useErpConfigAccess(activeRbacUser?.id ?? null);
   const canOpenAdminCentralUi = adminCentralAccess?.isAdmin === true;
+  // CCE-5: dica de RBAC para o painel de pendentes de importação (o servidor sempre decide).
+  const hubspotPendingAccess = useMemo(
+    () => pendingAccessHint(activeRbacUser, adminCentralAccess ? adminCentralAccess.isAdmin === true : null),
+    [activeRbacUser, adminCentralAccess]
+  );
   const [userMenuOpen, setUserMenuOpen] = useState(false);
   const [showUserAccountModal, setShowUserAccountModal] = useState(false);
   const [showHomeScreenModal, setShowHomeScreenModal] = useState(false);
@@ -224,6 +238,10 @@ export default function HubSpotProCrmApp() {
     rottingDealsCount: 0,
   });
   const [contacts, setContacts] = useState<EnrichedContactItem[]>([]);
+  // Revisão Nova: contadores usam o total informado pelo bootstrap até os contatos carregarem.
+  const [contactsTotal, setContactsTotal] = useState<number | null>(null);
+  const [contactsLoadedOnce, setContactsLoadedOnce] = useState(false);
+  const [contactsLoadWarning, setContactsLoadWarning] = useState<string | null>(null);
   const [companies, setCompanies] = useState<EnrichedCompanyItem[]>([]);
   const companiesRef = useRef<EnrichedCompanyItem[]>([]);
   companiesRef.current = companies;
@@ -286,12 +304,15 @@ export default function HubSpotProCrmApp() {
           if (d.aiReport) setAiReport(d.aiReport);
           if (d.pipelines) setPipelines(d.pipelines);
           const mergedCompanies = mergeCompaniesWithJournal(d.companies || []);
-          const mergedContacts = mergeContactsWithJournal(d.contacts || [], mergedCompanies);
+          // CCE-2: o bootstrap não traz mais contatos; carrega em páginas de GET /api/contacts.
+          // Perf 15/12: não baixa mais os ~8,1 mil contatos em segundo plano. A lista de Contatos já
+          // é paginada no servidor; a lista completa só é carregada quando uma tela que a usa abre
+          // (ver efeito abaixo).
+          if (typeof d.contactsTotal === 'number') setContactsTotal(d.contactsTotal);
           const mergedDeals = mergeDealsWithJournal(d.deals || []);
           const mergedTickets = mergeTicketsWithJournal(d.tickets || []);
 
           setCompanies(mergedCompanies);
-          setContacts(mergedContacts);
           setDeals(mergedDeals);
           if (d.dealsForecast) setDealsForecast(d.dealsForecast);
           if (d.healthSummary) setHealthSummary(d.healthSummary);
@@ -325,6 +346,7 @@ export default function HubSpotProCrmApp() {
             }
             if (sessionPayload) {
               setAuthSession({ resolved: true, data: sessionPayload });
+              setDealEditActor(dealEditActorFromSession(sessionPayload));
             } else {
               setAuthSession((prev) => (prev.resolved ? prev : { resolved: true, data: null }));
             }
@@ -347,6 +369,57 @@ export default function HubSpotProCrmApp() {
     }
   }, []);
 
+  // Revisão CISO M2 + Nova: falha (403, rede, lista parcial) mantém os contatos já carregados e mostra aviso.
+  // Revisão CISO N1: contador de sequência; só a chamada mais recente aplica o resultado.
+  const contactsLoadSeq = useRef(0);
+  const contactsLoadedOnceRef = useRef(false);
+  const [contactsRevision, setContactsRevision] = useState(0);
+  // Perf 15/12: telas que ainda usam a lista completa de contatos em memoria (seletores, busca
+  // global, saúde dos dados). A lista de Contatos em si e paginada no servidor.
+  const contactsFullListNeeded =
+    activeModule === 'DEALS_KANBAN' ||
+    activeModule === 'SERVICE_DESK' ||
+    activeModule === 'ERP_GESTAOCLICK' ||
+    activeModule === 'AUTOMATIONS' ||
+    activeModule === 'DATA_HEALTH' ||
+    (activeModule === 'CONTACTS_COMPANIES' && (contactsInitialSubView === 'TASKS' || Boolean(contactRecordId) || Boolean(companyRecordId)));
+  useEffect(() => {
+    if (!contactsFullListNeeded || contactsLoadedOnceRef.current) return;
+    void loadContactsInBackground();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [contactsFullListNeeded, activeModule]);
+  const loadContactsInBackground = useCallback(async (): Promise<boolean> => {
+    const my = ++contactsLoadSeq.current;
+    let pages: Awaited<ReturnType<typeof fetchAllContactPages>>;
+    try {
+      pages = await fetchAllContactPages();
+    } catch {
+      pages = { ok: false, status: 0, data: [], total: 0 };
+    }
+    if (my !== contactsLoadSeq.current) return false; // resposta fora de ordem: há uma carga mais recente
+    if (!pages.ok) {
+      // Revisão CISO N4: na primeira carga não existe lista anterior.
+      const mantido = contactsLoadedOnceRef.current ? 'A lista anterior foi mantida' : 'Os contatos ainda não foram carregados';
+      setContactsLoadWarning(
+        pages.status === 403
+          ? `Não foi possível carregar os contatos (sem permissão). ${mantido}.`
+          : `Não foi possível carregar todos os contatos. ${mantido}; tente atualizar.`
+      );
+      return false;
+    }
+    setContacts(
+      mergeContactsWithJournal(
+        attachCompaniesToContacts(pages.data, companiesRef.current) as EnrichedContactItem[],
+        companiesRef.current
+      )
+    );
+    setContactsTotal(pages.total);
+    contactsLoadedOnceRef.current = true;
+    setContactsLoadedOnce(true);
+    setContactsLoadWarning(null);
+    return true;
+  }, []);
+
   const refreshCrmListing = useCallback(async (key: CrmListingKey): Promise<boolean> => {
     if (key === 'tickets') {
       const full = await fetchAllTicketPages<EnrichedServiceTicket>();
@@ -357,17 +430,17 @@ export default function HubSpotProCrmApp() {
       }
       return true;
     }
+    if (key === 'contacts') {
+      // Perf 15/12: a lista paginada no servidor recarrega pelo refreshKey; a lista completa em
+      // memoria so e recarregada se alguma tela ja a pediu.
+      setContactsRevision((n) => n + 1);
+      if (!contactsLoadedOnceRef.current) return true;
+      return loadContactsInBackground();
+    }
     const result = await fetchListingData(CRM_LISTING_URL[key]);
     if (!result.ok) return false;
     if (key === 'companies') {
       setCompanies(mergeCompaniesWithJournal(result.data as EnrichedCompanyItem[]));
-      return true;
-    }
-    if (key === 'contacts') {
-      setContacts((prev) => {
-        // A lista nova vem do endpoint da tela; o journal e as empresas atuais preenchem o restante.
-        return mergeContactsWithJournal(result.data as EnrichedContactItem[], companiesRef.current);
-      });
       return true;
     }
     if (key === 'deals') {
@@ -397,6 +470,7 @@ export default function HubSpotProCrmApp() {
         const data = sj?.data ?? null;
         if (data?.authenticated === true && data.user) {
           setAuthSession({ resolved: true, data });
+          setDealEditActor((prev) => prev ?? dealEditActorFromSession(data));
           setActiveRbacUser((prev) => prev ?? data.user);
         } else if (sr.ok) {
           setAuthSession({ resolved: true, data: { authenticated: false } });
@@ -491,6 +565,12 @@ export default function HubSpotProCrmApp() {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ stageId: newStageId, _reconcileJournal: loadDurableJournal() }),
     });
+    if (!res.ok) {
+      const errJson = await res.json().catch(() => ({}));
+      showToast(dealSaveErrorMessage(res.status, errJson, 'Não foi possível mudar a etapa do negócio.'));
+      await fetchAllCrmData();
+      return false; // recusado (ex.: 403 DEAL_NOT_OWNER): a tela não aplica a etapa nova
+    }
     if (res.ok) {
       const json = await res.json();
       if (json.data) recordUpsertedDeal(json.data);
@@ -502,6 +582,7 @@ export default function HubSpotProCrmApp() {
       );
       await fetchAllCrmData();
     }
+    return true;
   };
 
   const handleCreateDeal = async (payload: {
@@ -517,6 +598,7 @@ export default function HubSpotProCrmApp() {
     contactId?: string | null;
     companyId?: string | null;
     expectedCloseDate?: string | null;
+    companyResolution?: { action: string; companyId?: string; withCompanyId?: string; confirmMissingCnpj?: boolean };
   }) => {
     const res = await fetch('/api/deals', {
       method: 'POST',
@@ -526,7 +608,8 @@ export default function HubSpotProCrmApp() {
     });
     if (!res.ok) {
       const errJson = await res.json().catch(() => ({}));
-      showToast(`Erro ao criar negócio: ${errJson.error || res.statusText}`);
+      // Com escolha de empresa (modal de sugestão), o erro aparece só no modal: sem toast duplicado.
+      if (!payload.companyResolution) showToast(`Erro ao criar negócio: ${errJson.error || res.statusText}`);
       throw new Error(errJson.error || 'Falha ao criar negócio');
     }
     const json = await res.json();
@@ -548,8 +631,8 @@ export default function HubSpotProCrmApp() {
     });
     if (!res.ok) {
       const errJson = await res.json().catch(() => ({}));
-      const msg = (errJson as { error?: string }).error || res.statusText || 'Falha ao atualizar o negócio';
-      if (!options?.silent) showToast(`Erro ao atualizar negócio: ${msg}`);
+      const msg = dealSaveErrorMessage(res.status, errJson, res.statusText || 'Falha ao atualizar o negócio');
+      if (!options?.silent) showToast(msg === DEAL_NOT_OWNER_MESSAGE ? msg : `Erro ao atualizar negócio: ${msg}`);
       throw new Error(msg);
     }
     const json = await res.json();
@@ -562,7 +645,7 @@ export default function HubSpotProCrmApp() {
     const outcome = await requestDelete(`/api/deals/${dealId}`, 'Não foi possível excluir o negócio.');
     if (!outcome.ok) {
       // Falhou: o negócio continua na lista e o motivo aparece.
-      showToast(outcome.message);
+      showToast(outcome.kind === 'error' && outcome.code === 'DEAL_NOT_OWNER' ? DEAL_NOT_OWNER_MESSAGE : outcome.message);
       return;
     }
     recordDeletedDeal(dealId);
@@ -722,24 +805,33 @@ export default function HubSpotProCrmApp() {
     await fetchAllCrmData();
   };
 
-  const handleUpdateCompany = async (companyId: string, patch: Record<string, unknown>) => {
-    const res = await fetch(`/api/companies/${companyId}`, {
+  /** PATCH da empresa (uma implementação: lista, modal e página da empresa). Erro volta em `error`. */
+  const patchCompany = async (companyId: string, patch: Record<string, unknown>): Promise<{ ok: boolean; error?: string }> => {
+    const res = await fetch(`/api/companies/${encodeURIComponent(companyId)}`, {
       method: 'PATCH',
       cache: 'no-store',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ ...patch, _reconcileJournal: loadDurableJournal() }),
     });
-    if (res.ok) {
-      const json = await res.json();
-      if (json.data) {
-        recordUpsertedCompany(json.data);
-        setCompanies((prev) =>
-          prev.map((c) => (c.id === companyId ? { ...c, ...json.data } : c))
-        );
-      }
-      showToast('Empresa atualizada com sucesso!');
-      await fetchAllCrmData();
+    const json = await res.json().catch(() => null);
+    if (!res.ok) return { ok: false, error: (json && typeof json.error === 'string' && json.error) || 'Não foi possível salvar a empresa.' };
+    if (json?.data) {
+      recordUpsertedCompany(json.data);
+      setCompanies((prev) =>
+        prev.map((c) => (c.id === companyId ? { ...c, ...json.data } : c))
+      );
     }
+    showToast('Empresa atualizada com sucesso!');
+    await fetchAllCrmData();
+    return { ok: true };
+  };
+  const handleUpdateCompany = async (companyId: string, patch: Record<string, unknown>) => {
+    await patchCompany(companyId, patch);
+  };
+  /** Página da empresa: mesma gravação, mas o erro (ex.: CNPJ inválido) aparece no campo. */
+  const updateCompanyFromRecord = async (companyId: string, patch: Record<string, unknown>) => {
+    const r = await patchCompany(companyId, patch);
+    if (!r.ok) throw new Error(r.error);
   };
 
   const handleDeleteCompany = async (companyId: string) => {
@@ -1082,23 +1174,12 @@ export default function HubSpotProCrmApp() {
     await fetchAllCrmData();
   };
 
-  const handleRunHubSpotMigration = async (payload: {
+  const handleRunHubSpotMigration = async (_payload: {
     accessToken?: string;
     autoClean?: boolean;
   }): Promise<HubSpotMigrationReport | null> => {
-    const res = await fetch('/api/migration/hubspot', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
-    });
-    if (res.ok) {
-      const json = await res.json();
-      showToast(
-        `Migração do CRM de origem concluída! +${json.data?.companiesImported} empresas, +${json.data?.contactsImported} contatos e +${json.data?.dealsImported} deals!`
-      );
-      await fetchAllCrmData();
-      return json.data as HubSpotMigrationReport;
-    }
+    // CCE-2 (14/12/2026): rota antiga POST /api/migration/hubspot travada no servidor (410). Não chama mais.
+    showToast('A migração antiga do CRM de origem foi desativada. Nada foi gravado.');
     return null;
   };
 
@@ -1153,12 +1234,16 @@ export default function HubSpotProCrmApp() {
     }
   };
 
-  const handleDeleteTicket = async (ticketIdOrKey: string) => {
+  // "Excluir" chamado = enviar para a LIXEIRA (soft delete no servidor; nada e apagado). Nao grava no
+  // journal do navegador (deletedTicketIds): a lixeira e a fonte de verdade e o chamado pode ser restaurado.
+  const handleDeleteTicket = async (ticketIdOrKey: string, reason?: string) => {
     const res = await fetch(`/api/tickets/${encodeURIComponent(ticketIdOrKey)}`, {
       method: 'DELETE',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(reason ? { reason } : {}),
     });
     if (!res.ok) {
-      let message = 'Não foi possível excluir o chamado.';
+      let message = 'Não foi possível enviar o chamado para a lixeira.';
       try {
         const json = await res.json();
         if (json && typeof json.error === 'string' && json.error.trim()) message = json.error.trim();
@@ -1167,9 +1252,8 @@ export default function HubSpotProCrmApp() {
       }
       throw new Error(message);
     }
-    recordDeletedTicket(ticketIdOrKey);
     setTickets((prev) => prev.filter((t) => t.id !== ticketIdOrKey && t.key !== ticketIdOrKey));
-    showToast('Chamado removido do STI HUB Desk Service.');
+    showToast(TICKET_TRASH_TOAST);
     await refreshCrmListing('tickets');
   };
 
@@ -1262,6 +1346,8 @@ export default function HubSpotProCrmApp() {
   );
   const canViewChamadosDealDrawer = Boolean(userModuleAccess.chamados);
   const canEditDealDrawer = canEditDealsFromPermissions(activeRbacUser);
+  // Trava por proprietário (CISO 14/12): ator da sessão real para decidir quem edita cada negócio.
+  const [dealEditActor, setDealEditActor] = useState<DealEditActor | null>(null);
   const canCreateContactInPanel = canEditCrmItemFromPermissions(activeRbacUser, 'crm.contacts');
   const canCreateCompanyInPanel = canEditCrmItemFromPermissions(activeRbacUser, 'crm.companies');
   const canViewContactRecord = canViewCrmItemFromPermissions(activeRbacUser, 'crm.contacts');
@@ -1273,6 +1359,7 @@ export default function HubSpotProCrmApp() {
       return;
     }
     // Abre a página completa do contato (estilo HubSpot), com URL própria e "Voltar" do navegador.
+    setCompanyRecordId(null);
     setContactRecordId(id);
     setContactsInitialSubView('CONTACTS');
     setLastCrmSubModule('CONTACTS_COMPANIES');
@@ -1288,11 +1375,17 @@ export default function HubSpotProCrmApp() {
       showToast('Seu perfil não tem permissão para abrir esta empresa.');
       return;
     }
-    setInitialCompanyDetailId(id);
+    // Abre a página completa da empresa (estilo HubSpot), com URL própria e "Voltar" do navegador.
+    setContactRecordId(null);
+    setCompanyRecordId(id);
     setContactsInitialSubView('COMPANIES');
-    setContactsNavTrigger((n) => n + 1);
     setLastCrmSubModule('CONTACTS_COMPANIES');
     setActiveModule('CONTACTS_COMPANIES');
+    if (typeof window !== 'undefined') {
+      const href = buildCompanyRecordHref(id);
+      const current = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+      if (href !== current) window.history.pushState(null, '', href);
+    }
   };
   const openDealRecord = (id: string) => {
     if (!canViewDealRecord) {
@@ -1306,6 +1399,10 @@ export default function HubSpotProCrmApp() {
     setActiveModule('DEALS_KANBAN');
   };
   const canDeleteDealDrawer = canDeleteDealsFromPermissions(activeRbacUser);
+  // Listas do CRM (ações em massa): Excluir só com delete do item + alçada de excluir; Exportar com a alçada.
+  const canDeleteContactsInList = canDeleteCrmItemFromPermissions(activeRbacUser, 'crm.contacts');
+  const canDeleteCompaniesInList = canDeleteCrmItemFromPermissions(activeRbacUser, 'crm.companies');
+  const canExportCrmList = canExportCrmDataFromUser(activeRbacUser);
   const canSendDealEmail = canSendCrmEmailFromPermissions(activeRbacUser, 'deal');
   const canSendContactEmail = canSendCrmEmailFromPermissions(activeRbacUser, 'contact');
   const canSendCompanyEmail = canSendCrmEmailFromPermissions(activeRbacUser, 'company');
@@ -1417,6 +1514,7 @@ export default function HubSpotProCrmApp() {
       setContactsNavTrigger((n) => n + 1);
     }
     setContactRecordId(applied.contactRecordId || null);
+    setCompanyRecordId(applied.companyRecordId || null);
     if (applied.marketingSub) {
       setMarketingSubView(applied.marketingSub as MarketingHubSubView);
     }
@@ -1581,6 +1679,7 @@ export default function HubSpotProCrmApp() {
   const handleNavTarget = useCallback(
     (target: NavTarget) => {
       setContactRecordId(null);
+      setCompanyRecordId(null);
       if (target.type === 'external') {
         if (typeof window !== 'undefined') window.open(target.href, '_blank', 'noopener,noreferrer');
         return;
@@ -1646,6 +1745,7 @@ export default function HubSpotProCrmApp() {
       q: erpListSearch,
       status: erpListStatus,
       contactRecordId,
+      companyRecordId,
     });
     if (!route) return;
     const current = `${window.location.pathname}${window.location.search}${window.location.hash}`;
@@ -1664,30 +1764,41 @@ export default function HubSpotProCrmApp() {
     erpListSearch,
     erpListStatus,
     contactRecordId,
+    companyRecordId,
   ]);
 
   // Página do contato só vive dentro de Contatos; sair do módulo fecha a página.
   useEffect(() => {
     if (activeModule !== 'CONTACTS_COMPANIES' && contactRecordId) setContactRecordId(null);
-  }, [activeModule, contactRecordId]);
+    if (activeModule !== 'CONTACTS_COMPANIES' && companyRecordId) setCompanyRecordId(null);
+  }, [activeModule, contactRecordId, companyRecordId]);
 
   // Voltar/avançar do navegador entre a lista e a página do contato.
   useEffect(() => {
     if (typeof window === 'undefined') return;
     const onPop = () => {
       const id = parseContactRecordDeepLink(window.location.search);
+      const companyId = parseCompanyRecordDeepLink(window.location.search);
       if (id) {
         if (!canViewContactRecord) return;
+        setCompanyRecordId(null);
         setContactRecordId(id);
         setContactsInitialSubView('CONTACTS');
         setActiveModule('CONTACTS_COMPANIES');
+      } else if (companyId) {
+        if (!canViewCompanyRecord) return;
+        setContactRecordId(null);
+        setCompanyRecordId(companyId);
+        setContactsInitialSubView('COMPANIES');
+        setActiveModule('CONTACTS_COMPANIES');
       } else {
         setContactRecordId(null);
+        setCompanyRecordId(null);
       }
     };
     window.addEventListener('popstate', onPop);
     return () => window.removeEventListener('popstate', onPop);
-  }, [canViewContactRecord]);
+  }, [canViewContactRecord, canViewCompanyRecord]);
 
 
   const handleSaveHomeScreen = async (screenId: HomeScreenId | null) => {
@@ -1889,70 +2000,28 @@ export default function HubSpotProCrmApp() {
             serviceOrders={erpData?.serviceOrders || []}
             salesOrders={erpData?.salesOrders || []}
             proposalsServerSearch={erpData?.proposalsStorage === 'table'}
+            contactsServerSearch={!contactsLoadedOnce}
             tickets={tickets}
             onSelectResult={(entry: SearchResultEntry) => {
-              if (entry.category === 'CONTACTS') {
-                setInitialContactIdForDrawer(entry.entityId);
-                setContactsInitialSubView('CONTACTS');
-                setContactsNavTrigger((n) => n + 1);
-                setLastCrmSubModule('CONTACTS_COMPANIES');
-                setActiveModule('CONTACTS_COMPANIES');
-              } else if (entry.category === 'COMPANIES') {
-                if (entry.id.startsWith('COMPANIES:sup-') || activeModule === 'ERP_GESTAOCLICK') {
-                  setErpInitialSection('CADASTROS');
-                  setErpTargetEntity({
-                    type: entry.id.startsWith('COMPANIES:sup-') ? 'SUPPLIER' : 'CUSTOMER',
-                    id: entry.entityId,
-                    query: entry.title,
-                  });
-                  setErpNavigationTrigger((n) => n + 1);
-                  setActiveModule('ERP_GESTAOCLICK');
-                } else {
-                  setContactsInitialSubView('COMPANIES');
-                  setInitialCompanyIdForModal(entry.entityId);
-                  setContactsNavTrigger((n) => n + 1);
-                  setLastCrmSubModule('CONTACTS_COMPANIES');
-                  setActiveModule('CONTACTS_COMPANIES');
-                }
-              } else if (entry.category === 'DEALS') {
-                const dealObj = deals.find((d) => d.id === entry.entityId);
-                if (dealObj?.pipelineId) setSelectedPipelineId(dealObj.pipelineId);
-                setInitialDealIdForDrawer(entry.entityId);
-                setLastCrmSubModule('DEALS_KANBAN');
-                setActiveModule('DEALS_KANBAN');
-              } else if (entry.category === 'PROPOSALS') {
-                setErpInitialSection('ORCAMENTOS');
-                setErpTargetEntity({ type: 'PROPOSAL', id: entry.entityId, query: entry.title });
-                setErpNavigationTrigger((n) => n + 1);
-                setActiveModule('ERP_GESTAOCLICK');
-              } else if (entry.category === 'PRODUCTS') {
-                setErpInitialSection('ITENS');
-                setErpTargetEntity({ type: 'PRODUCT', id: entry.entityId, query: entry.title });
-                setErpNavigationTrigger((n) => n + 1);
-                setActiveModule('ERP_GESTAOCLICK');
-              } else if (entry.category === 'CONTRACTS') {
-                setErpInitialSection('CONTRATOS');
-                setErpTargetEntity({ type: 'CONTRACT', id: entry.entityId, query: entry.title });
-                setErpNavigationTrigger((n) => n + 1);
-                setActiveModule('ERP_GESTAOCLICK');
-              } else if (entry.category === 'INVOICES') {
-                setErpInitialSection('FISCAL');
-                setErpTargetEntity({ type: 'INVOICE', id: entry.entityId, query: entry.title });
-                setErpNavigationTrigger((n) => n + 1);
-                setActiveModule('ERP_GESTAOCLICK');
-              } else if (entry.category === 'SERVICE_ORDERS') {
-                setErpInitialSection('ORDENS_SERVICOS');
-                setErpTargetEntity({ type: 'SERVICE_ORDER', id: entry.entityId, query: entry.title });
-                setErpNavigationTrigger((n) => n + 1);
-                setActiveModule('ERP_GESTAOCLICK');
-              } else if (entry.category === 'SALES_ORDERS') {
-                setErpInitialSection('VENDAS');
-                setErpTargetEntity({ type: 'SALE_ORDER', id: entry.entityId, query: entry.title });
-                setErpNavigationTrigger((n) => n + 1);
-                setActiveModule('ERP_GESTAOCLICK');
-              } else if (entry.category === 'TICKETS') {
-                setInitialTicketIdForDrawer(entry.entityId);
+              // Respeita o módulo atual: empresa no CRM abre a ficha da empresa no CRM;
+              // no ERP abre o cadastro do ERP. Tipos que não existem no módulo atual
+              // caem no módulo dono do registro.
+              const target = resolveSearchOpenTarget(entry, activeModule);
+              if (!target) return;
+              if (target.kind === 'CRM_COMPANY_RECORD') {
+                openCompanyRecord(target.id);
+              } else if (target.kind === 'CRM_CONTACT_RECORD') {
+                openContactRecord(target.id);
+              } else if (target.kind === 'CRM_DEAL') {
+                openDealRecord(target.id);
+              } else if (target.kind === 'DESK_TICKET') {
+                setInitialTicketIdForDrawer(target.id);
                 setActiveModule('SERVICE_DESK');
+              } else {
+                setErpInitialSection(target.section as GestaoClickMenuSection);
+                setErpTargetEntity({ type: target.erpType, id: target.id, query: target.query });
+                setErpNavigationTrigger((n) => n + 1);
+                setActiveModule('ERP_GESTAOCLICK');
               }
             }}
             onNavigateToCategory={(cat) => {
@@ -2288,9 +2357,10 @@ export default function HubSpotProCrmApp() {
           STI-HUB CLEAN CONTEXTUAL SUB-HEADER (ISOLADO POR SISTEMA: CRM | ERP | CHAMADOS)
       ==================================================================== */}
       <div className="bg-white border-b border-[#cbd6e2] px-3 sm:px-6 py-2 shadow-2xs">
-        <div className="max-w-[1680px] mx-auto flex flex-col lg:flex-row lg:items-center justify-between gap-2">
-          {/* Left Breadcrumb & Strictly Scoped Clickable Badges */}
-          <div className="flex flex-wrap items-center gap-2">
+        <div className="max-w-[1680px] mx-auto flex flex-col lg:flex-row lg:items-center justify-between gap-2 xl:min-h-[32px]">
+          {/* Left Breadcrumb & Strictly Scoped Clickable Badges.
+              A partir de 1280px fica numa linha só: a altura do cabeçalho não muda entre as telas. */}
+          <div className="flex flex-wrap xl:flex-nowrap items-center gap-2 min-w-0 xl:overflow-hidden [&>*]:shrink-0 [&>*]:whitespace-nowrap">
             <div className="flex items-center gap-1.5 text-xs text-[#516f90] font-semibold mr-1">
               <button
                 type="button"
@@ -2320,7 +2390,7 @@ export default function HubSpotProCrmApp() {
                   }}
                   className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-[4px] bg-[#e5f8f6] hover:bg-[#c9f2ec] text-[#007a6c] border border-[#00bda5]/40 text-[11px] font-semibold cursor-pointer transition"
                 >
-                  {contacts.length} Contatos CRM
+                  {(contactsLoadedOnce ? contacts.length : contactsTotal ?? contacts.length)} Contatos CRM
                 </button>
 
                 <button
@@ -2352,7 +2422,8 @@ export default function HubSpotProCrmApp() {
                     setLastCrmSubModule("DATA_HEALTH");
                     setActiveModule("DATA_HEALTH");
                   }}
-                  className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-[4px] bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 text-[11px] font-semibold cursor-pointer transition"
+                  title="Data Health do CRM (também no botão Saúde CRM do topo)"
+                  className="inline-flex xl:hidden min-[1400px]:inline-flex items-center gap-1 px-2.5 py-0.5 rounded-[4px] bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 text-[11px] font-semibold cursor-pointer transition"
                 >
                   Data Health CRM: {healthSummary?.globalHealthScore ?? 92}%
                 </button>
@@ -2429,7 +2500,7 @@ export default function HubSpotProCrmApp() {
           </div>
 
           {/* Right Action Bar Strictly Scoped to the Active System */}
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap xl:flex-nowrap items-center gap-2 xl:shrink-0 [&>*]:whitespace-nowrap">
             {isCrmActive && (
               <>
                 {activeModule !== "DEALS_KANBAN" && (
@@ -2442,7 +2513,7 @@ export default function HubSpotProCrmApp() {
                       setSelectedPipelineId(e.target.value);
                       setActiveModule("DEALS_KANBAN");
                     }}
-                    className="bg-transparent text-xs text-slate-800 focus:outline-none cursor-pointer"
+                    className="bg-transparent text-xs text-slate-800 focus:outline-none cursor-pointer max-w-[190px] truncate"
                   >
                     {pipelines.map((p) => (
                       <option key={p.id} value={p.id} className="text-[#33475b]">
@@ -2539,6 +2610,12 @@ export default function HubSpotProCrmApp() {
           <div className="fixed bottom-5 right-5 z-50 bg-[#213343] text-white px-4 py-3 rounded-[6px] shadow-2xl border-l-4 border-[#00bda5] flex items-center gap-2.5 text-xs font-semibold">
             <CheckCircle2 className="w-4 h-4 text-[#00bda5] shrink-0" />
             <span>{toastMessage}</span>
+          </div>
+        )}
+
+        {contactsLoadWarning && (
+          <div role="alert" data-testid="contacts-load-warning" className="mx-4 mt-3 rounded-[6px] border border-amber-300 bg-amber-50 px-4 py-2 text-xs font-semibold text-amber-800">
+            {contactsLoadWarning}
           </div>
         )}
 
@@ -2698,7 +2775,7 @@ export default function HubSpotProCrmApp() {
                     },
                     {
                       id: 'CONTACTS',
-                      label: `Contatos (${contacts.length})`,
+                      label: `Contatos (${(contactsLoadedOnce ? contacts.length : contactsTotal ?? contacts.length)})`,
                       active: activeModule === 'CONTACTS_COMPANIES' && contactsInitialSubView === 'CONTACTS',
                       onClick: () => {
                         setContactsInitialSubView('CONTACTS');
@@ -2787,7 +2864,7 @@ export default function HubSpotProCrmApp() {
                 selectedPipelineId={selectedPipelineId}
                 contactsSubView={contactsInitialSubView}
                 dataHealthScope={dataHealthScope}
-                contactsCount={contacts.length}
+                contactsCount={(contactsLoadedOnce ? contacts.length : contactsTotal ?? contacts.length)}
                 companiesCount={companies.length}
                 dealsCount={deals.length}
                 formsCount={webForms.length}
@@ -2860,8 +2937,9 @@ export default function HubSpotProCrmApp() {
                 {activeModule === 'OVERVIEW_AI' && (
                   <OverviewAiCopilotTab
                     report={aiReport}
+                    userName={activeRbacUser?.name || undefined}
                     loading={loadingAll}
-                    contactsCount={contacts.length}
+                    contactsCount={(contactsLoadedOnce ? contacts.length : contactsTotal ?? contacts.length)}
                     companiesCount={companies.length}
                     dealsCount={deals.length}
                     formsCount={webForms.length}
@@ -2940,6 +3018,7 @@ export default function HubSpotProCrmApp() {
                     onUpdateDeal={handleUpdateDeal}
                     onDeleteDeal={handleDeleteDeal}
                     canEditDeal={canEditDealDrawer}
+                    dealEditActor={dealEditActor}
                     canDeleteDeal={canDeleteDealDrawer}
                     canSendEmail={canSendDealEmail}
                     ownerOptions={dealOwnerOptions}
@@ -2953,6 +3032,8 @@ export default function HubSpotProCrmApp() {
                     }}
                     onRefreshDeals={async () => refreshCrmListing('deals')}
                     currentOwnerName={activeRbacUser?.name || null}
+                    currentOwnerId={activeRbacUser?.id || null}
+                    currentOwnerEmail={activeRbacUser?.email || null}
                     canCreateContact={canCreateContactInPanel}
                     canCreateCompany={canCreateCompanyInPanel}
                     onOpenContact={openContactRecord}
@@ -2961,6 +3042,8 @@ export default function HubSpotProCrmApp() {
                     canViewContacts={canViewContactRecord}
                     canViewCompanies={canViewCompanyRecord}
                     canViewDeals={canViewDealRecord}
+                    canExportDeals={canExportCrmList}
+                    listUserKey={activeRbacUser?.id || activeRbacUser?.email || null}
                   />
                 )}
 
@@ -2989,9 +3072,37 @@ export default function HubSpotProCrmApp() {
                   />
                 )}
 
-                {activeModule === 'CONTACTS_COMPANIES' && !contactRecordId && (
+                {activeModule === 'CONTACTS_COMPANIES' && !contactRecordId && companyRecordId && (
+                  <CompanyRecordPage
+                    key={companyRecordId}
+                    companyId={companyRecordId}
+                    contacts={contacts}
+                    companies={companies}
+                    deals={deals}
+                    currentUserName={activeRbacUser?.name || null}
+                    ownerOptions={dealOwnerOptions.map((o) => o.name).filter(Boolean)}
+                    canSendEmail={canSendCompanyEmail}
+                    canCreateContact={canCreateContactInPanel}
+                    onBack={() => setCompanyRecordId(null)}
+                    onOpenContact={openContactRecord}
+                    onOpenCompany={openCompanyRecord}
+                    onOpenDeal={openDealRecord}
+                    onOpenTicket={(id) => {
+                      setInitialTicketIdForDrawer(id);
+                      setActiveModule('SERVICE_DESK');
+                    }}
+                    onUpdateCompany={updateCompanyFromRecord}
+                    onUpdateContact={handleUpdateContact}
+                    onUpdateDeal={handleUpdateDeal}
+                    onEnrichCompany={handleEnrichCompany}
+                    onShowToast={showToast}
+                  />
+                )}
+
+                {activeModule === 'CONTACTS_COMPANIES' && !contactRecordId && !companyRecordId && (
                   <ContactsCompaniesTab
                     onOpenContactRecord={openContactRecord}
+                    onOpenCompanyRecord={openCompanyRecord}
                     contacts={contacts}
                     companies={companies}
                     initialSelectedContactId={initialContactIdForDrawer}
@@ -3023,6 +3134,14 @@ export default function HubSpotProCrmApp() {
                     canSendContactEmail={canSendContactEmail}
                     canSendCompanyEmail={canSendCompanyEmail}
                     onRefreshList={async (sub) => refreshCrmListing(sub === 'COMPANIES' ? 'companies' : 'contacts')}
+                    contactsRefreshKey={`${contacts.length}:${contactsRevision}`}
+                    canEditContacts={canCreateContactInPanel}
+                    canDeleteContacts={canDeleteContactsInList}
+                    canEditCompanies={canCreateCompanyInPanel}
+                    canDeleteCompanies={canDeleteCompaniesInList}
+                    canExportCrm={canExportCrmList}
+                    ownerOptions={dealOwnerOptions}
+                    listUserKey={activeRbacUser?.id || activeRbacUser?.email || null}
                   />
                 )}
 
@@ -3069,6 +3188,7 @@ export default function HubSpotProCrmApp() {
                 {activeModule === 'DATA_HEALTH' && (
                   <DataHealthTab
                     systemScope="crm"
+                    hubspotPendingAccess={hubspotPendingAccess}
                     summary={healthSummary}
                     duplicates={duplicates}
                     contacts={contacts}

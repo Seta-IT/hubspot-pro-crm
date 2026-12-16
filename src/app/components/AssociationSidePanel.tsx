@@ -18,6 +18,7 @@ import {
   CREATE_HINT,
   CREATE_PRIMARY_FIELDS,
   buildAssociationSearchUrl,
+  buildAssociationCompanyLookup,
   buildCreateBody,
   createSecondaryEnabled,
   createValid,
@@ -89,6 +90,8 @@ export interface AssociationSidePanelProps {
   /** Para testes/screenshots: fetch injetavel. */
   fetcher?: typeof fetch;
   onToast?: (msg: string) => void;
+  /** Empresas ja carregadas no cliente: resolve o nome da empresa na dica da linha de contato (companyId). */
+  companies?: ReadonlyArray<{ id: string; name?: string | null }>;
 }
 
 export default function AssociationSidePanel({
@@ -102,6 +105,7 @@ export default function AssociationSidePanel({
   initialTab = 'existing',
   fetcher,
   onToast,
+  companies,
 }: AssociationSidePanelProps) {
   // Estavel entre renders: um fetch novo a cada render reiniciava a busca em laco.
   const f = useMemo(
@@ -121,6 +125,10 @@ export default function AssociationSidePanel({
   const [selected, setSelected] = useState<Record<string, AssociationRow>>({});
   const [saving, setSaving] = useState(false);
   const [values, setValues] = useState<Record<string, string>>({ ownerName: currentUserName || '' });
+  // Mapa id -> nome das empresas ja carregadas (sem nova chamada); usado na dica da linha de contato.
+  const companyNames = useMemo(() => buildAssociationCompanyLookup(companies), [companies]);
+  const companyNamesRef = useRef(companyNames);
+  companyNamesRef.current = companyNames;
   const reqSeq = useRef(0);
   const already = useMemo(() => new Set(associatedIds), [associatedIds]);
 
@@ -148,7 +156,7 @@ export default function AssociationSidePanel({
           setError((json as { error?: string }).error || 'Não foi possível buscar agora.');
           return;
         }
-        const parsed = parseAssociationSearchResponse(kind, json);
+        const parsed = parseAssociationSearchResponse(kind, json, companyNamesRef.current);
         setRows(parsed.rows);
         setTotal(parsed.total);
       } catch {
@@ -159,6 +167,16 @@ export default function AssociationSidePanel({
     }, 250);
     return () => clearTimeout(t);
   }, [f, kind, q, sort, page, pageSize, tab]);
+
+  useEffect(() => {
+    if (kind !== 'contacts' || companyNames.size === 0) return;
+    setRows((prev) =>
+      prev.map((r) => {
+        const name = r.companyId ? companyNames.get(r.companyId) : undefined;
+        return name && r.hint !== name ? { ...r, hint: name } : r;
+      })
+    );
+  }, [kind, companyNames]);
 
   const newIds = Object.keys(selected).filter((id) => !already.has(id));
   const pages = totalPages(total, pageSize);

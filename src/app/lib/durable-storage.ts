@@ -272,6 +272,17 @@ export function recordDeletedTicket(ticketIdOrKey: string): void {
   saveDurableJournal(j);
 }
 
+/**
+ * Lixeira: chamado restaurado nunca pode voltar para a lixeira por um deletedTicketIds antigo do
+ * journal. (O app nao registra mais exclusao de chamado no journal; isto limpa resquicios.)
+ */
+export function forgetDeletedTicket(ticketIdOrKey: string, ticketKey?: string): void {
+  const j = loadDurableJournal();
+  const before = j.deletedTicketIds.length;
+  j.deletedTicketIds = j.deletedTicketIds.filter((id) => id !== ticketIdOrKey && id !== ticketKey);
+  if (j.deletedTicketIds.length !== before) saveDurableJournal(j);
+}
+
 export function recordUpsertedProposal(proposal: ErpCommercialProposal): void {
   const j = loadDurableJournal();
   j.deletedProposalIds = (j.deletedProposalIds || []).filter(

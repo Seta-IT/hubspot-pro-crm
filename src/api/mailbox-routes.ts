@@ -188,7 +188,7 @@ export function isMailboxScopeRestricted(actor: Pick<MailboxActor, 'isAdmin' | '
   return !actor.isAdmin && String(actor.scope || 'PROPRIOS') !== 'TODOS';
 }
 
-function ownedBy(ownerId: unknown, actor: Pick<MailboxActor, 'id' | 'email'>): boolean {
+export function isOwnedBy(ownerId: unknown, actor: Pick<MailboxActor, 'id' | 'email'>): boolean {
   const o = String(ownerId || '').trim().toLowerCase();
   if (!o) return false;
   return o === String(actor.id || '').trim().toLowerCase() || o === String(actor.email || '').trim().toLowerCase();
@@ -196,19 +196,58 @@ function ownedBy(ownerId: unknown, actor: Pick<MailboxActor, 'id' | 'email'>): b
 
 export function canSeeRecordInScope(repo: CrmRepository, actor: MailboxActor, ref: { contactId?: string | null; companyId?: string | null; dealId?: string | null }): boolean {
   if (!isMailboxScopeRestricted(actor)) return true;
-  if (ref.contactId) return ownedBy(repo.getContactById(ref.contactId)?.ownerId, actor);
-  if (ref.dealId) return ownedBy(repo.getDealById(ref.dealId)?.ownerId, actor);
+  if (ref.contactId) return isOwnedBy(repo.getContactById(ref.contactId)?.ownerId, actor);
+  if (ref.dealId) return isOwnedBy(repo.getDealById(ref.dealId)?.ownerId, actor);
   if (ref.companyId) {
     const cid = ref.companyId;
     const contacts = repo.listContacts() as Array<{ ownerId?: string | null; companyId?: string | null }>;
-    if (contacts.some((c) => c.companyId === cid && ownedBy(c.ownerId, actor))) return true;
+    if (contacts.some((c) => c.companyId === cid && isOwnedBy(c.ownerId, actor))) return true;
     const deals = (repo as unknown as { listDeals?: () => Array<{ ownerId?: string | null; companyId?: string | null }> }).listDeals?.() || [];
-    return deals.some((d) => d.companyId === cid && ownedBy(d.ownerId, actor));
+    return deals.some((d) => d.companyId === cid && isOwnedBy(d.ownerId, actor));
   }
   return false;
 }
 
+/**
+ * Empresas ligadas ao ator (contato ou negócio com ownerId dele), em um passe. Mesmo critério
+ * de canSeeRecordInScope para companyId; usado pela lista de empresas (carteira e "Minhas").
+ */
+export function companyIdsOwnedBy(repo: CrmRepository, actor: Pick<MailboxActor, 'id' | 'email'>): Set<string> {
+  const out = new Set<string>();
+  for (const c of repo.listContacts() as Array<{ ownerId?: string | null; companyId?: string | null }>) {
+    if (c.companyId && isOwnedBy(c.ownerId, actor)) out.add(c.companyId);
+  }
+  const deals = (repo as unknown as { listDeals?: () => Array<{ ownerId?: string | null; companyId?: string | null }> }).listDeals?.() || [];
+  for (const d of deals) if (d.companyId && isOwnedBy(d.ownerId, actor)) out.add(d.companyId);
+  return out;
+}
+
+/** Carteira de empresas do ator: null = sem restrição (admin ou escopo TODOS). */
+export function companyIdsInScope(repo: CrmRepository, actor: Pick<MailboxActor, 'id' | 'email' | 'isAdmin' | 'scope'>): Set<string> | null {
+  if (!isMailboxScopeRestricted(actor)) return null;
+  return companyIdsOwnedBy(repo, actor);
+}
+
 function resolveActor(repo: CrmRepository, query: Query, ctx: Ctx): MailboxActor | ApiResponse {
+  // API v1/MCP (Fase 2 / Lote 3): envio pela caixa do PROPRIO dono da credencial. So no contexto
+  // interno confiavel (Symbol nao forjavel), com _integrationActorId injetado pela porta de dados
+  // apos escopo comms:send + alcada + carteira + token de confirmacao. Leituras/admin da caixa seguem so para sessao.
+  if (ctx.trustedInternal && !ctx.serviceAccount && query._integrationActorId && query._integrationMailboxSend === '1') {
+    const u = repo.getRbacState().users.find((x) => x.id === String(query._integrationActorId));
+    if (!u || u.active === false) return { status: 403, body: { error: 'Usuário inativo.', code: 'MAILBOX_USER_ONLY' } };
+    if (!u.moduleAccess?.crm) return { status: 403, body: { error: 'Seu perfil não tem acesso ao CRM.', code: 'MAILBOX_CRM_FORBIDDEN' } };
+    const perm = (u.crmPermissions || {}) as unknown as Record<string, string>;
+    const lvl = (k: string) => String(perm[k] || 'NONE') !== 'NONE';
+    return {
+      email: String(u.email || '').toLowerCase(),
+      name: String(u.name || u.email || ''),
+      roleId: String(u.roleId || ''),
+      isAdmin: false,
+      access: { contact: lvl('contactsAccess'), company: lvl('companiesAccess'), deal: lvl('dealsFunnelAccess') },
+      id: String(u.id || ''),
+      scope: String(u.scope || 'PROPRIOS'),
+    };
+  }
   if (ctx.serviceAccount || ctx.trustedInternal) {
     return { status: 403, body: { error: 'Recurso disponível só para usuários.', code: 'MAILBOX_USER_ONLY' } };
   }
@@ -447,6 +486,19 @@ export async function handleMailboxRoute(
   ctx: Ctx
 ): Promise<ApiResponse> {
   const m = method.toUpperCase();
+  // Lote 3: o ator do conector so serve para POST /send (defesa em profundidade).
+  if (query._integrationMailboxSend === '1' && (m !== 'POST' || cleanPath.slice(MAILBOX_PATH_PREFIX.length) !== '/send')) {
+    return { status: 403, body: { error: 'Recurso disponível só para usuários.', code: 'MAILBOX_USER_ONLY' } };
+  }
+  // CISO 14/12 (f): envio pelo conector (API v1/MCP) so em texto puro, sem anexo/imagem/conta escolhida
+  // (conferido antes de qualquer outra coisa; o assunto/destinatarios seguem o schema sem CR/LF).
+  if (query._integrationMailboxSend === '1') {
+    const ib = (body && typeof body === 'object' && !Array.isArray(body) ? body : {}) as Record<string, unknown>;
+    const has = (k: string) => ib[k] !== undefined && ib[k] !== null && !(Array.isArray(ib[k]) && (ib[k] as unknown[]).length === 0);
+    if ((ib.bodyFormat !== undefined && ib.bodyFormat !== 'text') || has('attachments') || has('inlineImages') || has('accountId')) {
+      return { status: 400, body: { error: 'Envio pelo conector: só texto puro, sem anexos.', code: 'MAILBOX_INTEGRATION_TEXT_ONLY' } };
+    }
+  }
   const actorOrErr = resolveActor(deps.repo, query, ctx);
   if ('status' in actorOrErr) return actorOrErr;
   const actor = actorOrErr;

@@ -366,6 +366,31 @@ export function canEditCrmDealsKanban(
   return perm?.edit === true;
 }
 
+const CONTACTS_ITEM = "crm.contacts";
+
+/**
+ * POST/PATCH/PUT /api/contacts (e contatos do journal do navegador): admin IAM, SUPER_ADMIN,
+ * CRM_ADMIN e Full Control do CRM passam; caso contrário exige edit=true na matriz do item
+ * crm.contacts (do usuário ou do perfil). Sem a chave, recusa (fail-closed).
+ */
+export function canEditCrmContacts(
+  user: Partial<StiHubUserRecord> | null | undefined,
+  guards?: Partial<{ canManageUsersRbac: boolean }> | null,
+  role?: { crmItemPermissions?: Record<string, { edit?: boolean }>; itemPermissions?: Record<string, { edit?: boolean }> } | null
+): boolean {
+  if (!user) return false;
+  if (guards?.canManageUsersRbac) return true;
+  if (user.roleId === "SUPER_ADMIN") return true;
+  if (String(user.crmRole || "") === "CRM_ADMIN") return true;
+  if (isModuleFullControl(user, "CRM")) return true;
+  const perm =
+    user.crmItemPermissions?.[CONTACTS_ITEM] ||
+    user.itemPermissions?.[CONTACTS_ITEM] ||
+    role?.crmItemPermissions?.[CONTACTS_ITEM] ||
+    role?.itemPermissions?.[CONTACTS_ITEM];
+  return perm?.edit === true;
+}
+
 export function buildDefaultErpPermissionsForRole(roleId: StiHubRoleId): StiHubErpPermissions {
   switch (roleId) {
     case "SUPER_ADMIN":
@@ -1388,4 +1413,40 @@ export function createSeedRbacState(): StiHubRbacState {
       updatedAt: nowIso,
     },
   };
+}
+
+
+/**
+ * Journal do navegador (CISO 14/12): edição por TIPO de cadastro. Passam: administração IAM
+ * (canManageUsersRbac), SUPER_ADMIN, perfil admin do módulo (CRM_ADMIN / ERP_ADMIN) e Full Control
+ * do módulo; senão exige edit=true em algum dos itens da matriz (usuário, na falta o perfil). Chave
+ * ausente no usuário e no perfil: usa a matriz-padrão do tipo de conta (nunca libera item que a
+ * matriz do usuário nega de forma explícita).
+ */
+export function canEditRbacItems(
+  user: Partial<StiHubUserRecord> | null | undefined,
+  guards: Partial<{ canManageUsersRbac: boolean }> | null | undefined,
+  role: { crmItemPermissions?: Record<string, { edit?: boolean }>; erpItemPermissions?: Record<string, { edit?: boolean }>; itemPermissions?: Record<string, { edit?: boolean }> } | null | undefined,
+  macro: StiHubMacroModule,
+  itemIds: readonly string[]
+): boolean {
+  if (!user) return false;
+  if (guards?.canManageUsersRbac) return true;
+  if (user.roleId === "SUPER_ADMIN") return true;
+  if (macro === "CRM" && String(user.crmRole || "") === "CRM_ADMIN") return true;
+  if (macro === "ERP" && String(user.erpRole || "") === "ERP_ADMIN") return true;
+  if (isModuleFullControl(user, macro)) return true;
+  const own = macro === "ERP" ? user.erpItemPermissions : user.crmItemPermissions;
+  const roleOwn = macro === "ERP" ? role?.erpItemPermissions : role?.crmItemPermissions;
+  const hasMatrix = Boolean(own && Object.keys(own).length > 0);
+  const defaults = hasMatrix
+    ? null
+    : macro === "ERP"
+      ? buildDefaultErpItemPermissions((String(user.erpRole || "") || "ERP_COMMERCIAL") as ErpAccountRole)
+      : buildDefaultCrmItemPermissions((String(user.crmRole || "") || "CRM_SALES_REP") as CrmAccountRole);
+  for (const id of itemIds) {
+    const perm = own?.[id] || user.itemPermissions?.[id] || roleOwn?.[id] || role?.itemPermissions?.[id] || defaults?.[id];
+    if (perm?.edit === true) return true;
+  }
+  return false;
 }

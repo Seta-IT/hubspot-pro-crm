@@ -22,9 +22,9 @@ import type {
   ErpRentalContract,
   ErpServiceOrder,
 } from '../../../db/types';
-import { isServiceCreatedProposal } from '../../../app/lib/proposal-client-view';
+import { salesOrderVersion, serviceOrderVersion } from '../../erp/service-order-version';
 import type { ErpCollections } from '../data-port';
-import { includesText, isErpAdmin, requireAllPortfolio, requireOwnerScope, userHasErpAccess } from './common';
+import { erpFullControl, includesText, isErpAdmin, requireAllPortfolio, requireOwnerScope, userHasErpAccess } from './common';
 import {
   CursorSchema,
   defineUseCase,
@@ -40,13 +40,13 @@ import {
 
 const listOf = <T extends z.ZodType>(item: T) => z.object({ data: z.array(item), page: PageInfoSchema });
 const one = <T extends z.ZodType>(item: T) => z.object({ data: item });
-const str = (v: unknown): string => (v === undefined || v === null ? '' : String(v));
-const strOrNull = (v: unknown): string | null => (v === undefined || v === null || v === '' ? null : String(v));
-const num = (v: unknown): number => {
+export const str = (v: unknown): string => (v === undefined || v === null ? '' : String(v));
+export const strOrNull = (v: unknown): string | null => (v === undefined || v === null || v === '' ? null : String(v));
+export const num = (v: unknown): number => {
   const n = Number(v);
   return Number.isFinite(n) ? n : 0;
 };
-const norm = (v: unknown): string =>
+export const norm = (v: unknown): string =>
   String(v ?? '')
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
@@ -70,26 +70,30 @@ const base = {
 // ---------------------------------------------------------------------------
 // Carteira do ERP
 // ---------------------------------------------------------------------------
-interface ErpOwner {
+export interface ErpOwner {
   id: string;
   email: string;
   name: string;
 }
 
 /** null => carteira TODOS (sem filtro). PROPRIOS/EQUIPE => so o dono da credencial (como a tela). */
-function erpOwner(ctx: UseCaseContext): ErpOwner | null {
+export function erpOwner(ctx: UseCaseContext): ErpOwner | null {
   if (ctx.auth.portfolioScope === 'TODOS') return null;
   return { id: ctx.owner.id, email: ctx.owner.email.toLowerCase(), name: ctx.owner.name };
 }
 
-/** Mesma regra do router (isProposalOwnedBy): sellerUserId gravado pelo servidor; senao e-mail. */
+/**
+ * Mesma regra do router (isProposalOwnedBy): sellerUserId gravado pelo servidor; senao e-mail.
+ * Correcao CISO (Lote 2, 4): o MARCADOR em commercialNotes nao amplia mais a visibilidade no
+ * conector (so a flag createdByServiceAccount, que so o servidor grava).
+ */
 export function proposalOwnedBy(p: Pick<ErpCommercialProposal, 'sellerUserId' | 'sellerEmail' | 'createdByServiceAccount' | 'commercialNotes'>, o: ErpOwner): boolean {
-  if (isServiceCreatedProposal(p)) return true;
+  if (p.createdByServiceAccount === true) return true;
   if (p.sellerUserId) return norm(p.sellerUserId) !== '' && norm(p.sellerUserId) === norm(o.id);
   return norm(p.sellerEmail) !== '' && norm(p.sellerEmail) === norm(o.email);
 }
 
-async function companyIdsOwnedBy(ctx: UseCaseContext, o: ErpOwner): Promise<Set<string>> {
+export async function companyIdsOwnedBy(ctx: UseCaseContext, o: ErpOwner): Promise<Set<string>> {
   const snap = await ctx.data.snapshot('crm');
   const ids = new Set<string>();
   for (const c of snap.companies) {
@@ -99,13 +103,35 @@ async function companyIdsOwnedBy(ctx: UseCaseContext, o: ErpOwner): Promise<Set<
   return ids;
 }
 
-function contractInScope(c: ErpRentalContract, o: ErpOwner | null, ownedCompanies: Set<string>): boolean {
+/**
+ * Correcao CISO (Lote 2, 2): POSSE POR ID na escrita. Carteira TODOS => livre. Senao o registro
+ * precisa ter ID de dono (campo do proprio registro ou metadado do conector) igual ao dono da
+ * credencial (diferente => 404 neutro). Sem ID de dono => so controle total do ERP; senao 403.
+ * Nome do vendedor/tecnico NUNCA da posse para escrever (homonimo).
+ */
+export async function requireWriteOwner(ctx: UseCaseContext, entity: string, recordId: string, nativeOwnerId: unknown, label: string): Promise<void> {
+  if (ctx.auth.portfolioScope === 'TODOS') return;
+  const native = typeof nativeOwnerId === 'string' ? nativeOwnerId.trim() : '';
+  const ownerId = native || (await ctx.owners.get(entity, recordId)) || '';
+  if (ownerId) {
+    if (ownerId === ctx.owner.id) return;
+    throw notFound(label);
+  }
+  if (erpFullControl(ctx.owner)) return;
+  throw new UseCaseError(
+    403,
+    'OWNER_ID_REQUIRED',
+    `${label} sem ID de usuario dono: a escrita pela integracao exige carteira TODOS ou controle total do ERP (posse por nome nao vale).`
+  );
+}
+
+export function contractInScope(c: ErpRentalContract, o: ErpOwner | null, ownedCompanies: Set<string>): boolean {
   if (!o) return true;
   if (c.sellerName && norm(c.sellerName) === norm(o.name)) return true;
   return !!c.companyId && ownedCompanies.has(c.companyId);
 }
 
-function serviceOrderInScope(s: Pick<ErpServiceOrder, 'sellerName' | 'technicianName'>, o: ErpOwner | null): boolean {
+export function serviceOrderInScope(s: Pick<ErpServiceOrder, 'sellerName' | 'technicianName'>, o: ErpOwner | null): boolean {
   if (!o) return true;
   const n = norm(o.name);
   return !!n && (norm(s.sellerName) === n || norm(s.technicianName) === n);
@@ -119,13 +145,13 @@ function decodeOffset(cursor: string | undefined): number {
 }
 const encodeOffset = (n: number) => Buffer.from(`o:${n}`, 'utf8').toString('base64url');
 
-function unwrapRead(res: { status: number; body: any }, what: string): any {
+export function unwrapRead(res: { status: number; body: any }, what: string): any {
   if (res.status === 404) throw notFound(what);
   if (res.status < 200 || res.status >= 300) throw new UseCaseError(502, 'UPSTREAM_ERROR', `Falha interna ao ler ${what}.`);
   return res.body;
 }
 
-async function collections(ctx: UseCaseContext): Promise<ErpCollections> {
+export async function collections(ctx: UseCaseContext): Promise<ErpCollections> {
   return ctx.data.erpCollections();
 }
 
@@ -204,7 +230,7 @@ export const ProposalDto = ProposalSummaryDto.extend({
     })
   ),
 });
-const toProposal = (p: ErpCommercialProposal): z.infer<typeof ProposalDto> => ({
+export const toProposal = (p: ErpCommercialProposal): z.infer<typeof ProposalDto> => ({
   ...toProposalSummary(p),
   companyCnpj: str(p.companyCnpj),
   paymentCondition: str(p.paymentCondition),
@@ -229,7 +255,7 @@ const toProposal = (p: ErpCommercialProposal): z.infer<typeof ProposalDto> => ({
   })),
 });
 
-const VersionDto = z.object({
+export const VersionDto = z.object({
   version: z.number(),
   versionLabel: z.string(),
   savedAt: z.string(),
@@ -297,7 +323,7 @@ export const ContractDto = ContractSummaryDto.extend({
     })
   ),
 });
-const toContract = (c: ErpRentalContract): z.infer<typeof ContractDto> => ({
+export const toContract = (c: ErpRentalContract): z.infer<typeof ContractDto> => ({
   ...toContractSummary(c),
   companyCnpj: str(c.companyCnpj),
   paymentMethod: strOrNull(c.paymentMethod),
@@ -316,6 +342,8 @@ const toContract = (c: ErpRentalContract): z.infer<typeof ContractDto> => ({
 
 export const ServiceOrderDto = z.object({
   id: z.string(),
+  /** Correcao CISO (Lote 2, 7): versao para controle otimista (expectedVersion no update). */
+  version: z.string(),
   code: z.string(),
   status: z.string(),
   companyId: z.string().nullable(),
@@ -330,8 +358,9 @@ export const ServiceOrderDto = z.object({
   equipmentName: z.string().nullable(),
   serialNumber: z.string().nullable(),
 });
-const toServiceOrder = (s: ErpServiceOrder): z.infer<typeof ServiceOrderDto> => ({
+export const toServiceOrder = (s: ErpServiceOrder): z.infer<typeof ServiceOrderDto> => ({
   id: str(s.id),
+  version: serviceOrderVersion(s as unknown as Record<string, unknown>),
   code: str(s.code),
   status: str(s.status),
   companyId: strOrNull(s.companyId),
@@ -347,8 +376,10 @@ const toServiceOrder = (s: ErpServiceOrder): z.infer<typeof ServiceOrderDto> => 
   serialNumber: strOrNull(s.serialNumber),
 });
 
-const SaleOrderDto = z.object({
+export const SaleOrderDto = z.object({
   id: z.string(),
+  /** CISO 26/11 (Lote 2, 3/6): versao para controle otimista (expectedVersion no update). */
+  version: z.string(),
   code: z.string(),
   companyName: z.string(),
   sellerName: z.string(),
@@ -359,7 +390,7 @@ const SaleOrderDto = z.object({
   saleType: z.string().nullable(),
   paymentMethod: z.string().nullable(),
 });
-const PurchaseOrderDto = z.object({
+export const PurchaseOrderDto = z.object({
   id: z.string(),
   code: z.string(),
   supplierName: z.string(),
@@ -390,7 +421,7 @@ export const CatalogItemDto = z.object({
   costPrice: z.number().nullable(),
   profitMarginPercent: z.number().nullable(),
 });
-const toCatalogItem = (c: ErpCatalogItem, showCost: boolean): z.infer<typeof CatalogItemDto> => ({
+export const toCatalogItem = (c: ErpCatalogItem, showCost: boolean): z.infer<typeof CatalogItemDto> => ({
   id: str(c.id),
   code: str(c.gestaoClickCode),
   name: str(c.name),
@@ -408,7 +439,7 @@ const toCatalogItem = (c: ErpCatalogItem, showCost: boolean): z.infer<typeof Cat
   profitMarginPercent: showCost && c.profitMarginPercent !== undefined ? num(c.profitMarginPercent) : null,
 });
 
-const SupplierDto = z.object({
+export const SupplierDto = z.object({
   id: z.string(),
   name: z.string(),
   legalName: z.string(),
@@ -434,7 +465,7 @@ export function maskPhone(v: unknown): string {
   return `****${d.slice(-4)}`;
 }
 
-const FinancialEntryDto = z.object({
+export const FinancialEntryDto = z.object({
   id: z.string(),
   type: z.string(),
   category: z.string(),
@@ -516,14 +547,46 @@ const toInvoice = (i: any): z.infer<typeof InvoiceDto> => ({
 });
 
 /** Configuracoes fiscais: allowlist SEM CSC, token do CSC, CNPJ do certificado ou autXML. */
-export const FiscalSettingsDto = z.object({
-  nfe: z.object({ environment: z.string(), serie: z.string(), simplifiedDanfe: z.boolean() }),
-  nfce: z.object({ environment: z.string(), serie: z.string(), cscConfigured: z.boolean() }),
-  nfse: z.object({ environment: z.string(), standard: z.string(), rpsSerie: z.string() }),
-  xmlDownloadAuthorizationsCount: z.number(),
-  certificate: z.object({ status: z.string(), validUntil: z.string().nullable() }),
-  updatedAt: z.string().nullable(),
-});
+/**
+ * CISO 26/11 (2a rodada): configuracoes fiscais em DTO FECHADO (allowlist, .strict()).
+ * NUNCA saem: certificado A1 (conteudo/PFX/base64/senha/CNPJ do certificado), CSC e ID do token
+ * do CSC (SEFAZ), serie/numeracao (serie NF-e/NFC-e, serie RPS, proximo numero, seed de producao)
+ * e credenciais de qualquer tipo. Do certificado sai so a situacao e a data de validade (AAAA-MM-DD).
+ */
+const FiscalEnvDto = z.enum(['HOMOLOGACAO', 'PRODUCAO']);
+export const FiscalSettingsDto = z
+  .object({
+    nfe: z.object({ environment: FiscalEnvDto, simplifiedDanfe: z.boolean() }).strict(),
+    nfce: z.object({ environment: FiscalEnvDto, cscConfigured: z.boolean() }).strict(),
+    nfse: z.object({ environment: FiscalEnvDto, standard: z.enum(['INTEGRADORA', 'NACIONAL', 'OUTRO']) }).strict(),
+    xmlDownloadAuthorizationsCount: z.number(),
+    certificate: z.object({ status: z.enum(['NAO_CONFIGURADO', 'VALIDO', 'VENCIDO', 'DESCONHECIDO']), validUntil: z.string().nullable() }).strict(),
+    updatedAt: z.string().nullable(),
+  })
+  .strict();
+
+const fiscalEnv = (v: unknown): 'HOMOLOGACAO' | 'PRODUCAO' => (v === 'PRODUCAO' ? 'PRODUCAO' : 'HOMOLOGACAO');
+const isoDateOnly = (v: unknown): string | null => {
+  const m = typeof v === 'string' ? /^(\d{4}-\d{2}-\d{2})/.exec(v) : null;
+  return m ? m[1] : null;
+};
+
+/** Monta o DTO fiscal so com as chaves da allowlist (campo novo/desconhecido do app nunca sai). */
+export function toFiscalSettingsDto(raw: unknown): z.infer<typeof FiscalSettingsDto> {
+  const s: any = raw && typeof raw === 'object' ? raw : {};
+  const certStatus = s.certificate?.status;
+  return FiscalSettingsDto.parse({
+    nfe: { environment: fiscalEnv(s.nfe?.environment), simplifiedDanfe: s.nfe?.simplifiedDanfe === true },
+    nfce: { environment: fiscalEnv(s.nfce?.environment), cscConfigured: typeof s.nfce?.csc === 'string' && s.nfce.csc.length > 0 },
+    nfse: { environment: fiscalEnv(s.nfse?.environment), standard: s.nfse?.standard === 'INTEGRADORA' || s.nfse?.standard === 'NACIONAL' ? s.nfse.standard : 'OUTRO' },
+    xmlDownloadAuthorizationsCount: Array.isArray(s.xmlDownloadAuthorizations) ? s.xmlDownloadAuthorizations.length : 0,
+    certificate: {
+      status: certStatus === undefined || certStatus === null ? 'NAO_CONFIGURADO' : ['NAO_CONFIGURADO', 'VALIDO', 'VENCIDO'].includes(certStatus) ? certStatus : 'DESCONHECIDO',
+      validUntil: isoDateOnly(s.certificate?.validUntil),
+    },
+    updatedAt: typeof s.updatedAt === 'string' ? s.updatedAt : null,
+  });
+}
 
 const GcStatusDto = z.object({
   connected: z.boolean(),
@@ -536,6 +599,120 @@ const GcStatusDto = z.object({
 // ---------------------------------------------------------------------------
 // PAINEL / SINCRONIZACAO
 // ---------------------------------------------------------------------------
+/**
+ * Correcao CISO 26/11 (Lote 1): o painel sai por DTO FECHADO (allowlist). Campo novo do app NAO
+ * aparece no conector ate entrar aqui. Financeiro so com alcada Financeiro; saldo bancario so com
+ * canViewBankBalances (senao null, nunca o valor).
+ */
+const CountDto = z.object({ count: z.number(), value: z.number() });
+const CountWithSourceDto = CountDto.extend({ bySource: z.object({ stihub: CountDto, gc: CountDto }) });
+export const ErpDashboardDto = z
+  .object({
+    month: z.string(),
+    monthLabel: z.string(),
+    today: z.string(),
+    generatedAt: z.string(),
+    financeVisible: z.boolean(),
+    bankBalancesVisible: z.boolean(),
+    proposals: z.object({ made: CountWithSourceDto, approved: CountWithSourceDto, approvalRate: z.number().nullable(), approvalRateValue: z.number().nullable() }).strict(),
+    invoiced: CountDto.nullable(),
+    sales: z.object({ monthTotal: z.number(), fromProposals: z.number(), imported: z.number() }).strict(),
+    counts: z.object({ receivedMonth: z.number().nullable(), paidMonth: z.number().nullable() }).strict(),
+    summary: z
+      .object({
+        availableBalanceToday: z.number().nullable(),
+        bankAccountsSummaryText: z.string().nullable(),
+        receivableToday: z.number().nullable(),
+        payableToday: z.number().nullable(),
+        receivedMonth: z.number().nullable(),
+        receivedMonthPlanned: z.number().nullable(),
+        receivedMonthPercent: z.number().nullable(),
+        paidMonth: z.number().nullable(),
+        paidMonthPlanned: z.number().nullable(),
+        paidMonthPercent: z.number().nullable(),
+        cashFlowPeriodBalance: z.number().nullable(),
+        salesPeriodTotal: z.number(),
+        salesMonthlyAverage: z.number(),
+        salesCurrentMonthToDate: z.number(),
+      })
+      .strict(),
+    monthly: z.array(
+      z
+        .object({
+          month: z.string(),
+          label: z.string(),
+          proposalsMade: CountDto,
+          proposalsApproved: CountDto,
+          invoiced: CountDto.nullable(),
+          recebimentos: z.number().nullable(),
+          pagamentos: z.number().nullable(),
+          saldo: z.number().nullable(),
+          vendas: z.number(),
+        })
+        .strict()
+    ),
+  })
+  .strict();
+export type ErpDashboardDtoT = z.infer<typeof ErpDashboardDto>;
+
+const toCount = (v: any): { count: number; value: number } => ({ count: num(v?.count), value: num(v?.value) });
+const toCountOrNull = (v: any) => (v && typeof v === 'object' ? toCount(v) : null);
+const numOrNull = (v: unknown): number | null => (v === null || v === undefined || v === '' || !Number.isFinite(Number(v)) ? null : Number(v));
+
+/** Mapeia o painel do app para o DTO fechado. Nada fora da allowlist passa. */
+export function toDashboardDto(raw: any, opts: { finance: boolean; banks: boolean }): ErpDashboardDtoT {
+  const d = raw && typeof raw === 'object' ? raw : {};
+  const finance = opts.finance && d.financeVisible !== false;
+  const banks = finance && opts.banks;
+  const s = d.summary && typeof d.summary === 'object' ? d.summary : {};
+  const f = (v: unknown) => (finance ? numOrNull(v) : null);
+  const withSource = (v: any) => ({ ...toCount(v), bySource: { stihub: toCount(v?.bySource?.stihub), gc: toCount(v?.bySource?.gc) } });
+  return {
+    month: str(d.month),
+    monthLabel: str(d.monthLabel),
+    today: str(d.today),
+    generatedAt: str(d.generatedAt),
+    financeVisible: finance,
+    bankBalancesVisible: banks,
+    proposals: {
+      made: withSource(d.proposals?.made),
+      approved: withSource(d.proposals?.approved),
+      approvalRate: numOrNull(d.proposals?.approvalRate),
+      approvalRateValue: numOrNull(d.proposals?.approvalRateValue),
+    },
+    invoiced: finance ? toCountOrNull(d.invoiced) : null,
+    sales: { monthTotal: num(d.sales?.monthTotal), fromProposals: num(d.sales?.fromProposals), imported: num(d.sales?.imported) },
+    counts: { receivedMonth: f(d.counts?.receivedMonth), paidMonth: f(d.counts?.paidMonth) },
+    summary: {
+      availableBalanceToday: banks ? numOrNull(s.availableBalanceToday) : null,
+      bankAccountsSummaryText: banks ? strOrNull(s.bankAccountsSummaryText) : null,
+      receivableToday: f(s.receivableToday),
+      payableToday: f(s.payableToday),
+      receivedMonth: f(s.receivedMonth),
+      receivedMonthPlanned: f(s.receivedMonthPlanned),
+      receivedMonthPercent: f(s.receivedMonthPercent),
+      paidMonth: f(s.paidMonth),
+      paidMonthPlanned: f(s.paidMonthPlanned),
+      paidMonthPercent: f(s.paidMonthPercent),
+      cashFlowPeriodBalance: f(s.cashFlowPeriodBalance),
+      salesPeriodTotal: num(s.salesPeriodTotal),
+      salesMonthlyAverage: num(s.salesMonthlyAverage),
+      salesCurrentMonthToDate: num(s.salesCurrentMonthToDate),
+    },
+    monthly: (Array.isArray(d.monthly) ? d.monthly : []).slice(0, 24).map((m: any) => ({
+      month: str(m?.month),
+      label: str(m?.label),
+      proposalsMade: toCount(m?.proposalsMade),
+      proposalsApproved: toCount(m?.proposalsApproved),
+      invoiced: finance ? toCountOrNull(m?.invoiced) : null,
+      recebimentos: f(m?.recebimentos),
+      pagamentos: f(m?.pagamentos),
+      saldo: f(m?.saldo),
+      vendas: num(m?.vendas),
+    })),
+  };
+}
+
 export const erpDashboardGet = defineUseCase({
   ...base,
   operationId: 'erp.dashboard.get',
@@ -544,10 +721,10 @@ export const erpDashboardGet = defineUseCase({
   pathParams: [],
   summary: 'Painel do ERP',
   description:
-    'Painel do ERP (propostas feitas/aprovadas, vendas e, com alcada Financeiro, faturado/recebido/pago e saldos) dos ultimos 6 meses. Exige carteira TODOS.',
+    'Painel do ERP (propostas feitas/aprovadas, vendas e, com alcada Financeiro, faturado/recebido/pago; saldo bancario so com canViewBankBalances) dos ultimos 6 meses, em DTO fechado. Exige carteira TODOS.',
   requiredScope: 'erp:dashboard:read',
   inputSchema: z.object({ month: MonthSchema.optional() }).strict(),
-  outputSchema: one(AggregateSchema),
+  outputSchema: one(ErpDashboardDto),
   async handler(input, ctx) {
     requireOwnerScope(ctx, 'erp:dashboard:read');
     requireAllPortfolio(ctx, 'O painel do ERP');
@@ -556,15 +733,7 @@ export const erpDashboardGet = defineUseCase({
       await ctx.data.read('/api/erp/dashboard', { ...(input.month ? { mes: input.month } : {}), ...(finance ? {} : { _integrationIncludeFinance: '0' }) }),
       'Painel'
     );
-    const data = body?.data && typeof body.data === 'object' ? { ...(body.data as Record<string, unknown>) } : {};
-    // Correcao CISO (Lote 1, a): saldo bancario so com canViewBankBalances (mesma regra dos saldos
-    // em contas bancarias). Sem a permissao => campos de saldo null (nunca o valor).
-    const banks = ctx.owner.erpAccess.canViewBankBalances === true;
-    if (data.summary && typeof data.summary === 'object') {
-      data.summary = { ...(data.summary as Record<string, unknown>), ...(banks ? {} : { availableBalanceToday: null, bankAccountsSummaryText: null }) };
-    }
-    data.bankBalancesVisible = banks && data.financeVisible !== false;
-    return { data };
+    return { data: toDashboardDto(body?.data, { finance, banks: ctx.owner.erpAccess.canViewBankBalances === true }) };
   },
 });
 
@@ -604,13 +773,20 @@ export const erpSyncStatusGet = defineUseCase({
 // ---------------------------------------------------------------------------
 // PROPOSTAS / ORCAMENTOS
 // ---------------------------------------------------------------------------
-async function loadOwnedProposal(ctx: UseCaseContext, id: string): Promise<ErpCommercialProposal> {
+export async function loadOwnedProposal(ctx: UseCaseContext, id: string): Promise<ErpCommercialProposal> {
   const res = await ctx.data.read(`/api/erp/proposals/${encodeURIComponent(id)}`);
   const body = unwrapRead(res, 'Proposta');
   const p = body?.data as ErpCommercialProposal | undefined;
   if (!p || typeof p !== 'object' || !p.id) throw notFound('Proposta');
   const o = erpOwner(ctx);
   if (o && !proposalOwnedBy(p, o)) throw notFound('Proposta');
+  return p;
+}
+
+/** Proposta para ESCRITA/ACAO: carteira + posse por ID (sellerUserId nativo ou registro). */
+export async function loadWritableProposal(ctx: UseCaseContext, id: string): Promise<ErpCommercialProposal> {
+  const p = await loadOwnedProposal(ctx, id);
+  await requireWriteOwner(ctx, 'erp.proposal', p.id, (p as { sellerUserId?: unknown }).sellerUserId, 'Proposta');
   return p;
 }
 
@@ -772,14 +948,24 @@ export const erpProposalAcceptanceGet = defineUseCase({
 // ---------------------------------------------------------------------------
 // CONTRATOS DE LOCACAO
 // ---------------------------------------------------------------------------
-async function contractsInScope(ctx: UseCaseContext): Promise<ErpRentalContract[]> {
+export async function contractsInScope(ctx: UseCaseContext): Promise<ErpRentalContract[]> {
   const o = erpOwner(ctx);
   const owned = o ? await companyIdsOwnedBy(ctx, o) : new Set<string>();
   return (await collections(ctx)).rentalContracts.filter((c) => c && contractInScope(c, o, owned));
 }
-async function findContract(ctx: UseCaseContext, id: string): Promise<ErpRentalContract> {
+export async function findContract(ctx: UseCaseContext, id: string): Promise<ErpRentalContract> {
   const c = (await contractsInScope(ctx)).find((x) => x.id === id || norm(x.contractNumber) === norm(id));
   if (!c) throw notFound('Contrato');
+  return c;
+}
+
+/**
+ * Contrato para ESCRITA/ACAO (Lote 3 alinhado a correcao CISO Lote 2, 2): carteira de leitura + posse
+ * por ID (registro api_record_owners). Sem ID dono => so TODOS ou controle total do ERP.
+ */
+export async function findWritableContract(ctx: UseCaseContext, id: string): Promise<ErpRentalContract> {
+  const c = await findContract(ctx, id);
+  await requireWriteOwner(ctx, 'erp.contract', c.id, null, 'Contrato');
   return c;
 }
 
@@ -995,6 +1181,7 @@ export const erpSalesOrdersList = defineUseCase({
     return {
       data: data.map((s) => ({
         id: str(s.id),
+        version: salesOrderVersion(s as unknown as Record<string, unknown>),
         code: str(s.code),
         companyName: str(s.companyName),
         sellerName: str(s.sellerName),
@@ -1049,7 +1236,7 @@ export const erpPurchaseOrdersList = defineUseCase({
 // ---------------------------------------------------------------------------
 // CATALOGO E LISTAS AUXILIARES
 // ---------------------------------------------------------------------------
-const showCatalogCost = (ctx: UseCaseContext) => userHasErpAccess(ctx.owner, 'finance', 'VIEW');
+export const showCatalogCost = (ctx: UseCaseContext) => userHasErpAccess(ctx.owner, 'finance', 'VIEW');
 
 export const erpCatalogList = defineUseCase({
   ...base,
@@ -1348,25 +1535,15 @@ export const erpFiscalSettingsGet = defineUseCase({
   toolName: 'erp_fiscal_settings_get',
   path: '/api/v1/erp/fiscal-settings',
   pathParams: [],
-  summary: 'Configuracoes fiscais (mascaradas)',
-  description: 'Ambiente e serie de NF-e/NFC-e/NFS-e e situacao do certificado. Segredos (CSC, token do CSC) NUNCA saem. Exige carteira TODOS + alcada Fiscal.',
+  summary: 'Configuracoes fiscais (DTO fechado)',
+  description: 'Ambiente de NF-e/NFC-e/NFS-e e situacao/validade do certificado. Certificado A1, CSC/token da SEFAZ, serie/numeracao e credenciais NUNCA saem. Exige carteira TODOS + alcada Fiscal (VIEW+).',
   requiredScope: 'erp:fiscal:read',
   inputSchema: z.object({}).strict(),
   outputSchema: one(FiscalSettingsDto),
   async handler(_input, ctx) {
     requireOwnerScope(ctx, 'erp:fiscal:read');
     requireAllPortfolio(ctx, 'O fiscal');
-    const s: any = (await collections(ctx)).fiscalDocumentSettings || {};
-    return {
-      data: {
-        nfe: { environment: str(s.nfe?.environment || 'HOMOLOGACAO'), serie: str(s.nfe?.serie), simplifiedDanfe: s.nfe?.simplifiedDanfe === true },
-        nfce: { environment: str(s.nfce?.environment || 'HOMOLOGACAO'), serie: str(s.nfce?.serie), cscConfigured: Boolean(s.nfce?.csc) },
-        nfse: { environment: str(s.nfse?.environment || 'HOMOLOGACAO'), standard: str(s.nfse?.standard), rpsSerie: str(s.nfse?.rpsSerie) },
-        xmlDownloadAuthorizationsCount: Array.isArray(s.xmlDownloadAuthorizations) ? s.xmlDownloadAuthorizations.length : 0,
-        certificate: { status: str(s.certificate?.status || 'NAO_CONFIGURADO'), validUntil: strOrNull(s.certificate?.validUntil) },
-        updatedAt: strOrNull(s.updatedAt),
-      },
-    };
+    return { data: toFiscalSettingsDto((await collections(ctx)).fiscalDocumentSettings) };
   },
 });
 

@@ -145,7 +145,8 @@ export default function OverviewAiCopilotTab({
     return (
       <div className="space-y-3 py-2">
         {list.map((st, idx) => {
-          const pct = Math.max(12, Math.round((st.totalValue / maxVal) * 100));
+          // Etapa sem valor fica sem barra; as demais têm um mínimo para continuarem visíveis.
+          const pct = st.totalValue > 0 ? Math.max(4, Math.round((st.totalValue / maxVal) * 100)) : 0;
           return (
             <div key={st.stageId} className="space-y-1">
               <div className="flex items-center justify-between text-xs">

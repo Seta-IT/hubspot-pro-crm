@@ -190,7 +190,16 @@ function safeHttpsUrl(raw: unknown): string | null {
   }
 }
 
-export function publicFormDefinition(form: WebForm) {
+/**
+ * Sitekey PUBLICA do Turnstile (STI_HUB_FORMS_TURNSTILE_SITEKEY). Sem a env (ou com formato invalido)
+ * devolve null e o embed continua sem widget. Nunca confundir com o segredo (STI_HUB_FORMS_CAPTCHA_SECRET).
+ */
+export function publicTurnstileSiteKey(env: NodeJS.ProcessEnv = process.env): string | null {
+  const raw = String(env.STI_HUB_FORMS_TURNSTILE_SITEKEY || '').trim();
+  return /^[0-9A-Za-z_-]{1,100}$/.test(raw) ? raw : null;
+}
+
+export function publicFormDefinition(form: WebForm, env: NodeJS.ProcessEnv = process.env) {
   return {
     id: form.id,
     slug: form.slug,
@@ -213,6 +222,7 @@ export function publicFormDefinition(form: WebForm) {
     submitButtonText: form.submitButtonText || 'Enviar',
     redirectUrl: safeHttpsUrl(form.redirectUrl),
     requireLgpdConsent: form.requireLgpdConsent !== false,
+    turnstileSiteKey: publicTurnstileSiteKey(env),
     lgpdConsentText:
       form.lgpdConsentText ||
       'Autorizo o tratamento dos meus dados pela Seta Telecom LTDA para contato comercial, com direito de descadastro a qualquer momento.',

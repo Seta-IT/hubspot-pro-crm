@@ -145,8 +145,35 @@ export function proposalListTotal(p: AnyP): number {
 export function gcIdOf(p: AnyP): string | null {
   const src = (p as any).gcSource;
   if (src && src.id) return String(src.id);
+  const exported = (p as any).gestaoClickOrcamentoId || (p as any).gestaoClickExport?.orcamentoId;
+  if (exported) return String(exported);
   const m = String(p.id || '').match(/^prop-gc-(\d+)$/);
   return m ? m[1] : null;
+}
+
+/**
+ * Grava só o id e o log da exportação STI-hub → GC no JSON já existente.
+ * Não substitui o restante da proposta (edição comercial concorrente permanece).
+ * Sem coluna nova: gc_id e data jsonb já existem.
+ */
+export async function persistProposalGcExportMarker(db: PgQ, proposal: AnyP): Promise<void> {
+  const id = String(proposal?.id || '').trim();
+  if (!id) return;
+  const gcId = gcIdOf(proposal);
+  const orcamentoId = (proposal as any).gestaoClickOrcamentoId ?? (proposal as any).gestaoClickExport?.orcamentoId ?? null;
+  const exp = (proposal as any).gestaoClickExport ?? null;
+  await db.query(
+    `UPDATE erp_proposals
+        SET gc_id = $2,
+            data = jsonb_set(
+              jsonb_set(COALESCE(data, '{}'::jsonb), '{gestaoClickOrcamentoId}', $3::jsonb, true),
+              '{gestaoClickExport}', $4::jsonb, true
+            ),
+            updated_at = NOW(),
+            row_version = row_version + 1
+      WHERE id = $1`,
+    [id, gcId, JSON.stringify(orcamentoId), JSON.stringify(exp)]
+  );
 }
 
 export function hashProposal(p: unknown): string {
@@ -275,6 +302,46 @@ export async function getProposalsByDealOrCompany(db: PgQ, dealId: string, compa
     [dealId, companyId, limit]
   );
   return (res.rows || []).map(rowToStored);
+}
+
+export const PROPOSALS_BY_COMPANY_PAGE = 500;
+const PROPOSAL_ID_CHUNK = 200;
+
+/**
+ * Base principal (15/12): TODAS as propostas das empresas de um merge/Auto-Clean (reaponta
+ * company_id). Paginação completa por id (keyset), sem teto: CISO 15/12 (médio 3) — o LIMIT 500
+ * deixava propostas para trás. Ids em lotes de 200.
+ */
+export async function getProposalsByCompanyIds(db: PgQ, companyIds: string[], pageSize = PROPOSALS_BY_COMPANY_PAGE): Promise<StoredProposal[]> {
+  const ids = Array.from(new Set(companyIds.map((x) => String(x || '').trim()).filter(Boolean)));
+  const out: StoredProposal[] = [];
+  const page = Math.max(1, Math.floor(pageSize));
+  for (let i = 0; i < ids.length; i += PROPOSAL_ID_CHUNK) {
+    const chunk = ids.slice(i, i + PROPOSAL_ID_CHUNK);
+    let after = '';
+    for (;;) {
+      const res = await db.query(
+        `SELECT id, data, row_version FROM erp_proposals WHERE company_id = ANY($1::text[]) AND id > $2 ORDER BY id ASC LIMIT $3`,
+        [chunk, after, page]
+      );
+      const rows = res.rows || [];
+      for (const r of rows) out.push(rowToStored(r));
+      if (rows.length < page) break;
+      after = String(rows[rows.length - 1].id);
+    }
+  }
+  return out;
+}
+
+/** Propostas por id exato, todas (lotes de 200): desfazer de merge com qualquer quantidade. */
+export async function getProposalsByIds(db: PgQ, proposalIds: string[]): Promise<StoredProposal[]> {
+  const ids = Array.from(new Set(proposalIds.map((x) => String(x || '').trim()).filter(Boolean)));
+  const out: StoredProposal[] = [];
+  for (let i = 0; i < ids.length; i += PROPOSAL_ID_CHUNK) {
+    const res = await db.query(`SELECT id, data, row_version FROM erp_proposals WHERE id = ANY($1::text[])`, [ids.slice(i, i + PROPOSAL_ID_CHUNK)]);
+    for (const r of res.rows || []) out.push(rowToStored(r));
+  }
+  return out;
 }
 
 /** Maior numero GC ocupado (piso GESTAOCLICK_LAST_IMPORTED_PROPOSAL_NUMBER). Proximo = este + 1. */

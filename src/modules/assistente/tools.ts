@@ -512,9 +512,30 @@ async function carregarFiltrado(f: Filtro, api: ApiCaller): Promise<{ ok: true; 
       return { ok: false, res: { status: 403, body: { error: 'Seu perfil não tem alçada financeira (Financeiro/Bancos).' } } };
     }
   }
-  const res = await api({ method: 'GET', path: def.path });
+  let res = await api({ method: 'GET', path: def.path });
   if (res.status < 200 || res.status >= 300) return { ok: false, res };
-  const all = Array.isArray(def.pick(res.body)) ? def.pick(res.body) : [];
+  let all: any[] = Array.isArray(def.pick(res.body)) ? def.pick(res.body) : [];
+  // Revisão CISO M1 (PR #113): /api/contacts sem limit devolve só a página padrão; pagina por dentro.
+  if (def.path === '/api/contacts') {
+    const total = Number(res.body?.total);
+    const joined = [...all];
+    // Revisão CISO N3: lista parcial (falha de página, página vazia antes do total ou limite de páginas) vira erro.
+    const incompleto = () => ({
+      ok: false as const,
+      res: { status: 502, body: { error: 'Não foi possível carregar todos os contatos agora. Tente de novo.' } },
+    });
+    for (let pages = 0; Number.isFinite(total) && joined.length < total; pages += 1) {
+      if (pages >= 200) return incompleto();
+      const next = await api({ method: 'GET', path: `/api/contacts?limit=500&offset=${joined.length}` });
+      if (next.status < 200 || next.status >= 300) return { ok: false, res: next };
+      const page = Array.isArray(def.pick(next.body)) ? def.pick(next.body) : [];
+      if (!page.length) return incompleto();
+      joined.push(...page);
+    }
+    if (Number.isFinite(total) && joined.length < total) return incompleto();
+    all = joined;
+    res = { ...res, body: { ...(res.body || {}), data: joined } };
+  }
   const busca = f.busca ? compact(f.busca) : '';
   const status = f.status ? fold(f.status) : '';
   const rows = all.filter((r: any) => {
@@ -1624,6 +1645,30 @@ function criarLeitor(api: ApiCaller) {
 }
 type Leitor = ReturnType<typeof criarLeitor>;
 
+/** Revisão CISO M1 (PR #113): GET /api/contacts sem limit devolve só a página padrão; aqui pagina por dentro. */
+async function listarTodosContatos(L: Leitor): Promise<any[]> {
+  const out: any[] = [];
+  // Revisão CISO N3: lista parcial não é devolvida como sucesso; registra a falha (aviso "Não consegui consultar").
+  const falhou = () => {
+    L.falhas.add('Contatos');
+    return [];
+  };
+  for (let offset = 0, pages = 0; ; pages += 1, offset += 500) {
+    if (pages >= 200) return falhou();
+    const res = await L.get(`/api/contacts?limit=500&offset=${offset}`);
+    if (res.status === 401 || res.status === 403) {
+      L.negados.add('Contatos');
+      return [];
+    }
+    if (res.status < 200 || res.status >= 300 || !Array.isArray(res.body?.data)) return falhou();
+    const page: any[] = res.body.data.filter((x: any) => x && typeof x === 'object');
+    out.push(...page);
+    const total = Number(res.body?.total);
+    if (Number.isFinite(total) ? out.length >= total : page.length < 500) return out;
+    if (!page.length) return falhou();
+  }
+}
+
 const semZeros = (v: unknown) => compact(v).replace(/^0+(?=\d)/, '');
 const igualCodigo = (a: unknown, b: unknown) => {
   const x = semZeros(a);
@@ -1769,7 +1814,7 @@ async function resolverIdentificador(id: Identificador, L: Leitor): Promise<Acha
   const vendas = () => L.lista('/api/erp/overview', 'Vendas', overviewPick('salesOrders'));
   const chamados = (q: string) => L.lista(`/api/tickets?${new URLSearchParams({ search: q, limit: '50' }).toString()}`, 'Chamados');
   const empresas = (q?: string) => L.lista(q ? `/api/companies?search=${encodeURIComponent(q)}&limit=20` : '/api/companies', 'Clientes');
-  const contatos = () => L.lista('/api/contacts', 'Contatos');
+  const contatos = () => listarTodosContatos(L);
   switch (id.tipo) {
     case 'link_proposta':
     case 'id_proposta': {
@@ -1883,7 +1928,7 @@ async function buscarTexto(termo: string, L: Leitor): Promise<Achado[]> {
   out.push(...(await L.lista('/api/erp/overview', 'Ordens de serviço', overviewPick('serviceOrders'))).filter((o) => combina(o.code, o.companyName, o.description, o.equipmentName)).slice(0, 10).map(achadoOs));
   out.push(...(await L.lista('/api/erp/overview', 'Fornecedores', overviewPick('suppliers'))).filter((f) => combina(f.name, f.legalName)).slice(0, 10).map(achadoFornecedor));
   out.push(...(await L.lista('/api/erp/catalog', 'Produtos')).filter((p) => combina(p.name, p.brand, p.modelName, p.gestaoClickCode)).slice(0, 10).map(achadoProduto));
-  out.push(...(await L.lista('/api/contacts', 'Contatos')).filter((c) => combina(c.firstName, c.lastName, `${c.firstName || ''} ${c.lastName || ''}`, c.email)).slice(0, 10).map(achadoContato));
+  out.push(...(await listarTodosContatos(L)).filter((c) => combina(c.firstName, c.lastName, `${c.firstName || ''} ${c.lastName || ''}`, c.email)).slice(0, 10).map(achadoContato));
   out.push(...(await L.lista(`/api/tickets?${new URLSearchParams({ search: termo, limit: '20' }).toString()}`, 'Chamados')).filter((t) => combina(t.key, t.subject, t.company?.name, t.requesterName)).slice(0, 10).map(achadoChamado));
   return out;
 }

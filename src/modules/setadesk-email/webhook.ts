@@ -19,7 +19,7 @@
 // Logs: so contagens e codigos. Nunca clientState, token, e-mail, assunto ou corpo.
 // ============================================================================
 
-import { isMailboxPermitted } from './config';
+import { allowedIntakeMailboxes, isMailboxPermitted } from './config';
 import {
   constantTimeSecretEqual,
   isAcceptableValidationToken,
@@ -52,12 +52,19 @@ export interface WebhookDeps {
   /** reauthorizationRequired: renova a assinatura desta caixa. */
   renewMailbox?: (mailbox: string) => Promise<void>;
   log?: (line: string) => void;
+  /**
+   * CISO 01/12: tenant esperado (GUID do SETADESK_GRAPH_TENANT_ID). Aviso com tenantId diferente e
+   * tratado como assinatura desconhecida (defesa em profundidade; a credencial continua o clientState).
+   */
+  expectedTenantId?: string | null;
 }
 
 const BASE_HEADERS = {
   'Cache-Control': 'no-store',
   'X-Content-Type-Options': 'nosniff',
   'Referrer-Policy': 'no-referrer',
+  // CISO 01/12: a validacao reflete texto do chamador; sem CSP o navegador nao executa nada mesmo com text/plain.
+  'Content-Security-Policy': "default-src 'none'; frame-ancestors 'none'; sandbox",
 };
 
 const result = (status: number, body = '', extra: Record<string, string> = {}): WebhookHttpResult => ({
@@ -75,6 +82,7 @@ interface ParsedEntry {
   clientState: string | null;
   lifecycleEvent: string | null;
   changeType: string | null;
+  tenantId: string | null;
 }
 
 function parseEntries(rawBody: string): ParsedEntry[] | null {
@@ -97,6 +105,7 @@ function parseEntries(rawBody: string): ParsedEntry[] | null {
       clientState: typeof o.clientState === 'string' ? o.clientState : null,
       lifecycleEvent: typeof o.lifecycleEvent === 'string' ? o.lifecycleEvent : null,
       changeType: typeof o.changeType === 'string' ? o.changeType : null,
+      tenantId: typeof o.tenantId === 'string' ? o.tenantId.slice(0, 200) : null,
     });
   }
   return out;
@@ -164,10 +173,15 @@ export async function handleSetaDeskEmailWebhook(
     const toRun = new Set<string>();
     const toRenew = new Set<string>();
     let unknown = 0;
+    const allowedMailboxes = new Set(allowedIntakeMailboxes(env));
     for (const e of entries) {
       const rec = await subs.getBySubscriptionId(e.subscriptionId);
       // Mailbox sempre vem do banco; so caixas ainda autorizadas (lista fixa de producao + env).
-      if (!rec || !isMailboxPermitted(rec.mailbox, env)) {
+      // CISO 01/12: alem da lista fixa de producao, a caixa precisa estar em SETADESK_EMAIL_INTAKE_MAILBOXES
+      // (caixa retirada da env deixa de ser processada/renovada pelo webhook na hora) e o tenant precisa bater.
+      const tenantOk =
+        !deps.expectedTenantId || !e.tenantId || e.tenantId.toLowerCase() === deps.expectedTenantId.toLowerCase();
+      if (!rec || !tenantOk || !isMailboxPermitted(rec.mailbox, env) || !allowedMailboxes.has(rec.mailbox.toLowerCase())) {
         unknown += 1;
         continue;
       }

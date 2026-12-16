@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ShieldCheck,
   Sparkles,
@@ -15,19 +15,36 @@ import {
   Users,
   Building2,
   X,
+  Inbox,
 } from 'lucide-react';
 import { Company, Contact, ServiceTicket } from '../../db/types';
 import { ErpOverviewPayload } from './ErpGestaoClickTab';
 import {
-  detectProtectedBranchCompanies,
   DuplicateCandidatePair,
   getCompanyMergeBlock,
   haveConflictingCnpjs,
 } from '../../modules/data-health/deduplication';
 import { AutoCleanResult, DataHealthSummaryReport } from '../../modules/data-health/health-service';
 import { formatBRL } from './ui-helpers';
+import HubspotPendingPanel from './HubspotPendingPanel';
+import {
+  DH_BLOCK_SIZE,
+  DH_COUNTS_URL,
+  dhAppendBlock,
+  dhBlockInitial,
+  dhDuplicatesUrl,
+  dhNextVisible,
+  dhRecordsUrl,
+  dhShownLabel,
+  type DhBlockState,
+  type DhRecordKind,
+} from '../lib/data-health-blocks';
+import type { DhCompanyRow, DhContactRow, DhProtectedRow } from '../../modules/data-health/data-health-blocks';
+import type { HpAccessHint } from '../lib/hubspot-pending-ui';
 
 import { formatPhoneForDisplay } from '../lib/phone-format';
+import { MirrorOrphansPanel } from './MirrorOrphansPanel';
+import { AuditCapacityPanel } from './AuditCapacityPanel';
 export interface DuplicatesPayload {
   contactDuplicates: DuplicateCandidatePair<Contact>[];
   companyDuplicates: DuplicateCandidatePair<Company>[];
@@ -56,6 +73,8 @@ interface DataHealthTabProps {
   systemScope?: 'crm' | 'erp' | 'chamados' | 'CRM' | 'ERP' | 'CHAMADOS';
   initialScope?: 'CRM' | 'ERP' | 'CHAMADOS';
   onNavigateToErpSection?: (section: string, subId?: string) => void;
+  /** CCE-5: dica de RBAC do painel de pendentes de importação (o servidor sempre decide). */
+  hubspotPendingAccess?: HpAccessHint;
 }
 
 export default function DataHealthTab({
@@ -74,11 +93,95 @@ export default function DataHealthTab({
   systemScope,
   initialScope = 'CRM',
   onNavigateToErpSection,
+  hubspotPendingAccess,
 }: DataHealthTabProps) {
   const resolvedScope = String(systemScope || initialScope || 'CRM').toUpperCase() as
     | 'CRM'
     | 'ERP'
     | 'CHAMADOS';
+  // CCE-2: o bootstrap traz só os totais de duplicados (deferred). Os pares são buscados aqui,
+  // em páginas de GET /api/data-health/duplicates, quando a tela abre.
+  const [loadedDuplicates, setLoadedDuplicates] = useState<DuplicatesPayload | null>(null);
+  // Revisão Nova: estados de carregamento e erro, para não mostrar "Zero Duplicidades" enquanto carrega ou se falhar.
+  const [duplicatesLoad, setDuplicatesLoad] = useState<'idle' | 'loading' | 'error' | 'ready'>('idle');
+  const deferredDuplicates = Boolean((duplicates as (DuplicatesPayload & { deferred?: boolean }) | null | undefined)?.deferred);
+  // Blocos de 500 (15/12): só o primeiro bloco de cada tipo ao abrir; o resto vem em "Carregar mais".
+  const [dupCursors, setDupCursors] = useState<{ contact: string | null; company: string | null; contactTotal: number; companyTotal: number }>({
+    contact: null,
+    company: null,
+    contactTotal: 0,
+    companyTotal: 0,
+  });
+  const [dupMoreLoading, setDupMoreLoading] = useState<null | 'contact' | 'company'>(null);
+  const [dupMoreError, setDupMoreError] = useState(false);
+  useEffect(() => {
+    if (!deferredDuplicates) return;
+    let cancelled = false;
+    setDuplicatesLoad('loading');
+    (async () => {
+      const res = await fetch(dhDuplicatesUrl(), { cache: 'no-store' });
+      if (!res.ok) {
+        if (!cancelled) setDuplicatesLoad('error');
+        return;
+      }
+      const json = await res.json();
+      const d = (json?.data || {}) as DuplicatesBlockPayload;
+      if (cancelled) return;
+      const contactDuplicates = d.contactDuplicates || [];
+      const companyDuplicates = d.companyDuplicates || [];
+      setLoadedDuplicates({
+        contactDuplicates,
+        companyDuplicates,
+        totalDuplicates: d.totalDuplicates ?? contactDuplicates.length + companyDuplicates.length,
+      });
+      setDupCursors({
+        contact: d.contactNextCursor ?? null,
+        company: d.companyNextCursor ?? null,
+        contactTotal: d.contactDuplicatesTotal ?? contactDuplicates.length,
+        companyTotal: d.companyDuplicatesTotal ?? companyDuplicates.length,
+      });
+      setDupMoreError(false);
+      setDuplicatesLoad('ready');
+    })().catch(() => {
+      if (!cancelled) setDuplicatesLoad('error');
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [deferredDuplicates, duplicates]);
+  const loadMoreDuplicates = async (kind: 'contact' | 'company') => {
+    const cursor = kind === 'contact' ? dupCursors.contact : dupCursors.company;
+    if (!cursor || dupMoreLoading) return;
+    setDupMoreLoading(kind);
+    setDupMoreError(false);
+    try {
+      const res = await fetch(dhDuplicatesUrl(kind, cursor), { cache: 'no-store' });
+      if (!res.ok) throw new Error(String(res.status));
+      const d = ((await res.json())?.data || {}) as DuplicatesBlockPayload;
+      const pairKey = (p: { primary: { id: string }; duplicate: { id: string } }) => p.primary.id + '|' + p.duplicate.id;
+      setLoadedDuplicates((prev) => {
+        if (!prev) return prev;
+        const field = kind === 'contact' ? 'contactDuplicates' : 'companyDuplicates';
+        const incoming = (kind === 'contact' ? d.contactDuplicates : d.companyDuplicates) || [];
+        const seen = new Set((prev[field] as Array<{ primary: { id: string }; duplicate: { id: string } }>).map(pairKey));
+        const add = (incoming as Array<{ primary: { id: string }; duplicate: { id: string } }>).filter((p) => !seen.has(pairKey(p)));
+        return { ...prev, [field]: [...prev[field], ...add] } as DuplicatesPayload;
+      });
+      setDupCursors((c) =>
+        kind === 'contact'
+          ? { ...c, contact: d.contactNextCursor ?? null, contactTotal: d.contactDuplicatesTotal ?? c.contactTotal }
+          : { ...c, company: d.companyNextCursor ?? null, companyTotal: d.companyDuplicatesTotal ?? c.companyTotal }
+      );
+    } catch {
+      setDupMoreError(true);
+    } finally {
+      setDupMoreLoading(null);
+    }
+  };
+  const bootstrapDuplicatesTotal = duplicates?.totalDuplicates ?? 0;
+  const duplicatesPending = deferredDuplicates && duplicatesLoad !== 'ready';
+  if (deferredDuplicates) duplicates = loadedDuplicates;
+
   const [mergingKey, setMergingKey] = useState<string | null>(null);
   const [cleaning, setCleaning] = useState(false);
   const [autoCleanReport, setAutoCleanReport] = useState<AutoCleanResult | null>(null);
@@ -113,8 +216,30 @@ export default function DataHealthTab({
   };
 
   const [activeIssueTab, setActiveIssueTab] = useState<
-    'DUPLICATES' | 'INCOMPLETE' | 'INVALID' | 'STALE'
+    'DUPLICATES' | 'INCOMPLETE' | 'INVALID' | 'STALE' | 'HUBSPOT_PENDING'
   >('DUPLICATES');
+
+  // Data Health em blocos de 500: listas vêm do servidor só quando a aba abre (nunca no ERP/Chamados).
+  const isCrmScope = resolvedScope === 'CRM';
+  const incContactsBlock = useDhRecords<DhContactRow>('INCOMPLETE_CONTACTS', isCrmScope && activeIssueTab === 'INCOMPLETE', rowId);
+  const incCompaniesBlock = useDhRecords<DhCompanyRow>('INCOMPLETE_COMPANIES', isCrmScope && activeIssueTab === 'INCOMPLETE', rowId);
+  const invalidBlock = useDhRecords<DhContactRow>('INVALID_CONTACTS', isCrmScope && activeIssueTab === 'INVALID', rowId);
+  const protectedBlock = useDhRecords<DhProtectedRow>('PROTECTED_BRANCHES', isCrmScope && activeIssueTab === 'DUPLICATES', protectedKey);
+  const [dhCounts, setDhCounts] = useState<{ incompleteContacts: number; incompleteCompanies: number; invalidContacts: number } | null>(null);
+  useEffect(() => {
+    if (!isCrmScope) return;
+    let cancelled = false;
+    fetch(DH_COUNTS_URL, { cache: 'no-store' })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((j) => {
+        if (!cancelled && j?.data) setDhCounts(j.data);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [isCrmScope]);
+  const [rottingVisible, setRottingVisible] = useState(DH_BLOCK_SIZE);
 
   const handleRunAutoClean = async () => {
     setCleaning(true);
@@ -190,13 +315,19 @@ export default function DataHealthTab({
     );
   }
 
-  const incompleteContacts = contacts.filter((c) => c.completenessScore < 65);
-  const incompleteCompanies = companies.filter((c) => c.completenessScore < 65);
-  const invalidContacts = contacts.filter((c) => !c.isValidEmail || (c.phone && !c.isValidPhone));
-  const protectedBranches = detectProtectedBranchCompanies(companies);
+  // Data Health 15/12: nada de O(n²) no navegador. Antes, o cálculo dos pares matriz/filial (O(n²)) rodava aqui a cada
+  // renderização (~36 s com 1.674 empresas) e travava a tela, inclusive no ERP. Agora os pares vêm do servidor em blocos.
+  const incompleteContacts = incContactsBlock.rows;
+  const incompleteCompanies = incCompaniesBlock.rows;
+  const invalidContacts = invalidBlock.rows;
+  const protectedBranches = protectedBlock.rows;
+  const contactDupTotal = deferredDuplicates ? dupCursors.contactTotal : duplicates?.contactDuplicates.length ?? 0;
+  const companyDupTotal = deferredDuplicates ? dupCursors.companyTotal : duplicates?.companyDuplicates.length ?? 0;
   // REGRA FISCAL (defesa no cliente): par com CNPJs distintos nunca recebe botão de merge,
   // mesmo que o payload de duplicidades esteja desatualizado em relação aos CNPJs atuais.
-  const currentCompanyCnpj = (c: Company) => companies.find((x) => x.id === c.id)?.cnpj ?? c.cnpj;
+  const cnpjById = new Map<string, string | null | undefined>();
+  for (const c of companies) cnpjById.set(c.id, c.cnpj);
+  const currentCompanyCnpj = (c: Company) => (cnpjById.has(c.id) ? cnpjById.get(c.id) : c.cnpj) ?? c.cnpj;
   const mergeableCompanyDuplicates = (duplicates?.companyDuplicates || []).filter(
     (p) => !haveConflictingCnpjs(currentCompanyCnpj(p.primary), currentCompanyCnpj(p.duplicate))
   );
@@ -808,7 +939,7 @@ export default function DataHealthTab({
           }`}
         >
           <GitMerge className="w-4 h-4 text-[#1e3a6e]" />
-          Pares Duplicados ({duplicates?.totalDuplicates ?? 0})
+          Pares Duplicados ({duplicatesPending ? (duplicatesLoad === 'error' ? '!' : bootstrapDuplicatesTotal) : duplicates?.totalDuplicates ?? 0})
         </button>
 
         <button
@@ -821,7 +952,7 @@ export default function DataHealthTab({
           }`}
         >
           <FileWarning className="w-4 h-4 text-amber-500" />
-          Registros Incompletos ({incompleteContacts.length + incompleteCompanies.length})
+          Registros Incompletos ({dhCounts ? dhCounts.incompleteContacts + dhCounts.incompleteCompanies : '…'})
         </button>
 
         <button
@@ -834,7 +965,7 @@ export default function DataHealthTab({
           }`}
         >
           <MailWarning className="w-4 h-4 text-rose-500" />
-          E-mails / Telefones Inválidos ({invalidContacts.length})
+          E-mails / Telefones Inválidos ({dhCounts ? dhCounts.invalidContacts : '…'})
         </button>
 
         <button
@@ -849,12 +980,41 @@ export default function DataHealthTab({
           <Clock className="w-4 h-4 text-indigo-500" />
           Obsoletos &gt;90d &amp; Deal Rotting ({summary.staleRecords.length + summary.rottingDeals.length})
         </button>
+
+        {/* CCE-5: fila de empresas do CRM de origem que não entraram sozinhas (carregada sob demanda) */}
+        <button
+          type="button"
+          data-testid="data-health-tab-hubspot-pending"
+          onClick={() => setActiveIssueTab('HUBSPOT_PENDING')}
+          className={`inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-semibold transition ${
+            activeIssueTab === 'HUBSPOT_PENDING'
+              ? 'bg-[#1e293b] text-white shadow-xs'
+              : 'bg-white text-slate-600 border border-slate-200 hover:bg-slate-50'
+          }`}
+        >
+          <Inbox className="w-4 h-4 text-sky-600" />
+          Pendentes de importação
+        </button>
       </div>
 
       {/* TAB 1: DUPLICATES SIDE-BY-SIDE COMPARISON & MERGE */}
       {activeIssueTab === 'DUPLICATES' && (
         <div className="space-y-6">
-          {(!duplicates || duplicates.totalDuplicates === 0) ? (
+          {duplicatesPending ? (
+            <div
+              data-testid={duplicatesLoad === 'error' ? 'duplicates-load-error' : 'duplicates-loading'}
+              className={`bg-white rounded-2xl border p-8 text-center space-y-2 ${duplicatesLoad === 'error' ? 'border-rose-200' : 'border-slate-200'}`}
+            >
+              <h3 className="text-base font-semibold text-slate-900">
+                {duplicatesLoad === 'error' ? 'Não foi possível carregar os pares duplicados.' : 'Carregando pares duplicados…'}
+              </h3>
+              <p className="text-xs text-slate-500">
+                {duplicatesLoad === 'error'
+                  ? 'Tente atualizar a tela. Nenhum par foi considerado resolvido.'
+                  : `${bootstrapDuplicatesTotal} par(es) informado(s) pela carga inicial.`}
+              </p>
+            </div>
+          ) : (!duplicates || duplicates.totalDuplicates === 0) ? (
             <div className="bg-white rounded-2xl border border-emerald-200 p-8 text-center space-y-2">
               <CheckCircle2 className="w-10 h-10 text-emerald-500 mx-auto" />
               <h3 className="text-base font-semibold text-slate-900">
@@ -871,7 +1031,7 @@ export default function DataHealthTab({
                 <div className="space-y-4">
                   <h3 className="text-sm font-semibold text-slate-900 flex items-center gap-2">
                     <Users className="w-4 h-4 text-[#1e3a6e]" />
-                    Duplicidades de Contatos Detectadas ({duplicates.contactDuplicates.length})
+                    Duplicidades de Contatos Detectadas ({contactDupTotal})
                   </h3>
 
                   {duplicates.contactDuplicates.map((pair) => {
@@ -998,6 +1158,7 @@ export default function DataHealthTab({
                       </div>
                     );
                   })}
+                  <DhMore testId="dh-more-contact-duplicates" shown={duplicates.contactDuplicates.length} total={contactDupTotal} hasMore={Boolean(dupCursors.contact)} loading={dupMoreLoading === 'contact'} error={dupMoreError} onMore={() => loadMoreDuplicates('contact')} />
                 </div>
               )}
 
@@ -1048,6 +1209,9 @@ export default function DataHealthTab({
                     ))}
                   </div>
                 )}
+                {protectedBlock.status === 'loading' && <p data-testid="dh-protected-loading" className="text-xs text-slate-500">Carregando pares de matriz/filial…</p>}
+                {protectedBlock.status === 'error' && <p className="text-xs text-rose-600">Não foi possível carregar os pares de matriz/filial.</p>}
+                <DhMore testId="dh-more-protected" shown={protectedBlock.rows.length} total={protectedBlock.total} hasMore={Boolean(protectedBlock.nextCursor)} loading={protectedBlock.loadingMore} error={protectedBlock.moreError} onMore={protectedBlock.loadMore} />
               </div>
 
               {/* Company Duplicates */}
@@ -1055,7 +1219,7 @@ export default function DataHealthTab({
                 <div className="space-y-4">
                   <h3 className="text-sm font-semibold text-slate-900 flex items-center gap-2">
                     <Building2 className="w-4 h-4 text-[#1e3a6e]" />
-                    Duplicidades de Empresas Detectadas ({mergeableCompanyDuplicates.length})
+                    Duplicidades de Empresas Detectadas ({companyDupTotal})
                   </h3>
 
                   {mergeableCompanyDuplicates.map((pair) => {
@@ -1171,6 +1335,7 @@ export default function DataHealthTab({
                       </div>
                     );
                   })}
+                  <DhMore testId="dh-more-company-duplicates" shown={duplicates.companyDuplicates.length} total={companyDupTotal} hasMore={Boolean(dupCursors.company)} loading={dupMoreLoading === 'company'} error={dupMoreError} onMore={() => loadMoreDuplicates('company')} />
                 </div>
               )}
             </>
@@ -1183,9 +1348,11 @@ export default function DataHealthTab({
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
           <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm space-y-4">
             <h3 className="text-sm font-semibold text-slate-900">
-              Contatos com Baixa Completude (&lt;65%) ({incompleteContacts.length})
+              Contatos com Baixa Completude (&lt;65%) ({incContactsBlock.total})
             </h3>
-            {incompleteContacts.length === 0 ? (
+            {incContactsBlock.status !== 'ready' ? (
+              <DhBlockStatusLine status={incContactsBlock.status} testId="dh-incomplete-contacts-status" />
+            ) : incompleteContacts.length === 0 ? (
               <p className="text-xs text-slate-500">Todos os contatos possuem alta completude!</p>
             ) : (
               <div className="space-y-3">
@@ -1227,15 +1394,18 @@ export default function DataHealthTab({
                     </button>
                   </div>
                 ))}
+              <DhMore testId="dh-more-incomplete-contacts" shown={incContactsBlock.rows.length} total={incContactsBlock.total} hasMore={Boolean(incContactsBlock.nextCursor)} loading={incContactsBlock.loadingMore} error={incContactsBlock.moreError} onMore={incContactsBlock.loadMore} />
               </div>
             )}
           </div>
 
           <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm space-y-4">
             <h3 className="text-sm font-semibold text-slate-900">
-              Empresas Incompletas (&lt;65%) ({incompleteCompanies.length})
+              Empresas Incompletas (&lt;65%) ({incCompaniesBlock.total})
             </h3>
-            {incompleteCompanies.length === 0 ? (
+            {incCompaniesBlock.status !== 'ready' ? (
+              <DhBlockStatusLine status={incCompaniesBlock.status} testId="dh-incomplete-companies-status" />
+            ) : incompleteCompanies.length === 0 ? (
               <p className="text-xs text-slate-500">Todas as empresas possuem dados completos!</p>
             ) : (
               <div className="space-y-3">
@@ -1277,6 +1447,7 @@ export default function DataHealthTab({
                     </button>
                   </div>
                 ))}
+              <DhMore testId="dh-more-incomplete-companies" shown={incCompaniesBlock.rows.length} total={incCompaniesBlock.total} hasMore={Boolean(incCompaniesBlock.nextCursor)} loading={incCompaniesBlock.loadingMore} error={incCompaniesBlock.moreError} onMore={incCompaniesBlock.loadMore} />
               </div>
             )}
           </div>
@@ -1287,9 +1458,11 @@ export default function DataHealthTab({
       {activeIssueTab === 'INVALID' && (
         <div className="bg-white rounded-2xl border border-slate-200 p-6 shadow-sm space-y-4">
           <h3 className="text-sm font-semibold text-slate-900">
-            Registros com E-mail Descartável / Inválido ou Telefone Fora do Padrão E.164 ({invalidContacts.length})
+            Registros com E-mail Descartável / Inválido ou Telefone Fora do Padrão E.164 ({invalidBlock.total})
           </h3>
-          {invalidContacts.length === 0 ? (
+          {invalidBlock.status !== 'ready' ? (
+            <DhBlockStatusLine status={invalidBlock.status} testId="dh-invalid-status" />
+          ) : invalidContacts.length === 0 ? (
             <p className="text-xs text-slate-500">Nenhum e-mail ou telefone inválido encontrado.</p>
           ) : (
             <div className="space-y-3">
@@ -1327,12 +1500,15 @@ export default function DataHealthTab({
                   </button>
                 </div>
               ))}
+              <DhMore testId="dh-more-invalid" shown={invalidBlock.rows.length} total={invalidBlock.total} hasMore={Boolean(invalidBlock.nextCursor)} loading={invalidBlock.loadingMore} error={invalidBlock.moreError} onMore={invalidBlock.loadMore} />
             </div>
           )}
         </div>
       )}
 
       {/* TAB 4: STALE RECORDS (>90 DAYS) & ROTTING DEALS */}
+      {activeIssueTab === 'HUBSPOT_PENDING' && <HubspotPendingPanel access={hubspotPendingAccess} />}
+
       {activeIssueTab === 'STALE' && (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
           <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm space-y-4">
@@ -1371,7 +1547,7 @@ export default function DataHealthTab({
             <h3 className="text-sm font-semibold text-slate-900">
               Negócios Estagnados (Deal Rotting) ({summary.rottingDeals.length})
             </h3>
-            {summary.rottingDeals.map((deal) => (
+            {summary.rottingDeals.slice(0, rottingVisible).map((deal) => (
               <div
                 key={deal.dealId}
                 className="p-3.5 rounded-xl border border-rose-200 bg-rose-50/20 flex items-center justify-between gap-3 text-xs"
@@ -1391,11 +1567,83 @@ export default function DataHealthTab({
                 </div>
               </div>
             ))}
+            <DhMore testId="dh-more-rotting" shown={Math.min(rottingVisible, summary.rottingDeals.length)} total={summary.rottingDeals.length} hasMore={rottingVisible < summary.rottingDeals.length} loading={false} error={false} onMore={() => setRottingVisible((v) => dhNextVisible(v, summary.rottingDeals.length))} />
           </div>
         </div>
       )}
         </>
       ) : null}
+      {isCrmScope && <MirrorOrphansPanel />}
+      {isCrmScope && <AuditCapacityPanel />}
+    </div>
+  );
+}
+type DuplicatesBlockPayload = DuplicatesPayload & {
+  contactDuplicatesTotal?: number;
+  companyDuplicatesTotal?: number;
+  contactNextCursor?: string | null;
+  companyNextCursor?: string | null;
+};
+
+const rowId = (r: { id: string }) => r.id;
+const protectedKey = (r: DhProtectedRow) => r.companyA.id + '|' + r.companyB.id;
+
+/** Lista do Data Health em blocos de 500 vindos do servidor (primeiro bloco quando a aba abre). */
+function useDhRecords<T>(kind: DhRecordKind, enabled: boolean, keyOf: (row: T) => string) {
+  const [state, setState] = useState<DhBlockState<T>>(() => dhBlockInitial<T>());
+  const [loadingMore, setLoadingMore] = useState(false);
+  const stateRef = useRef(state);
+  stateRef.current = state;
+  const load = useCallback(
+    async (append: boolean) => {
+      const cur = stateRef.current;
+      if (append && !cur.nextCursor) return;
+      if (append) setLoadingMore(true);
+      else setState((s) => ({ ...s, status: 'loading' }));
+      try {
+        const res = await fetch(dhRecordsUrl(kind, append ? cur.nextCursor : null), { cache: 'no-store' });
+        if (!res.ok) throw new Error(String(res.status));
+        const j = await res.json();
+        setState((s) => dhAppendBlock(s, j, keyOf, append));
+      } catch {
+        setState((s) => (append ? { ...s, moreError: true } : { ...s, status: 'error' }));
+      } finally {
+        if (append) setLoadingMore(false);
+      }
+    },
+    [kind, keyOf]
+  );
+  useEffect(() => {
+    if (enabled && stateRef.current.status === 'idle') void load(false);
+  }, [enabled, load]);
+  return { ...state, loadingMore, loadMore: () => void load(true), reload: () => void load(false) };
+}
+
+function DhBlockStatusLine({ status, testId }: { status: DhBlockState<unknown>['status']; testId: string }) {
+  return (
+    <p data-testid={testId} className={'text-xs ' + (status === 'error' ? 'text-rose-600' : 'text-slate-500')}>
+      {status === 'error' ? 'Não foi possível carregar esta lista. Tente atualizar a tela.' : 'Carregando…'}
+    </p>
+  );
+}
+
+/** "Mostrando X de Y" + botão "Carregar mais 500" (blocos de 500, Marcéllo 15/12). */
+function DhMore(props: { testId: string; shown: number; total: number; hasMore: boolean; loading: boolean; error: boolean; onMore: () => void }) {
+  if (props.total <= 0) return null;
+  return (
+    <div data-testid={props.testId} className="flex flex-wrap items-center justify-between gap-3 pt-2 text-xs text-slate-500">
+      <span>{dhShownLabel(props.shown, props.total)}</span>
+      {props.hasMore && (
+        <button
+          type="button"
+          disabled={props.loading}
+          onClick={props.onMore}
+          className="px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 font-semibold text-slate-700 disabled:opacity-50"
+        >
+          {props.loading ? 'Carregando…' : 'Carregar mais ' + DH_BLOCK_SIZE}
+        </button>
+      )}
+      {props.error && <span className="text-rose-600">Falha ao carregar o próximo bloco. Tente de novo.</span>}
     </div>
   );
 }

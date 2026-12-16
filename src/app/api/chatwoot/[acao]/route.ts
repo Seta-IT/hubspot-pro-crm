@@ -1,0 +1,127 @@
+// STI-hub — Integração Chatwoot (etapa 1): rotas do painel dentro da conversa.
+//   GET  /api/chatwoot/contexto?conversa=<id>
+//   POST /api/chatwoot/vincular       { contactId, companyId }
+//   POST /api/chatwoot/criar-empresa  { contactId, nome, dominio?, confirmado: true }
+//   POST /api/chatwoot/enviar         { conversationId, proposalId }
+// Sessão do vendedor (cookie stihub_session + MFA); as gravações passam pelo roteador da tela.
+import { NextRequest, NextResponse } from 'next/server';
+import { forwardToCrmRouter } from '../../_bridge';
+import { STIHUB_TOTP_ENROLLED_COOKIE, verifyStiHubSessionToken } from '../../../lib/auth';
+import { isSessionTokenRevoked } from '../../../lib/session-revocation';
+import { readBodyWithCap } from '../../../lib/bridge-body-limit';
+import { SlidingWindowRateLimiter } from '../../../../api/password-reset';
+import { readChatwootConfig, CHATWOOT_LIMITS } from '../../../../modules/chatwoot/config';
+import { createChatwootClient, type ChatwootClient } from '../../../../modules/chatwoot/client';
+import { createChatwootApiCaller } from '../../../../modules/chatwoot/api-caller';
+import { contexto, criarEmpresa, enviarProposta, vincularEmpresa, type ChatwootDeps } from '../../../../modules/chatwoot/service';
+
+export const runtime = 'nodejs';
+export const dynamic = 'force-dynamic';
+
+const NO_STORE = { 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' };
+const json = (status: number, body: unknown) => NextResponse.json(body, { status, headers: NO_STORE });
+
+const limiter = new SlidingWindowRateLimiter(30, 60_000);
+const limiterEnvio = new SlidingWindowRateLimiter(10, 60_000);
+let agentes: { at: number; emails: Set<string> } | null = null;
+
+async function isAgent(cw: ChatwootClient, email: string): Promise<boolean> {
+  const now = Date.now();
+  if (!agentes || now - agentes.at > CHATWOOT_LIMITS.agentsCacheMs) {
+    agentes = { at: now, emails: new Set(await cw.listAgentEmails()) };
+  }
+  return agentes.emails.has(email);
+}
+
+async function handle(req: NextRequest, acao: string): Promise<NextResponse> {
+  const method = req.method.toUpperCase();
+  const rotas: Record<string, string> = { contexto: 'GET', vincular: 'POST', 'criar-empresa': 'POST', enviar: 'POST' };
+  if (rotas[acao] !== method) return json(404, { error: 'Não encontrado.' });
+
+  const sessionToken = req.cookies.get('stihub_session')?.value || '';
+  const verified = sessionToken && !isSessionTokenRevoked(sessionToken) ? verifyStiHubSessionToken(sessionToken) : null;
+  const claims = verified?.valid ? verified.claims : null;
+  if (!claims || !claims.mfaVerified || !claims.uid) {
+    return json(401, { error: 'Entre no STI-hub para usar o painel.', code: 'MFA_AUTH_REQUIRED' });
+  }
+  if (method !== 'GET') {
+    const origin = req.headers.get('origin');
+    if (!origin || origin !== new URL(req.url).origin) return json(403, { error: 'Origem não permitida.', code: 'ORIGEM' });
+  }
+  const uid = String(claims.uid);
+  if (!limiter.hit(`u:${uid}`) || (acao === 'enviar' && !limiterEnvio.hit(`u:${uid}`))) {
+    return json(429, { error: 'Muitas ações em pouco tempo. Aguarde um minuto.', code: 'LIMITE' });
+  }
+
+  const cfg = readChatwootConfig();
+  if (!cfg) return json(503, { error: 'A integração com o Chatwoot ainda não foi configurada.', code: 'CHATWOOT_DESLIGADO' });
+  const cw = createChatwootClient(cfg);
+
+  let body: any = null;
+  if (method !== 'GET') {
+    const capped = await readBodyWithCap(req, 20_000);
+    if (!capped.ok) return json(413, { error: 'Pedido grande demais.', code: 'BODY_TOO_LARGE' });
+    try {
+      body = capped.text ? JSON.parse(capped.text) : {};
+    } catch {
+      return json(400, { error: 'JSON inválido.', code: 'ENTRADA_INVALIDA' });
+    }
+  }
+
+  const enabled = Array.isArray(claims.enabledModules) ? claims.enabledModules : [];
+  const ma = claims.moduleAccess || { crm: enabled.includes('CRM'), erp: enabled.includes('ERP') };
+  const origin = new URL(req.url).origin;
+  const enrolled = req.cookies.get(STIHUB_TOTP_ENROLLED_COOKIE)?.value;
+  const api = createChatwootApiCaller(sessionToken, async (r) => {
+    // Requisição interna idêntica à da tela: mesmo cookie de sessão, mesmo bridge e roteador.
+    const headers = new Headers({ 'content-type': 'application/json', accept: 'application/json' });
+    headers.set('cookie', `stihub_session=${sessionToken}${enrolled ? `; ${STIHUB_TOTP_ENROLLED_COOKIE}=${enrolled}` : ''}`);
+    for (const h of ['x-forwarded-for', 'x-real-ip', 'user-agent']) {
+      const v = req.headers.get(h);
+      if (v) headers.set(h, v);
+    }
+    const inner = new NextRequest(new URL(r.path, origin), {
+      method: r.method,
+      headers,
+      body: r.method === 'POST' || r.method === 'PATCH' ? JSON.stringify(r.body || {}) : undefined,
+    });
+    const res = await forwardToCrmRouter(inner);
+    let out: unknown = null;
+    try {
+      out = await res.json();
+    } catch {
+      out = null;
+    }
+    return { status: res.status, body: out };
+  });
+
+  const deps: ChatwootDeps = {
+    cw,
+    api,
+    user: { uid, email: String(claims.email || ''), name: String(claims.name || ''), moduleAccess: { crm: ma.crm === true, erp: ma.erp === true } },
+    isAgent: (email) => isAgent(cw, email).catch(() => false),
+  };
+
+  try {
+    const out =
+      acao === 'contexto'
+        ? await contexto(new URL(req.url).searchParams.get('conversa'), deps)
+        : acao === 'vincular'
+          ? await vincularEmpresa(body, deps)
+          : acao === 'criar-empresa'
+            ? await criarEmpresa(body, deps)
+            : await enviarProposta(body, deps);
+    return json(out.status, out.body);
+  } catch (e) {
+    console.error('[chatwoot] erro no painel', e instanceof Error ? e.name : 'erro');
+    return json(500, { error: 'Erro interno.', code: 'ERRO_INTERNO' });
+  }
+}
+
+export async function GET(req: NextRequest, { params }: { params: { acao: string } }) {
+  return handle(req, String(params?.acao || ''));
+}
+
+export async function POST(req: NextRequest, { params }: { params: { acao: string } }) {
+  return handle(req, String(params?.acao || ''));
+}

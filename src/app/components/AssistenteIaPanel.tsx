@@ -13,7 +13,7 @@ import { requestSignedProposalLink } from '../lib/proposal-link-client';
 import { requestSignedInvoiceLink } from '../lib/invoice-link-client';
 import { downloadInternalProposalPdf } from '../lib/internal-proposal-pdf';
 import type { InternalProposalSummaryModel } from '../lib/internal-proposal-summary';
-import { copiarTexto, tabelaParaTsv, textoDoCartao, textoDoResultado, urlAbsoluta } from '../lib/assistente-chat-texto';
+import { ASSISTENTE_PERGUNTAR_EVENT, copiarTexto, tabelaParaTsv, textoDoCartao, textoDoResultado, urlAbsoluta } from '../lib/assistente-chat-texto';
 
 type HeaderSystem = 'crm' | 'erp' | 'service';
 
@@ -558,6 +558,29 @@ export default function AssistenteIaPanel({
       setBusy(false);
     }
   }, [busy, encerrada, items, conversaId, garantirConversa]);
+
+  // Barra "Faça qualquer pergunta" (fichas/listas do CRM): abre o painel numa conversa nova
+  // e envia a pergunta já com o contexto do registro. Mesmo backend e mesmas permissões do chat.
+  const [pendente, setPendente] = useState<string | null>(null);
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onPerguntar = (e: Event) => {
+      const texto = String((e as CustomEvent<{ texto?: string }>).detail?.texto || '').trim().slice(0, MAX_CHARS);
+      if (!texto) return;
+      carregouAtiva.current = true;
+      novaConversa();
+      setOpen(true);
+      setPendente(texto);
+    };
+    window.addEventListener(ASSISTENTE_PERGUNTAR_EVENT, onPerguntar);
+    return () => window.removeEventListener(ASSISTENTE_PERGUNTAR_EVENT, onPerguntar);
+  }, [novaConversa]);
+  useEffect(() => {
+    if (!pendente || !open || busy || items.length || conversaId) return;
+    const texto = pendente;
+    setPendente(null);
+    void enviar(texto);
+  }, [pendente, open, busy, items.length, conversaId, enviar]);
 
   const send = useCallback(() => {
     const texto = input.trim();

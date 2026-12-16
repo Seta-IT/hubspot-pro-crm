@@ -52,3 +52,12 @@ jobs:
     description: Automacoes (workflows)
     schedule: "*/5 * * * *"
     uriPath: /api/cron/workflows
+
+  # CISO 10/12/2026: atrasos do fluxo de negocio ganho (scanDelays, migracao 0008).
+  # Prazo por etapa e em dias corridos (minimo 2) e o aviso sai uma vez por etapa,
+  # entao 1x/dia basta: 11:00 UTC = 08:00 BRT = 06:00 ET. Preparado no arquivo;
+  # o job NAO foi criado no GCP (depende do sim do Marcello).
+  - name: sti-hub-cron-won-workflow-delays
+    description: Atrasos do fluxo de negocio ganho (1x/dia)
+    schedule: "0 11 * * *"
+    uriPath: /api/cron/won-workflow-delays

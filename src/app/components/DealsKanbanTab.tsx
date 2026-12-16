@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import {
   Plus,
   Building2,
@@ -46,11 +46,16 @@ import { buildDealProposalEmailPayload, buildProposalCrmEmailPayload } from '../
 import { dealIsOneTimeCharge, resolveDealLinkedProposal } from '../../modules/deals/proposal-deal-link';
 import { isOneTimeChargeProposal } from '../lib/proposal-share';
 import DealRecordDrawer from './DealRecordDrawer';
+import { canEditDealAsOwner, DEAL_NOT_OWNER_HINT, DEAL_PROFILE_NO_EDIT_HINT, type DealEditActor } from '../lib/deal-owner-edit';
 import { copySignedProposalLink } from '../lib/proposal-link-client';
 import { copyInternalProposalLink } from '../lib/internal-proposal-summary';
 import { SalesHubProToolsStrip } from './MarketingAndSalesHubSuites';
 import PipelineSelect from './PipelineSelect';
+import DealsListView from './DealsListView';
 import ListRefreshButton from './ListRefreshButton';
+import CompanySuggestionModal from './CompanySuggestionModal';
+import { getCompanyBase } from '../../modules/crm-base/company-base';
+import type { CompanyChoicePayload, CompanySuggestionItem, CompanySummaryItem } from '../lib/company-suggestion-ui';
 import { formatPipelineDisplayName } from '../lib/pipeline-display';
 import { displayContactEmail } from '../../modules/data-health/invented-contact-email';
 import {
@@ -64,6 +69,15 @@ import {
   isInCloseDateRange,
   isInPastDateRange,
 } from '../lib/deals-kanban-format';
+import {
+  OWNER_FILTER_ALL,
+  OWNER_FILTER_NONE,
+  OWNER_FILTER_STORAGE_KEY,
+  buildOwnerFilterOptions,
+  dealMatchesOwnerFilter,
+  ownerFilterLabel,
+  sanitizeOwnerFilterValue,
+} from '../lib/deals-owner-filter';
 
 export type DealsViewMode =
   | 'KANBAN'
@@ -122,7 +136,8 @@ interface DealsKanbanTabProps {
   financialEntries?: ErpFinancialEntry[];
   canViewChamados?: boolean;
   canViewFinance?: boolean;
-  onMoveDealStage: (dealId: string, newStageId: string) => Promise<void>;
+  /** Devolve false quando o servidor recusou a mudança de etapa (a tela mantém a etapa anterior). */
+  onMoveDealStage: (dealId: string, newStageId: string) => Promise<boolean | void>;
   onCreateDeal: (payload: {
     title: string;
     value: number;
@@ -136,6 +151,8 @@ interface DealsKanbanTabProps {
     contactId?: string | null;
     companyId?: string | null;
     expectedCloseDate?: string | null;
+    /** Base principal (15/12): escolha de quem cria o negócio (Unificar / Usar sem unificar / Nenhuma). */
+    companyResolution?: CompanyChoicePayload;
   }) => Promise<void>;
   onAddDealNote: (dealId: string, title: string, body: string, activityType?: 'NOTE' | 'CALL' | 'MEETING' | 'EMAIL' | 'TASK') => Promise<void>;
   selectedPipelineId?: string;
@@ -146,6 +163,8 @@ interface DealsKanbanTabProps {
   onUpdateDeal?: (dealId: string, patch: Record<string, unknown>, options?: { silent?: boolean }) => Promise<void>;
   onDeleteDeal?: (dealId: string) => Promise<void>;
   canEditDeal?: boolean;
+  /** Ator da sessão real: trava por proprietário (só o dono, admin, escopo TODOS ou diretoria editam). */
+  dealEditActor?: DealEditActor | null;
   canDeleteDeal?: boolean;
   canSendEmail?: boolean;
   ownerOptions?: Array<{ id: string; name: string }>;
@@ -156,6 +175,9 @@ interface DealsKanbanTabProps {
   onRefreshDeals?: () => Promise<boolean | void> | void;
   /** Nome do usuário autenticado, para a aba salva “Meus negócios”. */
   currentOwnerName?: string | null;
+  /** Id/e-mail do usuário autenticado, para o filtro “Meus negócios” por proprietário. */
+  currentOwnerId?: string | null;
+  currentOwnerEmail?: string | null;
   /** RBAC do item (crm.contacts / crm.companies edit): "Criar novo" do painel de associação. */
   canCreateContact?: boolean;
   canCreateCompany?: boolean;
@@ -165,6 +187,10 @@ interface DealsKanbanTabProps {
   canViewContacts?: boolean;
   canViewCompanies?: boolean;
   canViewDeals?: boolean;
+  /** Alçada "Exportar dados" do CRM (CSV da lista de negócios). */
+  canExportDeals?: boolean;
+  /** Id/e-mail da sessão: as visualizações da tabela ficam salvas por usuário. */
+  listUserKey?: string | null;
 }
 
 function getInitials(name: string | undefined | null): string {
@@ -217,6 +243,7 @@ export default function DealsKanbanTab({
   onUpdateDeal,
   onDeleteDeal,
   canEditDeal = false,
+  dealEditActor = null,
   canDeleteDeal = false,
   canSendEmail = false,
   ownerOptions = [],
@@ -226,6 +253,8 @@ export default function DealsKanbanTab({
   onRefreshAll,
   onRefreshDeals,
   currentOwnerName = null,
+  currentOwnerId = null,
+  currentOwnerEmail = null,
   canCreateContact = false,
   canCreateCompany = false,
   onOpenContact,
@@ -234,6 +263,8 @@ export default function DealsKanbanTab({
   canViewContacts = false,
   canViewCompanies = false,
   canViewDeals = false,
+  canExportDeals = false,
+  listUserKey = null,
 }: DealsKanbanTabProps) {
   const [localPipelineId, setLocalPipelineId] = useState<string>(
     selectedPipelineId || pipelines[0]?.id || 'pipe-enterprise-b2b'
@@ -298,7 +329,24 @@ export default function DealsKanbanTab({
   }, [initialSelectedDealId, deals]);
 
   const [filterRottingOnly, setFilterRottingOnly] = useState(false);
-  const [filterOwner, setFilterOwner] = useState<string>('ALL');
+  // Filtro visual por proprietário (persistido no navegador, como o modo de visualização).
+  const [filterOwner, setFilterOwnerState] = useState<string>(() => {
+    if (typeof window !== 'undefined') {
+      try {
+        return sanitizeOwnerFilterValue(window.localStorage.getItem(OWNER_FILTER_STORAGE_KEY));
+      } catch {}
+    }
+    return OWNER_FILTER_ALL;
+  });
+  const setFilterOwner = (value: string) => {
+    const next = sanitizeOwnerFilterValue(value);
+    setFilterOwnerState(next);
+    if (typeof window !== 'undefined') {
+      try {
+        window.localStorage.setItem(OWNER_FILTER_STORAGE_KEY, next);
+      } catch {}
+    }
+  };
   const [filterPriority, setFilterPriority] = useState<string>('ALL');
   const [searchQuery, setSearchQuery] = useState('');
   const [savedView, setSavedView] = useState<'MINE' | 'ALL'>('ALL');
@@ -409,6 +457,15 @@ export default function DealsKanbanTab({
   const [newCompanyId, setNewCompanyId] = useState('');
   const [newCloseDate, setNewCloseDate] = useState('');
   const [creating, setCreating] = useState(false);
+  // Base principal (15/12): empresa secundária escolhida => sugere a principal antes de criar.
+  const [companyChoice, setCompanyChoice] = useState<null | {
+    payload: Parameters<DealsKanbanTabProps['onCreateDeal']>[0];
+    current: CompanySummaryItem;
+    suggestions: CompanySuggestionItem[];
+    canMerge: boolean;
+    canCreate: boolean;
+    error: string | null;
+  }>(null);
 
   const openCreateDealModal = (initialStageId?: string) => {
     const targetStageId = initialStageId || stages[0]?.id || 'stage-discovery';
@@ -470,10 +527,23 @@ export default function DealsKanbanTab({
     }
   };
 
-  const handleStageChange = async (dealId: string, targetStageId: string) => {
+  /** Trava por proprietário: o cartão só arrasta e a etapa só muda se o usuário pode editar este negócio. */
+  const canEditThisDeal = (deal: { ownerId?: string | null } | null | undefined) =>
+    Boolean(canEditDeal) && canEditDealAsOwner(deal, dealEditActor);
+  /** Motivo do bloqueio: primeiro a permissão do perfil, depois a regra de dono. */
+  const dealLockHint = () => (canEditDeal ? DEAL_NOT_OWNER_HINT : DEAL_PROFILE_NO_EDIT_HINT);
+
+  /** true só quando a etapa foi realmente gravada no servidor. */
+  const handleStageChange = async (dealId: string, targetStageId: string): Promise<boolean> => {
+    const target = deals.find((d) => d.id === dealId) || (selectedDeal && selectedDeal.id === dealId ? selectedDeal : null);
+    if (target && !canEditThisDeal(target)) {
+      onShowToast?.(dealLockHint());
+      return false;
+    }
     setUpdatingDealId(dealId);
     try {
-      await onMoveDealStage(dealId, targetStageId);
+      const moved = await onMoveDealStage(dealId, targetStageId);
+      if (moved === false) return false;
       if (selectedDeal && selectedDeal.id === dealId) {
         const res = await fetch(`/api/deals/${dealId}`);
         if (res.ok) {
@@ -481,6 +551,9 @@ export default function DealsKanbanTab({
           setDealTimeline(json.data?.timeline || []);
         }
       }
+      return true;
+    } catch {
+      return false; // falha de rede ou erro já avisado: mantém a etapa anterior
     } finally {
       setUpdatingDealId(null);
     }
@@ -497,6 +570,55 @@ export default function DealsKanbanTab({
     await handleStageChange(dealId, targetStageId);
   };
 
+  const resetCreateForm = () => {
+    setNewTitle('');
+    setNewValue('150000');
+    setNewMrr('6250');
+    setNewContractMonths('24');
+    setNewContactId('');
+    setNewCompanyId('');
+    setNewCloseDate('');
+    setShowCreateModal(false);
+  };
+
+  /** Empresa secundária: busca a principal correspondente (sugestão nunca é merge). */
+  const findCompanyCounterparts = async (
+    companyId: string
+  ): Promise<{ current: CompanySummaryItem; suggestions: CompanySuggestionItem[]; canMerge: boolean; canCreate: boolean } | null> => {
+    const company = companies.find((c) => c.id === companyId);
+    if (!company || getCompanyBase(company) !== 'SECUNDARIA') return null;
+    try {
+      const res = await fetch('/api/companies/suggestions?companyId=' + encodeURIComponent(companyId), { cache: 'no-store' });
+      if (!res.ok) return null;
+      const json = await res.json().catch(() => null);
+      const suggestions = (json?.data?.suggestions || []) as CompanySuggestionItem[];
+      if (!suggestions.length) return null;
+      return {
+        current: json.data.company as CompanySummaryItem,
+        suggestions,
+        canMerge: json.data.canMerge !== false,
+        canCreate: json.data.canCreate !== false,
+      };
+    } catch {
+      return null; // sem sugestão: segue a criação normal
+    }
+  };
+
+  const submitCompanyChoice = async (choice: CompanyChoicePayload) => {
+    if (!companyChoice) return;
+    setCreating(true);
+    try {
+      await onCreateDeal({ ...companyChoice.payload, companyResolution: choice });
+      setCompanyChoice(null);
+      resetCreateForm();
+    } catch (err) {
+      // O erro aparece só no modal (a página não repete em toast quando há companyResolution).
+      setCompanyChoice((c) => (c ? { ...c, error: err instanceof Error ? err.message : 'Não foi possível criar o negócio.' } : c));
+    } finally {
+      setCreating(false);
+    }
+  };
+
   const handleCreateSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newTitle.trim()) return;
@@ -505,7 +627,7 @@ export default function DealsKanbanTab({
       const months = Math.max(1, Number(newContractMonths) || 24);
       const tcvValue = Number(newValue) || (Number(newMrr) || 0) * months;
       const mrrValue = Number(newMrr) || Math.round(tcvValue / months);
-      await onCreateDeal({
+      const payload: Parameters<DealsKanbanTabProps['onCreateDeal']>[0] = {
         title: newTitle.trim(),
         value: tcvValue,
         mrr: mrrValue,
@@ -518,15 +640,14 @@ export default function DealsKanbanTab({
         contactId: newContactId || null,
         companyId: newCompanyId || null,
         expectedCloseDate: newCloseDate ? new Date(newCloseDate).toISOString() : null,
-      });
-      setNewTitle('');
-      setNewValue('150000');
-      setNewMrr('6250');
-      setNewContractMonths('24');
-      setNewContactId('');
-      setNewCompanyId('');
-      setNewCloseDate('');
-      setShowCreateModal(false);
+      };
+      const counterparts = newCompanyId ? await findCompanyCounterparts(newCompanyId) : null;
+      if (counterparts) {
+        setCompanyChoice({ payload, ...counterparts, error: null });
+        return;
+      }
+      await onCreateDeal(payload);
+      resetCreateForm();
     } finally {
       setCreating(false);
     }
@@ -556,6 +677,23 @@ export default function DealsKanbanTab({
     ])
   );
 
+  // Filtro "Proprietário do negócio": usuários do sistema (RBAC ativos) + proprietários presentes nos negócios.
+  const currentOwnerUser = useMemo(
+    () =>
+      currentOwnerName || currentOwnerId
+        ? { id: currentOwnerId || '', name: currentOwnerName || '', email: currentOwnerEmail || null }
+        : null,
+    [currentOwnerId, currentOwnerName, currentOwnerEmail]
+  );
+  const ownerFilterOptions = useMemo(
+    () => buildOwnerFilterOptions({ users: ownerOptions, deals, currentUser: currentOwnerUser }),
+    [ownerOptions, deals, currentOwnerUser]
+  );
+  const ownerFilterCtx = useMemo(
+    () => ({ currentUser: currentOwnerUser, users: ownerOptions }),
+    [currentOwnerUser, ownerOptions]
+  );
+
   const normDealStr = (v: unknown) =>
     String(v ?? '')
       .normalize('NFD')
@@ -580,7 +718,7 @@ export default function DealsKanbanTab({
         return false;
       }
       if (filterRottingOnly && !d.isRotting) return false;
-      if (filterOwner !== 'ALL' && !ownerMatches(d.ownerName || 'Marcelo Lopes Mira', filterOwner)) {
+      if (filterOwner !== 'ALL' && !dealMatchesOwnerFilter(d, filterOwner, ownerFilterCtx)) {
         return false;
       }
       if (filterPriority !== 'ALL') {
@@ -606,6 +744,9 @@ export default function DealsKanbanTab({
     })
     .slice()
     .sort((a, b) => compareDealsBySortKey(a, b, sortBy));
+
+  // A tabela (modo LIST) tem cabeçalho próprio (RecordListView); o cabeçalho do Kanban fica nos outros modos.
+  const showDealsChrome: boolean = (viewMode as string) !== 'LIST';
 
   const activeFilterCount = countActiveDealFilters({
     searchQuery,
@@ -770,7 +911,7 @@ export default function DealsKanbanTab({
         </div>
       )}
 
-      {!showSalesTools && (
+      {!showSalesTools && showDealsChrome && (
       <div className="space-y-3" data-testid="deals-hubspot-chrome">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-3 min-w-0">
@@ -927,7 +1068,14 @@ export default function DealsKanbanTab({
           </label>
 
           {[
-            { id: 'owner', label: 'Proprietário do negócio', active: filterOwner !== 'ALL' },
+            {
+              id: 'owner',
+              label:
+                filterOwner !== 'ALL'
+                  ? `Proprietário do negócio: ${ownerFilterLabel(filterOwner, ownerFilterOptions)}`
+                  : 'Proprietário do negócio',
+              active: filterOwner !== 'ALL',
+            },
             { id: 'created', label: 'Data de criação', active: filterCreatedRange !== 'ALL' },
             { id: 'activity', label: 'Data da última atividade', active: filterActivityRange !== 'ALL' },
             { id: 'close', label: 'Data de fechamento', active: filterCloseRange !== 'ALL' },
@@ -947,9 +1095,18 @@ export default function DealsKanbanTab({
               </button>
               {openChip === chip.id && chip.id === 'owner' && (
                 <div className="absolute z-30 mt-1 w-56 rounded-[6px] border border-[#cbd6e2] bg-white shadow-lg p-1">
-                  <button type="button" className="w-full text-left px-2 py-1.5 text-xs hover:bg-[#f5f8fa] cursor-pointer" onClick={() => { setFilterOwner('ALL'); setOpenChip(null); }}>Todos</button>
-                  {availableOwners.map((owner) => (
-                    <button key={owner} type="button" className="w-full text-left px-2 py-1.5 text-xs hover:bg-[#f5f8fa] cursor-pointer" onClick={() => { setFilterOwner(owner); setOpenChip(null); }}>{owner}</button>
+                  <button type="button" onClick={() => { setFilterOwner('ALL'); setOpenChip(null); }} className={`w-full text-left px-2 py-1.5 text-xs hover:bg-[#f5f8fa] cursor-pointer ${filterOwner === 'ALL' ? 'font-semibold text-[#0091ae]' : ''}`}>Todos</button>
+                  {ownerFilterOptions.filter((o) => o.value !== 'ALL').map((option) => (
+                    <button
+                      key={option.value}
+                      type="button"
+                      data-testid={`deals-owner-filter-${option.value}`}
+                      aria-pressed={filterOwner === option.value}
+                      className={`w-full text-left px-2 py-1.5 text-xs hover:bg-[#f5f8fa] cursor-pointer ${filterOwner === option.value ? 'font-semibold text-[#0091ae]' : ''} ${option.value === OWNER_FILTER_NONE ? 'border-t border-[#eaf0f6] mt-1 pt-2' : ''}`}
+                      onClick={() => { setFilterOwner(option.value); setOpenChip(null); }}
+                    >
+                      {option.label}
+                    </button>
                   ))}
                 </div>
               )}
@@ -1076,15 +1233,15 @@ export default function DealsKanbanTab({
                     data-testid={`deals-kanban-column-${stage.id}`}
                   >
                     <div className="px-2 pt-2 pb-1 bg-transparent shrink-0">
-                      <div className="flex items-start justify-between gap-1">
-                        <h3 className="text-[12px] font-semibold text-[#33475b] leading-snug" title={stage.name}>
+                      <div className="flex items-baseline gap-1.5 min-w-0">
+                        <h3 className="text-[12px] font-semibold text-[#33475b] leading-tight truncate" title={stage.name}>
                           {stage.name}
                         </h3>
-                        <span className="text-[12px] font-semibold text-[#516f90] tabular-nums shrink-0">{stageDeals.length}</span>
+                        <span className="text-[11px] font-normal text-[#7c98b6] tabular-nums shrink-0">{stageDeals.length}</span>
                       </div>
                     </div>
 
-                    <div className="px-1.5 pb-1 space-y-1.5 overflow-y-auto flex-1">
+                    <div className="px-1.5 pb-1 space-y-1 overflow-y-auto flex-1">
                       {stageDeals.map((deal) => {
                         const isUpdating = updatingDealId === deal.id;
                         const ownerName = deal.ownerName || '—';
@@ -1095,8 +1252,12 @@ export default function DealsKanbanTab({
                         return (
                           <div
                             key={deal.id}
-                            draggable
+                            draggable={canEditThisDeal(deal)}
                             onDragStart={(e) => {
+                              if (!canEditThisDeal(deal)) {
+                                e.preventDefault();
+                                return;
+                              }
                               setDraggingDealId(deal.id);
                               e.dataTransfer.setData('text/plain', deal.id);
                             }}
@@ -1105,7 +1266,9 @@ export default function DealsKanbanTab({
                               setDragOverStageId(null);
                             }}
                             data-testid="deals-kanban-card"
-                            className={`group relative bg-white rounded-[4px] p-2 border border-[#cbd6e2] shadow-xs hover:shadow-sm transition cursor-grab active:cursor-grabbing ${
+                            data-owner-locked={canEditThisDeal(deal) ? undefined : 'true'}
+                            title={canEditThisDeal(deal) ? undefined : dealLockHint()}
+                            className={`group relative bg-white rounded-md px-2.5 py-2 border border-[#dfe3eb] shadow-xs hover:shadow-sm transition ${canEditThisDeal(deal) ? 'cursor-grab active:cursor-grabbing' : 'cursor-default'} ${
                               isUpdating ? 'opacity-60 pointer-events-none' : ''
                             }`}
                           >
@@ -1114,51 +1277,68 @@ export default function DealsKanbanTab({
                                 type="button"
                                 onClick={() => openDealDetail(deal)}
                                 className="text-left flex-1 min-w-0 cursor-pointer"
+                                title={deal.title}
                               >
-                                <h4 className="text-[13px] font-semibold text-[#0091ae] hover:underline leading-snug break-words">
+                                <h4 className="text-[12px] font-semibold text-[#0091ae] hover:underline leading-[1.25] line-clamp-2 break-words">
                                   {deal.title}
                                 </h4>
+                                {typeof deal.customProperties?.sourceDealId === 'string' && (
+                                  <p className="mt-0.5 text-[10px] text-[#7c98b6] truncate" title={`Negócio original: ${String(deal.customProperties?.sourceDealTitle || deal.customProperties.sourceDealId)}`}>
+                                    Ref. negócio original (valor e proposta ficam lá)
+                                  </p>
+                                )}
                               </button>
-                              {assocName ? (
-                                <span
-                                  title={assocName}
-                                  className="w-5 h-5 rounded-full bg-[#eaf0f6] text-[#33475b] text-[8px] font-semibold inline-flex items-center justify-center shrink-0"
-                                  aria-label={deal.company ? `Empresa: ${assocName}` : `Contato: ${assocName}`}
-                                >
-                                  {deal.company ? <Building2 className="w-3 h-3" /> : getInitials(assocName)}
-                                </span>
-                              ) : null}
+                              <Clock
+                                className="w-3.5 h-3.5 mt-px shrink-0 text-[#7c98b6]"
+                                aria-label={ageLabel ? `Criado ${ageLabel}` : 'Negócio'}
+                              />
                             </div>
 
-                            <dl className="mt-1.5 space-y-0.5 text-[11px] text-[#516f90]">
-                              <div className="flex justify-between gap-1">
-                                <dt>Valor</dt>
-                                <dd className="font-semibold text-[#33475b]">{formatBRL(deal.value)}</dd>
+                            <dl className="mt-1 space-y-0.5 text-[11px] leading-[1.35] text-[#516f90]">
+                              <div className="flex flex-wrap gap-x-1 min-w-0">
+                                <dt className="shrink-0">Valor:</dt>
+                                <dd className="font-semibold text-[#33475b] whitespace-nowrap">{formatBRL(deal.value)}</dd>
                               </div>
-                              <div className="flex justify-between gap-1">
-                                <dt>Data de fechamento</dt>
-                                <dd className="text-[#33475b]">{closeDateStr}</dd>
+                              <div className="flex flex-wrap gap-x-1 min-w-0">
+                                <dt className="shrink-0">Data de fechamento:</dt>
+                                <dd className="text-[#33475b] whitespace-nowrap" title={closeDateStr}>{closeDateStr}</dd>
                               </div>
-                              <div className="flex justify-between gap-1 min-w-0">
-                                <dt className="shrink-0">Proprietário do negócio</dt>
-                                <dd className="truncate text-[#33475b] text-right" title={ownerName}>{ownerName}</dd>
+                              <div className="flex flex-wrap gap-x-1 min-w-0">
+                                <dt className="shrink-0">Proprietário do negócio:</dt>
+                                <dd className="truncate text-[#33475b]" title={ownerName}>{ownerName}</dd>
                               </div>
-                              <div className="flex justify-between gap-1">
-                                <dt>Data de criação</dt>
-                                <dd className="text-[#33475b]">{createdStr}</dd>
+                              <div className="flex flex-wrap gap-x-1 min-w-0">
+                                <dt className="shrink-0">Data de criação:</dt>
+                                <dd className="text-[#33475b] whitespace-nowrap" title={createdStr}>{createdStr}</dd>
                               </div>
                             </dl>
 
+                            {assocName ? (
+                              <div className="mt-1 flex items-center gap-1 min-w-0" title={assocName}>
+                                <span
+                                  className="w-4 h-4 rounded-full bg-[#eaf0f6] text-[#516f90] text-[7px] font-semibold inline-flex items-center justify-center shrink-0"
+                                  aria-label={deal.company ? `Empresa: ${assocName}` : `Contato: ${assocName}`}
+                                >
+                                  {deal.company ? <Building2 className="w-2.5 h-2.5" /> : getInitials(assocName)}
+                                </span>
+                                <span className="text-[11px] leading-[1.35] text-[#0091ae] truncate">{assocName}</span>
+                              </div>
+                            ) : null}
+
                             {ageLabel ? (
                               <div className="mt-1">
-                                <span className="inline-flex items-center px-1.5 py-0.5 rounded-[3px] bg-[#eaf0f6] text-[10px] font-semibold text-[#516f90]">
+                                <span
+                                  className="inline-flex items-center gap-1 px-1.5 py-px rounded-full bg-[#fef6e0] border border-[#f5e3b3] text-[10px] leading-[1.4] font-medium text-[#7a5b00]"
+                                  title={`Criado ${ageLabel}`}
+                                >
+                                  <Calendar className="w-2.5 h-2.5" />
                                   {ageLabel}
                                 </span>
                               </div>
                             ) : null}
 
-                            <div className="mt-1.5 flex items-center gap-0.5 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus-within:opacity-100 transition-opacity">
-                              <button type="button" title="Observação" aria-label={`Adicionar observação em ${deal.title}`} onClick={() => { setNoteType('NOTE'); openDealDetail(deal); }} className="p-1 rounded text-[#516f90] hover:bg-[#eaf0f6] cursor-pointer">
+                            <div className="mt-1 hidden group-hover:flex group-focus-within:flex has-[details[open]]:flex items-center justify-end gap-0">
+                              <button type="button" title="Observação" aria-label={`Adicionar observação em ${deal.title}`} onClick={() => { setNoteType('NOTE'); openDealDetail(deal); }} className="p-0.5 rounded text-[#516f90] hover:bg-[#eaf0f6] cursor-pointer">
                                 <MessageSquarePlus className="w-3.5 h-3.5" />
                               </button>
                               <button type="button" title="E-mail" aria-label={`Enviar e-mail sobre ${deal.title}`} onClick={() => {
@@ -1168,18 +1348,18 @@ export default function DealsKanbanTab({
                                       ? buildProposalCrmEmailPayload({ proposal: linked, deal, contact: deal.contact, company: deal.company })
                                       : { docType: 'PROPOSAL', companyName: deal.company?.name || deal.title, companyCnpj: deal.company?.cnpj || undefined, recipientName: deal.contact ? `${deal.contact.firstName} ${deal.contact.lastName}` : ownerName, recipientEmail: deal.contact?.email || undefined, amountBrl: deal.value, dealId: deal.id, contactId: deal.contactId, companyId: deal.companyId }
                                   );
-                                }} className="p-1 rounded text-[#516f90] hover:bg-[#eaf0f6] cursor-pointer">
+                                }} className="p-0.5 rounded text-[#516f90] hover:bg-[#eaf0f6] cursor-pointer">
                                 <Mail className="w-3.5 h-3.5" />
                               </button>
-                              <button type="button" title="Tarefa" aria-label={`Criar tarefa em ${deal.title}`} onClick={() => { setNoteType('TASK'); openDealDetail(deal); }} className="p-1 rounded text-[#516f90] hover:bg-[#eaf0f6] cursor-pointer">
+                              <button type="button" title="Tarefa" aria-label={`Criar tarefa em ${deal.title}`} onClick={() => { setNoteType('TASK'); openDealDetail(deal); }} className="p-0.5 rounded text-[#516f90] hover:bg-[#eaf0f6] cursor-pointer">
                                 <CheckSquare className="w-3.5 h-3.5" />
                               </button>
-                              <button type="button" title="Reunião" aria-label={`Agendar reunião em ${deal.title}`} onClick={() => { setNoteType('MEETING'); openDealDetail(deal); }} className="p-1 rounded text-[#516f90] hover:bg-[#eaf0f6] cursor-pointer">
+                              <button type="button" title="Reunião" aria-label={`Agendar reunião em ${deal.title}`} onClick={() => { setNoteType('MEETING'); openDealDetail(deal); }} className="p-0.5 rounded text-[#516f90] hover:bg-[#eaf0f6] cursor-pointer">
                                 <CalendarPlus className="w-3.5 h-3.5" />
                               </button>
-                              <div className="relative ml-auto">
+                              <div className="relative">
                                 <details className="group/more">
-                                  <summary className="list-none p-1 rounded text-[#516f90] hover:bg-[#eaf0f6] cursor-pointer" title="Mais ações" aria-label={`Mais ações para ${deal.title}`}>
+                                  <summary className="list-none p-0.5 rounded text-[#516f90] hover:bg-[#eaf0f6] cursor-pointer" title="Mais ações" aria-label={`Mais ações para ${deal.title}`}>
                                     <MoreHorizontal className="w-3.5 h-3.5" />
                                   </summary>
                                   <div className="absolute right-0 z-20 mt-1 w-44 rounded-[6px] border border-[#cbd6e2] bg-white shadow-lg py-1 text-[11px]">
@@ -1202,6 +1382,8 @@ export default function DealsKanbanTab({
                                       Mudar etapa
                                       <select
                                         aria-label={`Mudar estágio de ${deal.title}`}
+                                        disabled={!canEditThisDeal(deal)}
+                                        title={!canEditThisDeal(deal) ? dealLockHint() : undefined}
                                         value={deal.stageId}
                                         onChange={(e) => handleStageChange(deal.id, e.target.value)}
                                         className="mt-1 w-full text-[11px] border border-[#cbd6e2] rounded px-1 py-0.5"
@@ -1239,122 +1421,77 @@ export default function DealsKanbanTab({
       )}
 
 
+      {/* MODO 2: TABELA (visualizações salvas, colunas, filtros, ações em massa e paginação). */}
       {viewMode === 'LIST' && !showSalesTools && (
-        <div className="bg-white rounded-[6px] border border-[#cbd6e2] shadow-2xs overflow-hidden">
-          <div className="px-4 py-3 bg-[#f8f9fb] border-b border-[#cbd6e2] flex flex-wrap items-center justify-between gap-2 text-xs">
-            <span className="font-semibold text-accent">
-              Visão em Lista Corporativa — {formatPipelineDisplayName(activePipeline?.name)} ({filteredDeals.length} negócios)
-            </span>
-            <span className="text-slate-500">
-              Total Aberto: <strong>{formatBRL(pipeOpenValue)}</strong> • Forecast Ponderado:{' '}
-              <strong className="text-accent">{formatBRL(pipeWeightedValue)}</strong>
-            </span>
-          </div>
-          <div className="overflow-x-auto">
-            <table className="w-full min-w-[920px] text-left text-xs">
-              <thead className="bg-slate-900 text-white uppercase text-[10px]">
-                <tr>
-                  <th className="py-2.5 px-3">Negócio / Oportunidade</th>
-                  <th className="py-2.5 px-3">Empresa / CNPJ</th>
-                  <th className="py-2.5 px-3">Etapa do Funil (Inline)</th>
-                  <th className="py-2.5 px-3 text-right">Valor Total (TCV)</th>
-                  <th className="py-2.5 px-3 text-right">Valor mensal</th>
-                  <th className="py-2.5 px-3 text-center">Prob. %</th>
-                  <th className="py-2.5 px-3">Fechamento Previsto</th>
-                  <th className="py-2.5 px-3">Executivo Responsável</th>
-                  <th className="py-2.5 px-3 text-right">Ações</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-200">
-                {filteredDeals.map((deal) => {
-                  const contractMonths = deal.contractMonths || 24;
-                  const showsMonthly = dealShowsMonthlyAmount(deal, proposals);
-                  const mrr = showsMonthly ? (deal.mrr || Math.round(deal.value / contractMonths)) : 0;
-                  const priorityMeta = getPriorityMeta(deal.priority, deal.value);
-                  const closeDateStr = formatDealPropertyDate(deal.expectedCloseDate);
-                  return (
-                    <tr key={deal.id} className="hover:bg-slate-50 transition">
-                      <td className="py-2.5 px-3">
-                        <button
-                          type="button"
-                          onClick={() => openDealDetail(deal)}
-                          className="text-left font-semibold text-[#0091ae] hover:underline cursor-pointer block"
-                        >
-                          {deal.title}
-                        </button>
-                        <div className="flex items-center gap-1.5 mt-0.5">
-                          <span className={`px-1.5 py-0.2 rounded text-[9px] font-semibold border ${priorityMeta.cls}`}>
-                            {priorityMeta.short}
-                          </span>
-                          {deal.isRotting && (
-                            <span className="px-1.5 py-0.2 rounded bg-rose-100 text-rose-800 text-[9px] font-semibold">
-                              Inativo {deal.daysInactive}d
-                            </span>
-                          )}
-                        </div>
-                      </td>
-                      <td className="py-2.5 px-3">
-                        <div className="font-semibold text-slate-800">
-                          {deal.company?.name || 'Empresa B2B'}
-                        </div>
-                        <div className="text-[10px] font-mono text-slate-500">
-                          {deal.company?.cnpj || 'CNPJ em validação'}
-                        </div>
-                      </td>
-                      <td className="py-2.5 px-3">
-                        <select
-                          aria-label={`Etapa de ${deal.title}`}
-                          value={deal.stageId}
-                          onChange={(e) => handleStageChange(deal.id, e.target.value)}
-                          className="px-2 py-1 rounded border border-slate-300 bg-white text-accent text-xs"
-                        >
-                          {stages.map((s) => (
-                            <option key={s.id} value={s.id}>
-                              {s.order}. {s.name}
-                            </option>
-                          ))}
-                        </select>
-                      </td>
-                      <td className="py-2.5 px-3 text-right font-semibold text-slate-900">
-                        {formatBRL(deal.value)}
-                      </td>
-                      <td className="py-2.5 px-3 text-right font-semibold text-emerald-700">
-                        {showsMonthly ? `${formatBRL(mrr)}/mês` : formatBRL(deal.value)}
-                      </td>
-                      <td className="py-2.5 px-3 text-center">
-                        <span className="px-2 py-0.5 rounded bg-slate-100 font-semibold text-slate-800">
-                          {deal.probability}%
-                        </span>
-                      </td>
-                      <td className="py-2.5 px-3 font-medium text-slate-700">{closeDateStr}</td>
-                      <td className="py-2.5 px-3 font-semibold text-slate-800">
-                        {deal.ownerName || 'Marcelo Lopes Mira'}
-                      </td>
-                      <td className="py-2.5 px-3 text-right">
-                        <div className="inline-flex items-center justify-end gap-1.5">
-                          <button
-                            type="button"
-                            onClick={() => openDealDetail(deal)}
-                            className="px-2.5 py-1 rounded bg-accent hover:bg-accent-hover text-white font-semibold text-[11px] cursor-pointer"
-                          >
-                            Abrir
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => handleQuickGenerateProposalForDeal(deal)}
-                            className="px-2 py-1 rounded bg-orange-50 hover:bg-orange-100 text-accent border border-orange-200 font-semibold text-[11px] cursor-pointer"
-                          >
-                            PDF
-                          </button>
-                        </div>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-        </div>
+        <DealsListView
+          deals={deals}
+          pipelines={pipelines}
+          onOpenDeal={(deal) => void openDealDetail(deal)}
+          onOpenContact={onOpenContact}
+          onOpenCompany={onOpenCompany}
+          canViewContacts={canViewContacts}
+          canViewCompanies={canViewCompanies}
+          onSelectPipeline={handleSelectPipe}
+          onDisplayChange={(d) => {
+            if (d === 'board') handleSelectViewMode('KANBAN');
+          }}
+          onCreateDeal={() => openCreateDealModal(stages[0]?.id || 'stage-discovery')}
+          canEditDeal={canEditDeal}
+          canDeleteDeal={canDeleteDeal}
+          canExport={canExportDeals}
+          dealEditActor={dealEditActor}
+          ownerOptions={ownerOptions}
+          currentUser={currentOwnerUser}
+          userKey={listUserKey || currentOwnerId || currentOwnerEmail}
+          onShowToast={onShowToast}
+          onBulkChanged={async () => {
+            if (onRefreshDeals) await onRefreshDeals();
+            else if (onRefreshAll) await onRefreshAll();
+          }}
+          headerActions={
+            onRefreshDeals ? (
+              <ListRefreshButton
+                listing="deals"
+                loading={refreshingDeals}
+                ariaLabel="Atualizar listagem de negócios"
+                onClick={async () => {
+                  setRefreshingDeals(true);
+                  try {
+                    await onRefreshDeals();
+                  } finally {
+                    setRefreshingDeals(false);
+                  }
+                }}
+              />
+            ) : null
+          }
+          renderMonthlyCell={(deal) => {
+            const contractMonths = deal.contractMonths || 24;
+            const mrr = deal.mrr || Math.round(deal.value / contractMonths);
+            const showsMonthly = dealShowsMonthlyAmount(deal, proposals);
+            return <span>{showsMonthly ? `${formatBRL(mrr)}/mês` : formatBRL(deal.value)}</span>;
+          }}
+          renderStageCell={(deal) => {
+            const dealPipe = pipelines.find((p) => p.id === deal.pipelineId);
+            const dealStages = dealPipe?.stages || stages;
+            return (
+              <select
+                aria-label={'Etapa de ' + deal.title}
+                disabled={!canEditThisDeal(deal)}
+                title={!canEditThisDeal(deal) ? dealLockHint() : undefined}
+                value={deal.stageId}
+                onChange={(e) => handleStageChange(deal.id, e.target.value)}
+                className="max-w-[240px] px-2 py-1 rounded border border-[#cbd6e2] bg-white text-[#33475b] text-xs disabled:bg-[#f5f8fa] disabled:text-[#516f90]"
+              >
+                {dealStages.map((st) => (
+                  <option key={st.id} value={st.id}>
+                    {st.name} ({formatPipelineDisplayName(dealPipe?.name)})
+                  </option>
+                ))}
+              </select>
+            );
+          }}
+        />
       )}
 
       {/* MODO 3: GRADE COMPACTA (CARDS EXECUTIVOS RESPONSIVOS PARA MOBILE E TABLET) */}
@@ -1747,6 +1884,21 @@ export default function DealsKanbanTab({
         </div>
       )}
 
+      {companyChoice && (
+        <CompanySuggestionModal
+          mode="UNIFY"
+          title="Empresa do novo negócio"
+          current={companyChoice.current}
+          suggestions={companyChoice.suggestions}
+          busy={creating}
+          error={companyChoice.error}
+          canMerge={companyChoice.canMerge}
+          canCreate={companyChoice.canCreate}
+          closeLabel="Voltar ao formulário"
+          onChoose={(choice) => void submitCompanyChoice(choice)}
+          onClose={() => setCompanyChoice(null)}
+        />
+      )}
       {showCreateModal && (
 
         <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
@@ -2013,6 +2165,7 @@ export default function DealsKanbanTab({
               : undefined
           }
           canEditDeal={canEditDeal}
+          dealEditActor={dealEditActor}
           canDeleteDeal={Boolean(canDeleteDeal && onDeleteDeal)}
           canSendEmail={canSendEmail}
           ownerOptions={(() => {

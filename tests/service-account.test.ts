@@ -64,11 +64,12 @@ describe('Conta de servico: formato, hash e allowlist', () => {
     assert.ok(ok('GET', '/api/erp/proposals'));
     assert.ok(ok('POST', '/api/erp/proposals'));
     assert.ok(ok('GET', '/api/erp/proposals/prop-1'));
+    assert.deepEqual(classifySalesAgentRoute('PATCH', '/api/erp/proposals/prop-1'), { allowed: true, kind: 'UPDATE', resource: 'PROPOSAL' });
     assert.ok(ok('GET', '/api/erp/proposals/prop-1/acceptance-status'));
     assert.ok(ok('GET', '/api/companies') && ok('POST', '/api/companies') && ok('GET', '/api/companies/c1'));
     assert.ok(ok('GET', '/api/contacts') && ok('POST', '/api/contacts') && ok('GET', '/api/contacts/ct1'));
     for (const [m, p] of [
-      ['PATCH', '/api/erp/proposals/prop-1'], ['PUT', '/api/erp/proposals/prop-1'], ['DELETE', '/api/erp/proposals/prop-1'],
+      ['PUT', '/api/erp/proposals/prop-1'], ['DELETE', '/api/erp/proposals/prop-1'], ['PATCH', '/api/erp/proposals'], ['PATCH', '/api/erp/proposals/prop-1/approve'],
       ['POST', '/api/erp/proposals/prop-1/approve'], ['POST', '/api/erp/proposals/prop-1/restore-version'],
       ['GET', '/api/erp/proposals/prop-1/versions'], ['DELETE', '/api/contacts/ct1'], ['PATCH', '/api/companies/c1'],
       ['POST', '/api/companies/merge'], ['GET', '/api/companies/export'], ['GET', '/api/contacts/merge'],

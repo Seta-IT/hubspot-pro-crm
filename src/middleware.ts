@@ -10,6 +10,7 @@ import { claimsMayManageIam, isIamAdminRoute, isSelfProfileRoute } from './app/l
 import { isSensitiveProposalPath, SENSITIVE_PROPOSAL_HEADERS } from './app/lib/sensitive-paths';
 import { isCronOidcConfigured, looksLikeBearerJwt } from './app/lib/cron-oidc-config';
 import { evaluateOriginLock } from './app/lib/origin-lock';
+import { chatwootDashboardOrigin } from './modules/chatwoot/config';
 
 const PUBLIC_PATH_PREFIXES = [
   '/login',
@@ -64,6 +65,10 @@ export function isPublicStiHubPath(pathname: string, method = 'GET'): boolean {
   ) {
     return true;
   }
+  // Chatwoot (16/12): só a casca do painel /chatwoot (GET exato). Não traz dado nenhum; tudo
+  // vem de /api/chatwoot/*, que exige sessão MFA. Sem isso o iframe cairia no /login (que não
+  // pode ser emoldurado) em vez de mostrar o botão "Entrar no STI-hub".
+  if (clean === '/chatwoot' && String(method || 'GET').toUpperCase() === 'GET') return true;
   // Parecer CISO 04/11: rastreio do e-mail do CRM. So GET e so o formato exato do caminho
   // assinado (o HMAC e conferido na rota; sem chave a rota nao toca o banco). Nada mais sob
   // /api/email-track e publico.
@@ -85,6 +90,9 @@ export function isPublicStiHubPath(pathname: string, method = 'GET'): boolean {
       return true;
     }
     if (upper === 'POST' && clean === '/api/marketing/webhooks/resend') return true;
+    // SetaDesk: webhook do Microsoft Graph (change notifications). Somente POST no caminho exato; a
+    // credencial e o clientState (conferido em tempo constante na rota) e a rota so existe com a flag ligada.
+    if (upper === 'POST' && clean === '/api/tickets/email-intake/webhook') return true;
   }
   // Parecer CISO 30/11: Formularios Web (widget JS do site). Lista exata por metodo, sem prefixo
   // amplo /api/public. :id = 1..100 de [A-Za-z0-9_-] (sem barra, ponto, %XX ou ..), nunca
@@ -245,6 +253,12 @@ export function classifyRouteRequiredModule(
     clean.startsWith('/api/forms/') ||
     clean === '/api/marketing' ||
     clean.startsWith('/api/marketing/') ||
+    clean === '/api/contacts' ||
+    clean.startsWith('/api/contacts/') ||
+    clean === '/api/timeline' ||
+    clean.startsWith('/api/timeline/') ||
+    clean === '/api/tasks' ||
+    clean.startsWith('/api/tasks/') ||
     clean === '/api/data-health' ||
     clean.startsWith('/api/data-health/') ||
     clean === '/api/enrichment' ||
@@ -252,7 +266,11 @@ export function classifyRouteRequiredModule(
     clean === '/api/migration' ||
     clean.startsWith('/api/migration/') ||
     clean === '/api/analytics' ||
-    clean.startsWith('/api/analytics/')
+    clean.startsWith('/api/analytics/') ||
+    // Página e lista de empresas do CRM. NÃO classifica todo /api/companies: o ERP usa essas
+    // rotas para clientes (propostas, OS, GestãoClick). Só as duas rotas novas, exclusivas do CRM.
+    clean === '/api/companies/list' ||
+    /^\/api\/companies\/[^/]+\/record$/.test(clean)
   ) {
     return 'CRM';
   }
@@ -368,6 +386,10 @@ export function evaluateStiHubRouteProtection(input: {
   };
 }
 
+export function isChatwootPanelPath(pathname: string): boolean {
+  return ((pathname || '/').replace(/\/+$/, '') || '/') === '/chatwoot';
+}
+
 export function applyBaseSecurityHeaders(res: NextResponse, guardReason: string, pathname = ''): NextResponse {
   res.headers.set('x-stihub-auth-guard', guardReason);
   res.headers.set('X-Content-Type-Options', 'nosniff');
@@ -375,6 +397,17 @@ export function applyBaseSecurityHeaders(res: NextResponse, guardReason: string,
   res.headers.set('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
   res.headers.set('X-XSS-Protection', '1; mode=block');
   res.headers.set('Strict-Transport-Security', 'max-age=63072000; includeSubDomains');
+  // Recusas da camada IAM (401/403 JSON) nunca ficam em cache do navegador/proxy (CISO 10/12).
+  if ((res.status === 401 || res.status === 403) && !res.headers.get('Cache-Control')) {
+    res.headers.set('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0');
+    res.headers.set('Pragma', 'no-cache');
+  }
+  // Painel do Chatwoot: só esta página pode ser emoldurada, e só pelo Chatwoot configurado.
+  if (isChatwootPanelPath(pathname)) {
+    const cw = chatwootDashboardOrigin();
+    res.headers.delete('X-Frame-Options');
+    res.headers.set('Content-Security-Policy', `frame-ancestors 'self'${cw ? ` ${cw}` : ''}`);
+  }
   if (isSensitiveProposalPath(pathname)) {
     // Pacote G: /proposta/* e /api/erp/proposals/* => no-referrer, no-store, noindex.
     for (const [k, v] of Object.entries(SENSITIVE_PROPOSAL_HEADERS)) res.headers.set(k, v);
@@ -491,9 +524,11 @@ export function middleware(req: NextRequest) {
     (pathname === '/api/erp/daily-sync' ||
       pathname === '/api/crm/proposal-followup' ||
       pathname === '/api/tickets/email-intake/poll' ||
+      pathname === '/api/tickets/email-intake/subscriptions/renew' ||
       pathname === '/api/cron/sequences' ||
       pathname === '/api/cron/marketing' ||
-      pathname === '/api/cron/workflows');
+      pathname === '/api/cron/workflows' ||
+      pathname === '/api/cron/won-workflow-delays');
   const authz = req.headers.get('authorization') || '';
   const cronSecretOk =
     Boolean(cronSecret && cronSecret.length >= 16 && constantTimeEqual(authz, `Bearer ${cronSecret}`));

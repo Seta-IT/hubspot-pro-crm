@@ -22,8 +22,9 @@
 
 - **Funil Kanban Multi-Pipeline de Negócios (`DEALS_KANBAN`)**:
   - **3 Pipelines Comerciais Principais** (+ Pipeline de Cotações/Compras integrado):
-    1. `Pipeline 1: Locação & Serviços` (`pipeline-locacao-equipamentos` — Levantamento Técnico, Simulação MRR, Minuta de Locação/Comodato, Remessa NF-e CFOP 5.908, Locação Ativa).
-    2. `Pipeline 2: Vendas Enterprise B2B` (`pipe-enterprise-b2b` — Prospecção, SQL, Demonstração, Proposta Comercial, Negociação & Jurídico, Fechado Ganho/Perdido).
+    1. `Pipeline 1: Locação & Serviços` (`pipeline-locacao-equipamentos` — desde 11/12/2026 com as mesmas 9 etapas de Vendas, IDs `stage-loc-*`; etapas antigas migradas: Levantamento→Lead Gerado, Simulação MRR→Proposta Enviada, Minuta→Negociação, Ativa→Ganho, Remessa NF-e→Ganho + card em Expedição, Devolução→Perdido ou Ganho + card Cancelado se já ativou).
+    2. `Pipeline 2: Venda de Equipamentos` (`pipe-enterprise-b2b` — Lead Gerado, Reunião Agendada, Aguardando Proposta, Proposta Enviada, Negociação, FUP, Final FuP, Ganho, Perdido).
+    - `Negócios Fechados` (`pipeline-negocios-fechados` — etapas do fluxo de negócio ganho: Contrato, Compra, Separação, Faturamento, Expedição, Entrega e aceite, Pendências, Pausado, Concluído, Cancelado). Card aberto automaticamente na 1ª ida para Ganho em Vendas/Locação (idempotente por `sourceDealId`, sem valor/MRR/proposta, histórico por referência).
     3. `Pipeline 3: Expansão, Aditivos & Renovação` (`pipeline-expansao-renovacao` — Diagnóstico 90d, Proposta de Aditivo/Upgrade, Assinatura & Reajuste IPCA/IGP-M/IST, Renovado/Churn).
   - Cálculo automático de **MRR**, **TCV**, prazo contratual (`contractMonths`), probabilidade ponderada por estágio, **Deal Rotting** (alerta de negócios estagnados acima do SLA da etapa) e **Next Best Action** assistida por IA.
   - Conversão em 1 clique do card do Deal em **Proposta Comercial `#4695`** com link público `/proposta/[id]`.
@@ -501,12 +502,12 @@ Inclui suporte planejado e auditado para: Formulários de captura, Landing pages
 ### 10.1. Curto prazo (agora) — Resend como provedor transacional
 - [ ] Resend para convites, OTP 2FA, boletos e NF.
 - [ ] Subdomínio dedicado `notificacoes.setatelecom.com.br` com SPF, DKIM e DMARC.
-- [ ] Variável `RESEND_API_KEY` na Vercel (em configuração pelo CISO em 29/10) e `RESEND_FROM_EMAIL` apontando para o subdomínio.
+- [ ] Variável `RESEND_API_KEY` no Cloud Run e `RESEND_FROM_EMAIL` apontando para o subdomínio.
 - [ ] Plano Free agora; migrar para o Pro (US$ 20/mês) quando o faturamento (boletos/NF) começar.
 
 ### 10.2. Médio prazo — Provedor PRÓPRIO de e-mail marketing (substitui o HubSpot, que será aposentado)
 - [ ] MTA open-source (**Postal** ou **Mailcow**) em IP próprio da Seta, com rDNS, SPF, DKIM e DMARC.
-- [ ] Subdomínio separado `news.setatelecom.com.br`.
+- [ ] Subdomínio separado `solucoes.setatelecom.com.br`.
 - [ ] Aquecimento gradual do IP e monitoramento de blocklists.
 - [ ] Tratamento de bounces e reclamações (FBL).
 - [ ] Descadastro com `List-Unsubscribe` (e one-click), com consentimento e opt-out registrados conforme a LGPD.
@@ -594,8 +595,85 @@ Diretrizes do Marcéllo: *"nao tem o botão salvar, veja como funciona no hubspo
 - [ ] Sem decisão: respostas ao Fiscal.
 - [ ] Sem decisão: status com o Atlas.
 
+## 12. Orçamento → Negócio → Workflow de negócio ganho + Chat do negócio (regras do Marcéllo, 02/12/2026, `[t363u]` e `[t366u]`)
+
+> Branch local `feat/workflow-negocio-ganho` (base: produção `sti-hub-00050-frn`, imagem `7d6d209`, merge do PR #97). **Não publicado.** Substitui a lista "Negócios Fechados" do ClickUp (cópia somente leitura em `/workspace/clickup-negocios-ganhos/`).
+
+### 12.1. Regras aprovadas pelo Marcéllo
+1. **O negócio nasce sempre do orçamento do ERP.** Criar ou salvar a proposta vincula (ou reaproveita) o negócio pelo servidor, mesmo sem marcar "criar negócio". Quem não tem o módulo CRM continua sem receber dados do negócio na resposta (o `403 MODULE_CRM_FORBIDDEN` do pedido explícito `createCrmDeal` segue igual — ressalva do CISO preservada).
+2. **Funil e etapa pelo tipo do orçamento:** Locação/Serviços → `pipeline-locacao-equipamentos`; demais → `pipe-enterprise-b2b`, etapa "Proposta Comercial" (`resolveDealPlacementForProposal`).
+3. **Proposta nova = negócio novo; versões da mesma proposta mantêm o negócio** (vínculo por `proposalId`, índice único em `crm_deals`).
+4. **Valor = total do contrato, com o mensal (MRR) visível** (`proposalDealValue`, `mrr`, `tcv`).
+5. **Aprovada/recusada muda a etapa sozinha:** APROVADA/CONVERTIDA_CONTRATO → etapa de ganho do funil (`isWon`); RECUSADA → etapa de perda (`proposal-deal-stage-sync.ts`, no `updateProposal` e no aceite pelo link). A aprovação **abre o workflow de negócio ganho**.
+6. **Responsável = vendedor da proposta** (dono do negócio e do fluxo).
+
+### 12.2. Workflow de negócio ganho (`src/modules/deals/won-workflow/`)
+- Nome: **"nº — empresa — solução"**.
+- Etapas: Contrato → Compra (só quando há aquisição; Serviços nasce sem) → Separação → Faturamento → Expedição → Entrega/aceite, mais **Pendências** (exige descrição e guarda a etapa de volta), Pausado, Cancelado (exige motivo) e Concluído (exige todas as tarefas feitas).
+- Tarefas automáticas por etapa (SOP 08) e, no canal Mercado Livre, o checklist do ClickUp: Inspeção → Embalo → Gerar Nota Fiscal → Lacre → Gerar Etiqueta → Liberado para Envio.
+- Campos do ClickUp: nº e link da proposta, solução, empresa, envio (11 opções), frete pago por (Cliente/Seta Telecom), rastreio, fornecedor e nº do pedido (ScanSource, Ingram Micro, TD Synnex, Importação, Agis, Outros, Estoque Seta), NF, itens enviados, nº do pedido ML.
+- Prazo por etapa para o aviso de atraso, **aprovado pelo Marcéllo em 02/12/2026**: Contrato 3d, Compra 10d, Separação 3d, Faturamento 2d, Expedição 2d, Entrega 7d, Pendências 3d (`WON_WORKFLOW_STAGE_SLA_DAYS`).
+- API (RBAC existente: item `crm.deals_kanban` — ver para GET, editar para gravar — + escopo do registro):
+  - `GET/POST /api/deals/:id/won-workflow` (ver / abrir manualmente quando já ganho)
+  - `POST /api/deals/:id/won-workflow/stage` · `PATCH /api/deals/:id/won-workflow/fields` · `PATCH /api/deals/:id/won-workflow/tasks/:taskId`
+  - `POST /api/internal/won-workflow/scan-delays` (só contexto interno; para agendar depois)
+
+### 12.3. Avisos no Slack — interface desacoplada, DESLIGADA
+- Eventos: aprovação, envio, atraso, pendência, encerramento e recusa (`notifier.ts`).
+- Padrão: desligado (avisos só registrados como `SKIPPED`). O canal e o plugin do Slack **ainda não existem; nada foi instalado**. Ligar exige `STI_WON_WORKFLOW_SLACK_ENABLED=1` **e** `STI_WON_WORKFLOW_SLACK_WEBHOOK_URL` (webhook `hooks.slack.com`), depois do "sim" do Marcéllo.
+
+### 12.4. Chat interno do negócio (como os comentários do ClickUp) — `[t366u]`
+- Mensagens e atividades (Nota, Ligação, E-mail, Reunião, Tarefa, Visita) **com autor e data do servidor** (sessão; autor/data do corpo são ignorados), dentro do negócio e ligadas ao fluxo de ganho quando ele existe.
+- **Linha do tempo única:** chat + eventos automáticos de etapa, tarefa e campos do fluxo + eventos já existentes do CRM (ex.: mudança de etapa do negócio), do mais novo ao mais antigo.
+- API: `GET/POST /api/deals/:id/chat` (mesmo RBAC do 12.2).
+
+### 12.5. Telas na ficha do negócio — feitas em 02/12/2026 (pedido do Marcéllo: ver as telas antes do CISO)
+- Abas **Fluxo de ganho** e **Chat** no centro da ficha (`DealRecordDrawer.tsx`) → `DealWonWorkflowPanel.tsx` e `DealChatPanel.tsx`; regras puras e cliente HTTP em `src/app/lib/won-workflow-ui.ts`.
+- **Fluxo de ganho:** nome do fluxo, responsável, etapa, **indicador de atraso** (no prazo / atrasado, com dias na etapa e prazo), barra de etapas, botões de avançar/mover/pendência/pausar/cancelar **com confirmação** (pendência e cancelamento pedem o motivo), tarefas com caixa de seleção por etapa, **checklist do Mercado Livre** em bloco próprio, campos editáveis (solução, envio, frete pago por, rastreio, NF, itens enviados, fornecedor e nº do pedido, precisa de compra) e botão **Atualizar** padrão (`ListRefreshButton`).
+- **Chat:** campo de envio (mensagem ou atividade), linha do tempo com autor e data (fuso de Brasília), filtro Tudo/Mensagens/Eventos e botão **Atualizar**.
+- **503 `WON_WORKFLOW_MIGRATION_PENDING`:** aviso amigável nas duas abas (sem termo técnico). Sem fluxo ainda: estado vazio, com "Abrir fluxo agora" para quem pode editar.
+- **RBAC:** sem permissão de editar negócios a tela é só leitura (caixas, campos, botões e envio desabilitados ou ocultos); o servidor confere de novo em toda gravação.
+
+### 12.6. Pendências para publicar
+- [ ] **Revisão do CISO** do lote (vínculo automático da regra 1, rotas novas, aviso Slack desligado).
+- [ ] **"Sim" do Marcéllo** no chat do CISO.
+- [ ] **Aplicar a migração `src/db/migrations/0008_crm_won_workflow_and_deal_chat.sql`** (aditiva e idempotente; o app NÃO aplica sozinho). Até lá as rotas 12.2/12.4 respondem `503 WON_WORKFLOW_MIGRATION_PENDING` e a aprovação segue normal.
+- [ ] Agendar a varredura de atraso (`scan-delays`).
+- [ ] Criar o canal/plugin do Slack e ligar as variáveis (12.3).
+- [ ] Migrar os cartões abertos do ClickUp para o fluxo (somente leitura no ClickUp).
+
+## 13. Listas de Empresas, Contatos e Negócios no padrão das telas de referência (pedido do Marcéllo, 15/12/2026)
+
+Branch local nova/hs-style-lists (sem push, sem PR, sem deploy). Componentes reutilizáveis em src/app/components/crm-list/
+(RecordListView, ViewTabs, QuickFilters, FiltersPanel, BulkActionBar, ColumnPicker, ViewSettingsPanel, Pagination, BulkModals)
+e lógica em src/app/lib/crm-list.ts.
+
+### 13.1. Feito
+- Empresas: GET /api/companies/list (já existia, paginação no servidor); visualizações "Todas/Minhas" + novas, filtros rápidos, Setor/Estado/ICP em "Todos os filtros", colunas configuráveis, ações em massa.
+- Contatos: GET /api/contacts paginado (PR #113) com filtros novos no servidor: owner, created, activity, leadStatus e mine=1 (dono = usuário da sessão).
+- Negócios: tabela nova no modo Lista do DealsKanbanTab; "Quadro" volta ao Kanban atual (sem mudança no Kanban).
+- Visualizações, colunas, ordem e "por página" salvas por usuário em localStorage (sem migração de banco).
+- Ações em massa: Atribuir e Editar pelas rotas PATCH existentes; Excluir com modal + digitação de EXCLUIR, só com delete do item no RBAC (+ alçada canDeleteCrmRecords); negócios respeitam a trava DEAL_NOT_OWNER; Exportar CSV (empresas pela rota existente com auditoria; contatos/negócios no cliente, só com a alçada "Exportar dados").
+
+### 13.2. Pendências
+- [ ] Adicionar ao segmento estático: não há recurso de segmentos/listas estáticas; botão desativado ("Em breve").
+- [ ] Inscrever no fluxo de trabalho: desativado ("Em breve"). Não ligar a sequências enquanto o Marcéllo mantiver as 3 pausadas (SEQUENCES_LIVE_SEND e FOLLOWUP_SEQUENCE_ENABLED seguem desligados).
+- [ ] Criar tarefas, Revisar associações e Adicionar ao discador em massa: desativados ("Em breve").
+- [ ] Copiar link para visualizar e Gerenciar compartilhamento: desativados (visualizações só no navegador; compartilhar exige salvar no servidor).
+- [ ] Exportação de contatos/negócios sem trilha de auditoria no servidor (a de empresas tem); avaliar rota CSV auditada.
+- [ ] Busca global e seletores ainda carregam todos os contatos em segundo plano (ponto 2 do PR #113).
+- [ ] Revisão do CISO e ok do Marcéllo antes de push/PR/deploy.
+
 ## Próxima Etapa Planejada (Backlog de Integração ERP -> CRM)
 
-- [ ] **[AGUARDANDO DEFINIÇÃO DE REGRAS COM O MARCÉLLO ANTES DE IMPLEMENTAR] — Opção de criar/espelhar Negócio (Deal) no CRM ao criar uma Proposta Comercial no ERP:**
+- [x] **Regras definidas pelo Marcéllo em 02/12/2026 — ver seção 12.** Opção de criar/espelhar Negócio (Deal) no CRM ao criar uma Proposta Comercial no ERP:
   - **Diretriz do Marcéllo (`[t58u]`):** *"Ao criar uma proposta no ERP, ter a opção de criar no CRM, deixe isso no roadmap e me pergunte antes de criar para mais regras."*
   - **Status:** Registrado no Roadmap e **bloqueado para implementação até alinhamento prévio das regras de negócio com o Marcéllo** (ex.: em qual pipeline e etapa o Deal deve nascer, quando criar ou vincular a um Deal já existente, mapeamento de valores/MRR e gatilhos de atualização).
+
+## Backlog Futuro — Integrações & Automações Externas
+
+- [ ] **Integração com Power Automate para automação avançada de triagem de e-mails e fluxos (Outlook → CRM / tarefas / notificações)** (registrado em 11/12/2026)
+  - **Status:** Item futuro / Backlog.
+  - **Prioridade:** Baixa (por enquanto).
+  - **Pré-requisito:** Executar após a configuração inicial de regras de triagem no Outlook.
+  - **Escopo previsto:** Automação avançada ligando o Outlook ao CRM (criação/atualização de registros, tarefas e notificações) via Microsoft Power Automate.

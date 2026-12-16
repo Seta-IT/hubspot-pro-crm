@@ -5,7 +5,11 @@
 // Segredos/tokens: so SHA-256. Auditoria nunca grava segredo/token.
 // ============================================================================
 import type {
+  ConfirmationTokenRecord,
+  DangerousScopeConfirmationRecord,
+  DeletedRecordSnapshot,
   IdempotencyRecord,
+  RecordOwnerRecord,
   IntegrationApiKeyRecord,
   IntegrationAuditEntry,
   IntegrationStore,
@@ -17,6 +21,7 @@ import type {
 import { normalizeModuleAccess, sanitizeRuntimeScopes, isPortfolioScope } from './scopes';
 import { IntegrationStoreUnavailableError, isPostgresConnectivityError } from './store-errors';
 import { runGuardedDdl } from '../../db/schema-guard';
+import { API_V1_MANUAL_TABLES } from './migrations/api-v1-manual-migration';
 
 export interface IntegrationPgQueryable {
   query: (text: string, params?: unknown[]) => Promise<{ rows: any[]; rowCount?: number | null }>;
@@ -87,6 +92,7 @@ CREATE TABLE IF NOT EXISTS api_rate_limits (
   PRIMARY KEY (bucket_key, window_start)
 );
 CREATE INDEX IF NOT EXISTS idx_api_rate_limits_window ON api_rate_limits(window_start);
+
 
 CREATE TABLE IF NOT EXISTS oauth_clients (
   client_id TEXT PRIMARY KEY,
@@ -322,6 +328,40 @@ export class PostgresIntegrationStore implements IntegrationStore {
     await this.q(`DELETE FROM api_idempotency_keys WHERE actor_scope_key = $1 AND idempotency_key = $2`, [actorScopeKey, key]);
   }
 
+  // CISO 26/11 (Lote 2, 5): api_record_owners vem da migracao MANUAL (nao do boot). Sem a tabela,
+  // a consulta falha (relation does not exist) e a escrita do conector nao segue (fail-closed).
+  private migrationReady = false;
+  async manualMigrationReady() {
+    if (this.migrationReady) return true;
+    const r = await this.q(`SELECT ${API_V1_MANUAL_TABLES.map((t, i) => `to_regclass('public.${t}') IS NOT NULL AS t${i}`).join(', ')}`);
+    const row = (r.rows[0] || {}) as Record<string, unknown>;
+    this.migrationReady = API_V1_MANUAL_TABLES.every((_t, i) => row[`t${i}`] === true);
+    return this.migrationReady;
+  }
+  /** CISO 26/11 (Lote 2, 4): so grava se nao houver dono (nunca sobrescreve). */
+  async insertRecordOwner(rec: RecordOwnerRecord) {
+    const r = await this.q(
+      `INSERT INTO api_record_owners (entity, record_id, owner_user_id, created_at) VALUES ($1,$2,$3,$4) ON CONFLICT (entity, record_id) DO NOTHING RETURNING record_id`,
+      [rec.entity, rec.recordId, rec.ownerUserId, rec.createdAt]
+    );
+    return (r.rowCount ?? r.rows.length) > 0;
+  }
+  /** Troca de dono com compare-and-swap pelo dono atual (null = sem dono => insere se ausente). */
+  async transferRecordOwner(entity: string, recordId: string, fromOwnerUserId: string | null, toOwnerUserId: string, at: string) {
+    if (fromOwnerUserId === null) {
+      return this.insertRecordOwner({ entity, recordId, ownerUserId: toOwnerUserId, createdAt: at });
+    }
+    const r = await this.q(
+      `UPDATE api_record_owners SET owner_user_id = $4 WHERE entity = $1 AND record_id = $2 AND owner_user_id = $3 RETURNING record_id`,
+      [entity, recordId, fromOwnerUserId, toOwnerUserId]
+    );
+    return (r.rowCount ?? r.rows.length) > 0;
+  }
+  async getRecordOwner(entity: string, recordId: string) {
+    const r = await this.q(`SELECT owner_user_id FROM api_record_owners WHERE entity = $1 AND record_id = $2`, [entity, recordId]);
+    return r.rows[0] ? String((r.rows[0] as { owner_user_id: string }).owner_user_id) : null;
+  }
+
   async insertAudit(e: IntegrationAuditEntry) {
     await this.q(
       `INSERT INTO integration_audit_logs (id, request_id, channel, auth_type, key_id, oauth_client_id, actor_user_id, scope,
@@ -344,8 +384,9 @@ export class PostgresIntegrationStore implements IntegrationStore {
     );
     // Limpeza oportunista (~1% das chamadas) das janelas antigas.
     if (Math.random() < 0.01) {
-      await this.db.query(`DELETE FROM api_rate_limits WHERE window_start < ($1::timestamptz - INTERVAL '1 hour')`, [now]).catch(() => undefined);
+      await this.db.query(`DELETE FROM api_rate_limits WHERE (bucket_key NOT LIKE 'day:%' AND window_start < ($1::timestamptz - INTERVAL '1 hour')) OR window_start < ($1::timestamptz - INTERVAL '3 days')`, [now]).catch(() => undefined);
       await this.db.query(`DELETE FROM api_idempotency_keys WHERE expires_at < $1`, [now]).catch(() => undefined);
+      await this.db.query(`DELETE FROM api_confirmation_tokens WHERE expires_at < ($1::timestamptz - INTERVAL '1 day')`, [now]).catch(() => undefined);
     }
     return { count: Number(r.rows[0]?.request_count || 0), windowStart };
   }
@@ -413,4 +454,101 @@ export class PostgresIntegrationStore implements IntegrationStore {
     );
     return r.rowCount ?? r.rows.length;
   }
+  async insertConfirmation(c: ConfirmationTokenRecord) {
+    await this.q(
+      `INSERT INTO api_confirmation_tokens (token_hash, operation_id, args_hash, principal_key, actor_user_id, created_at, expires_at, used_at)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
+      [c.tokenHash, c.operationId, c.argsHash, c.principalKey, c.actorUserId, c.createdAt, c.expiresAt, c.usedAt]
+    );
+  }
+  async consumeConfirmation(tokenHash: string, principalKey: string, at: string) {
+    const upd = await this.q(
+      `UPDATE api_confirmation_tokens SET used_at = $3 WHERE token_hash = $1 AND principal_key = $2 AND used_at IS NULL RETURNING *`,
+      [tokenHash, principalKey, at]
+    );
+    if (upd.rows[0]) return { record: rowToConfirmation(upd.rows[0]), alreadyUsed: false };
+    const sel = await this.q(`SELECT * FROM api_confirmation_tokens WHERE token_hash = $1 AND principal_key = $2`, [tokenHash, principalKey]);
+    return sel.rows[0] ? { record: rowToConfirmation(sel.rows[0]), alreadyUsed: true } : null;
+  }
+  async insertDeletedRecord(rec: DeletedRecordSnapshot) {
+    await this.q(
+      `INSERT INTO api_deleted_records (id, entity, record_id, operation_id, snapshot, actor_user_id, credential, deleted_at)
+       VALUES ($1,$2,$3,$4,$5::jsonb,$6,$7,$8)`,
+      [rec.id, rec.entity, rec.recordId, rec.operationId, JSON.stringify(rec.snapshot), rec.actorUserId, rec.credential, rec.deletedAt]
+    );
+  }
+  async listDeletedRecords(entity?: string, recordId?: string) {
+    const r = await this.q(
+      `SELECT * FROM api_deleted_records WHERE ($1::text IS NULL OR entity = $1) AND ($2::text IS NULL OR record_id = $2) ORDER BY deleted_at DESC LIMIT 500`,
+      [entity ?? null, recordId ?? null]
+    );
+    return r.rows.map(rowToDeleted);
+  }
+  async purgeDeletedRecordsBefore(cutoffIso: string) {
+    const r = await this.q(`DELETE FROM api_deleted_records WHERE deleted_at < $1::timestamptz`, [cutoffIso]);
+    return Number((r as { rowCount?: number | null }).rowCount ?? 0);
+  }
+  async getDangerousScopeConfirmation(subjectType: 'client' | 'user', subjectId: string) {
+    const r = await this.q(`SELECT * FROM api_dangerous_scope_confirmations WHERE subject_type = $1 AND subject_id = $2`, [subjectType, subjectId]);
+    return r.rows[0] ? rowToDangerousConfirmation(r.rows[0]) : null;
+  }
+  async upsertDangerousScopeConfirmation(rec: DangerousScopeConfirmationRecord) {
+    await this.q(
+      `INSERT INTO api_dangerous_scope_confirmations (subject_type, subject_id, scopes, client_verified, confirmed_by_user_id, confirmed_at, revoked_at)
+       VALUES ($1,$2,$3::jsonb,$4,$5,$6,$7)
+       ON CONFLICT (subject_type, subject_id) DO UPDATE SET scopes = EXCLUDED.scopes, client_verified = EXCLUDED.client_verified,
+         confirmed_by_user_id = EXCLUDED.confirmed_by_user_id, confirmed_at = EXCLUDED.confirmed_at, revoked_at = EXCLUDED.revoked_at`,
+      [rec.subjectType, rec.subjectId, JSON.stringify(rec.scopes), rec.clientVerified, rec.confirmedByUserId, rec.confirmedAt, rec.revokedAt]
+    );
+  }
+  async revokeDangerousScopeConfirmation(subjectType: 'client' | 'user', subjectId: string, at: string) {
+    const r = await this.q(
+      `UPDATE api_dangerous_scope_confirmations SET revoked_at = $3 WHERE subject_type = $1 AND subject_id = $2 AND revoked_at IS NULL RETURNING subject_id`,
+      [subjectType, subjectId, at]
+    );
+    return (r.rowCount ?? r.rows.length) > 0;
+  }
+  async listDangerousScopeConfirmations() {
+    const r = await this.q(`SELECT * FROM api_dangerous_scope_confirmations ORDER BY confirmed_at DESC LIMIT 500`);
+    return r.rows.map(rowToDangerousConfirmation);
+  }
+}
+
+const isoOf = (v: unknown) => (v instanceof Date ? v.toISOString() : v ? String(v) : null);
+function rowToDangerousConfirmation(r: any): DangerousScopeConfirmationRecord {
+  return {
+    subjectType: r.subject_type === 'client' ? 'client' : 'user',
+    subjectId: String(r.subject_id),
+    scopes: Array.isArray(r.scopes) ? r.scopes.map(String) : [],
+    clientVerified: r.client_verified === true,
+    confirmedByUserId: String(r.confirmed_by_user_id),
+    confirmedAt: isoOf(r.confirmed_at) || '',
+    revokedAt: isoOf(r.revoked_at),
+  };
+}
+function rowToDeleted(r: any): DeletedRecordSnapshot {
+  return {
+    id: String(r.id),
+    entity: String(r.entity),
+    recordId: String(r.record_id),
+    operationId: String(r.operation_id),
+    snapshot: r.snapshot && typeof r.snapshot === 'object' ? r.snapshot : {},
+    actorUserId: String(r.actor_user_id),
+    credential: String(r.credential),
+    deletedAt: isoOf(r.deleted_at) || '',
+  };
+}
+
+function rowToConfirmation(r: any): ConfirmationTokenRecord {
+  const iso = (v: unknown) => (v instanceof Date ? v.toISOString() : v ? String(v) : null);
+  return {
+    tokenHash: String(r.token_hash),
+    operationId: String(r.operation_id),
+    argsHash: String(r.args_hash),
+    principalKey: String(r.principal_key),
+    actorUserId: String(r.actor_user_id),
+    createdAt: iso(r.created_at) || '',
+    expiresAt: iso(r.expires_at) || '',
+    usedAt: iso(r.used_at),
+  };
 }

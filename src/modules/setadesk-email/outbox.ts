@@ -82,7 +82,7 @@ export async function processSetaDeskOutbox(
     try {
       await store.withTx(async (tx) => {
         const t = await tx.getTicketById(item.ticketId);
-        if (!t) return;
+        if (!t || t.deletedAt) return; // chamado na lixeira: nao recebe comentario
         const contactEmail = await tx.contactEmailOf(t.contactId);
         const isPublic = isOutboundPublic({ to: item.to, cc: item.cc }, { requesterEmail: t.requesterEmail, contactEmail });
         await tx.insertComment({

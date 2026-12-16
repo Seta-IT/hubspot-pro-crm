@@ -16,6 +16,8 @@ export const PROPOSAL_COPY_OMIT_KEYS = [
   'versionHistory',
   'statusHistory',
   'dealId',
+  // Número/vínculo são do orçamento de origem: a cópia ganha o próprio número (code) e o próprio negócio.
+  'proposalNumber',
   'convertedContractId',
   'convertedInvoiceId',
   'digitalSignature',
@@ -38,6 +40,8 @@ export const PROPOSAL_COPY_OMIT_KEYS = [
   'versionChangeSummary',
   '__summary',
   'gcSource',
+  'gestaoClickOrcamentoId',
+  'gestaoClickExport',
 ] as const;
 
 export function proposalCopyCreatedToast(sourceCode: unknown): string {

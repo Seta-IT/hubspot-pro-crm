@@ -1,4 +1,13 @@
-import type { CrmRecordAuditEntry } from '../../db/types';
+import type { CrmCompanyMergeOrigin, CrmCompanyMergeSnapshot, CrmCompanyMergeSuggestionNote, CrmRecordAuditEntry } from '../../db/types';
+import {
+  CompanyMergeBlockedError,
+  companyFieldChanges,
+  countMoved,
+  orientCompanyMerge,
+  repointCompanyReferences,
+  scoreCompanyPair,
+} from '../crm-base/company-unification';
+import { getCompanyBase } from '../crm-base/company-base';
 import { contactLabel, diffRecordFields } from '../crm-audit/record-audit';
 // ============================================================================
 // Data Health & Hygiene - Global Health Summary, Merge & Auto-Clean Service
@@ -25,6 +34,7 @@ import {
 } from './deduplication';
 import { normalizeAndValidatePhone, normalizeCorporateDomain, validateEmail } from './validators';
 import { EnrichmentService } from '../enrichment/enrichment-service';
+import { isClosedDealCard } from '../deals/unified-pipelines';
 
 export interface RottingDealReport {
   dealId: string;
@@ -94,6 +104,10 @@ export interface MergeExecutionResult {
   contactsMoved: number;
   auditEvent: TimelineEvent;
   mergePlanUsed: SuggestedMergePlan;
+  /** Empresas: id da foto do merge (desfazer), se a ordem foi invertida e o que foi movido. */
+  mergeId?: string;
+  swapped?: boolean;
+  movedCounts?: Record<string, number>;
 }
 
 export interface AutoCleanResult {
@@ -110,7 +124,13 @@ export interface AutoCleanResult {
 export class DataHealthService {
   private enrichmentService = new EnrichmentService();
 
-  generateHealthSummary(repo: CrmRepository): DataHealthSummaryReport {
+  generateHealthSummary(
+    repo: CrmRepository,
+    precomputed?: {
+      contactDuplicates: ReturnType<typeof detectDuplicateContacts>;
+      companyDuplicates: ReturnType<typeof detectDuplicateCompanies>;
+    }
+  ): DataHealthSummaryReport {
     const contacts = repo.listContacts();
     const companies = repo.listCompanies();
     const deals = repo.listDeals();
@@ -121,8 +141,9 @@ export class DataHealthService {
     const issues: DataHealthIssue[] = [];
 
     // 1. Detect Duplicate Contacts & Companies
-    const dupContacts = detectDuplicateContacts(contacts, deals, timelineEvents);
-    const dupCompanies = detectDuplicateCompanies(companies, contacts, deals, timelineEvents);
+    // O bootstrap já calcula os pares (mesmas listas do repositório): reaproveita em vez de rodar 2 vezes.
+    const dupContacts = precomputed ? precomputed.contactDuplicates : detectDuplicateContacts(contacts, deals, timelineEvents);
+    const dupCompanies = precomputed ? precomputed.companyDuplicates : detectDuplicateCompanies(companies, contacts, deals, timelineEvents);
 
     for (const pair of dupContacts) {
       issues.push({
@@ -298,7 +319,7 @@ export class DataHealthService {
       }
     }
 
-    const openDeals = deals.filter((d) => d.status === 'OPEN');
+    const openDeals = deals.filter((d) => d.status === 'OPEN' && !isClosedDealCard(d)); // pós-venda (Fechados) fora do rotting de vendas
     const rottingDeals: RottingDealReport[] = [];
 
     for (const deal of openDeals) {
@@ -467,6 +488,10 @@ export class DataHealthService {
       /** Quem executou (auditoria). */
       actor?: CrmAuditActor;
       source?: CrmRecordAuditEntry['source'];
+      /** Empresas: de onde veio a confirmação (ERP/CRM ao criar negócio, Data Health...). */
+      origin?: CrmCompanyMergeOrigin;
+      /** Nota da sugestão (recalculada no servidor quando ausente). */
+      suggestion?: CrmCompanyMergeSuggestionNote | null;
     }
   ): MergeExecutionResult {
     const result = this.mergeRecordsInternal(repo, params);
@@ -483,11 +508,13 @@ export class DataHealthService {
 
   private auditMerge(
     repo: CrmRepository,
-    params: { entityType: 'CONTACT' | 'COMPANY'; primaryId: string; duplicateId: string; confirmMissingCnpj?: boolean; actor?: CrmAuditActor; source?: CrmRecordAuditEntry['source'] },
+    params: { entityType: 'CONTACT' | 'COMPANY'; primaryId: string; duplicateId: string; confirmMissingCnpj?: boolean; actor?: CrmAuditActor; source?: CrmRecordAuditEntry['source']; origin?: CrmCompanyMergeOrigin },
     result: MergeExecutionResult
   ): void {
+    const { changes: _changes, ...snapRest } = (this.pendingMergeAudit || {}) as Record<string, unknown>;
     const snap = this.pendingMergeAudit || {};
     this.pendingMergeAudit = null;
+    void _changes;
     const merged = result.mergedRecord as unknown as Record<string, unknown>;
     const label =
       params.entityType === 'COMPANY'
@@ -498,20 +525,40 @@ export class DataHealthService {
       actorEmail: params.actor?.email || null,
       action: 'MERGE',
       entityType: params.entityType,
-      entityId: params.primaryId,
+      entityId: result.primaryId,
       entityLabel: label,
-      details: `${params.entityType === 'COMPANY' ? 'Empresa' : 'Contato'} ${params.duplicateId} unificado(a) em ${params.primaryId}.`,
+      details: `${params.entityType === 'COMPANY' ? 'Empresa' : 'Contato'} ${result.removedDuplicateId} unificado(a) em ${result.primaryId}.`,
+      ...(Array.isArray(snap.changes) ? { changes: snap.changes as CrmRecordAuditEntry['changes'] } : {}),
       metadata: {
-        primaryId: params.primaryId,
-        duplicateId: params.duplicateId,
+        primaryId: result.primaryId,
+        duplicateId: result.removedDuplicateId,
         confirmMissingCnpj: Boolean(params.confirmMissingCnpj),
         dealsMoved: result.dealsMoved,
         contactsMoved: result.contactsMoved,
         timelineEventsMoved: result.timelineEventsMoved,
-        ...snap,
+        ...snapRest,
       },
       source: params.source || 'API',
     });
+    // CISO 15/12: registro também no id ABSORVIDO, para a busca do histórico por esse id achar a mescla.
+    if (params.entityType === 'CONTACT') {
+      repo.appendCrmRecordAudit({
+        actorName: params.actor?.name || 'Sistema STI-hub',
+        actorEmail: params.actor?.email || null,
+        action: 'MERGED_INTO',
+        entityType: 'CONTACT',
+        entityId: params.duplicateId,
+        entityLabel: label,
+        details: 'Contato ' + params.duplicateId + ' absorvido pelo contato ' + params.primaryId + ' na mescla.',
+        metadata: {
+          primaryId: params.primaryId,
+          duplicateId: params.duplicateId,
+          mergedIntoId: params.primaryId,
+          ...(snap as Record<string, unknown>),
+        },
+        source: params.source || 'API',
+      });
+    }
   }
 
   private mergeRecordsInternal(
@@ -522,6 +569,10 @@ export class DataHealthService {
       duplicateId: string;
       fieldOverrides?: Record<string, unknown>;
       confirmMissingCnpj?: boolean;
+      actor?: CrmAuditActor;
+      source?: CrmRecordAuditEntry['source'];
+      origin?: CrmCompanyMergeOrigin;
+      suggestion?: CrmCompanyMergeSuggestionNote | null;
     }
   ): MergeExecutionResult {
     const state = repo.getState();
@@ -603,7 +654,7 @@ export class DataHealthService {
       }
 
       // Remove duplicate record
-      repo.deleteContact(duplicate.id);
+      repo.deleteContact(duplicate.id, { skipAudit: true });
 
       // Mark matching health issues as MERGED
       for (const issue of state.dataHealthIssues) {
@@ -647,11 +698,24 @@ export class DataHealthService {
     }
 
     // COMPANY MERGE
-    const primaryComp = repo.getCompanyById(params.primaryId);
-    const duplicateComp = repo.getCompanyById(params.duplicateId);
-    if (!primaryComp || !duplicateComp) {
+    const requestedPrimary = repo.getCompanyByExactId(params.primaryId);
+    const requestedDuplicate = repo.getCompanyByExactId(params.duplicateId);
+    if (!requestedPrimary || !requestedDuplicate) {
       throw new Error(`Empresa primária (${params.primaryId}) ou duplicada (${params.duplicateId}) não encontrada.`);
     }
+    // Decisão 15/12 (2): fica sempre a empresa ligada ao ERP; Seta, CNPJs distintos e dois
+    // clientes diferentes do ERP são bloqueados. A mensagem de CNPJ mantém o "Bloqueio Fiscal".
+    const oriented = orientCompanyMerge(requestedPrimary, requestedDuplicate);
+    if (!oriented.ok) {
+      if (oriented.block.code === 'CONFLICTING_CNPJ_MERGE_BLOCKED') {
+        throw new Error(
+          `Bloqueio Fiscal: Empresas com CNPJs diferentes (${requestedPrimary.cnpj} vs ${requestedDuplicate.cnpj}) não podem ser unificadas (cada CNPJ possui personalidade jurídica e faturamento próprios).`
+        );
+      }
+      throw new CompanyMergeBlockedError(oriented.block);
+    }
+    const primaryComp = oriented.keep;
+    const duplicateComp = oriented.merge;
     if (haveConflictingCnpjs(primaryComp.cnpj, duplicateComp.cnpj)) {
       throw new Error(
         `Bloqueio Fiscal: Empresas com CNPJs diferentes (${primaryComp.cnpj} vs ${duplicateComp.cnpj}) não podem ser unificadas (cada CNPJ possui personalidade jurídica e faturamento próprios).`
@@ -662,6 +726,11 @@ export class DataHealthService {
       // Sem CNPJ em algum lado: merge só MANUAL e com confirmação explícita (confirmMissingCnpj)
       throw new Error(missingCnpjBlock.reason);
     }
+
+    const keptBefore = structuredClone(primaryComp);
+    const mergedBefore = structuredClone(duplicateComp);
+    const baseBefore = { kept: getCompanyBase(primaryComp), merged: getCompanyBase(duplicateComp) };
+    const suggestion = params.suggestion ?? scoreCompanyPair(primaryComp, duplicateComp, state.contacts);
 
     const plan = buildCompanyMergePlan(
       primaryComp,
@@ -678,36 +747,58 @@ export class DataHealthService {
       ...(params.fieldOverrides || {}),
     } as Partial<Company>;
 
-    let timelineEventsMoved = 0;
-    for (const evt of state.timelineEvents) {
-      if (evt.companyId === duplicateComp.id) {
-        evt.companyId = primaryComp.id;
-        timelineEventsMoved++;
-      }
-    }
-
-    let dealsMoved = 0;
-    for (const deal of state.deals) {
-      if (deal.companyId === duplicateComp.id) {
-        deal.companyId = primaryComp.id;
-        dealsMoved++;
-      }
-    }
-
-    let contactsMoved = 0;
-    for (const contact of state.contacts) {
-      if (contact.companyId === duplicateComp.id) {
-        contact.companyId = primaryComp.id;
-        contactsMoved++;
-      }
-    }
+    // Reaponta tudo que aponta para a duplicada (CRM + ERP), guardando os ids para o desfazer.
+    const { moved, assocBefore } = repointCompanyReferences(state, duplicateComp.id, primaryComp.id);
+    const timelineEventsMoved = moved.timelineEvents.length;
+    const dealsMoved = moved.deals.length;
+    const contactsMoved = moved.contacts.length;
 
     const updatedCompany = repo.updateCompany(primaryComp.id, finalFields);
     if (!updatedCompany) {
       throw new Error('Falha ao atualizar empresa primária durante o merge.');
     }
 
-    repo.deleteCompany(duplicateComp.id);
+    // Decisão 15/12 (5): a duplicada é arquivada como alias da principal (nunca apagada).
+    const mergeId = `CMERGE-${Date.now().toString(36).toUpperCase()}-${Math.random().toString(36).slice(2, 7).toUpperCase()}`;
+    repo.archiveCompanyAsAlias(duplicateComp.id, primaryComp.id, mergeId);
+    const origin: CrmCompanyMergeOrigin =
+      params.origin || (params.source === 'AUTO_CLEAN' ? 'AUTO_CLEAN' : 'API');
+    const snapshot: CrmCompanyMergeSnapshot = {
+      id: mergeId,
+      status: 'ACTIVE',
+      mergedAt: new Date().toISOString(),
+      actorName: params.actor?.name || 'Sistema STI-hub',
+      actorEmail: params.actor?.email || null,
+      origin,
+      keptId: primaryComp.id,
+      mergedId: duplicateComp.id,
+      swapped: oriented.swapped,
+      keptBefore,
+      mergedBefore,
+      keptAfter: structuredClone(updatedCompany),
+      moved,
+      assocBefore,
+      baseBefore,
+      suggestion,
+    };
+    repo.appendCompanyMergeSnapshot(snapshot);
+    const movedCounts = countMoved(moved);
+    this.pendingMergeAudit = {
+      primaryName: primaryComp.name,
+      duplicateName: duplicateComp.name,
+      primaryCnpj: primaryComp.cnpj || null,
+      duplicateCnpj: duplicateComp.cnpj || null,
+      requestedPrimaryId: params.primaryId,
+      requestedDuplicateId: params.duplicateId,
+      swapped: oriented.swapped,
+      mergeId,
+      origin,
+      baseBefore,
+      baseAfter: getCompanyBase(updatedCompany),
+      movedCounts,
+      suggestion,
+      changes: companyFieldChanges(keptBefore, updatedCompany),
+    };
 
     for (const issue of state.dataHealthIssues) {
       if (
@@ -726,11 +817,12 @@ export class DataHealthService {
       companyId: updatedCompany.id,
       metadata: {
         mergedFromId: duplicateComp.id,
+        mergeId,
         contactsMoved,
         dealsMoved,
         timelineEventsMoved,
       },
-      actor: 'Motor Data Health',
+      actor: params.actor?.name || 'Motor Data Health',
     });
 
     return {
@@ -744,6 +836,9 @@ export class DataHealthService {
       contactsMoved,
       auditEvent,
       mergePlanUsed: plan,
+      mergeId,
+      swapped: oriented.swapped,
+      movedCounts,
     };
   }
 
@@ -753,6 +848,20 @@ export class DataHealthService {
    * - Padroniza telefones E.164 e domínios corporativos
    * - Enriquece contatos corporativos incompletos
    */
+  /**
+   * Empresas que o Auto-Clean pode unificar (mesma detecção e corte de confiança), para o modo
+   * tabela carregar antes as propostas delas (CISO 15/12, médio 2: reapontar erp_proposals).
+   */
+  autoCleanCompanyCandidateIds(repo: CrmRepository, minConfidence = 80): string[] {
+    const ids = new Set<string>();
+    for (const pair of detectDuplicateCompanies(repo.listCompanies(), repo.listContacts(), repo.listDeals(), repo.listTimelineEvents())) {
+      if (pair.confidenceScore < minConfidence) continue;
+      ids.add(pair.primary.id);
+      ids.add(pair.duplicate.id);
+    }
+    return Array.from(ids);
+  }
+
   autoCleanDatabase(
     repo: CrmRepository,
     options: { minConfidence?: number; autoEnrich?: boolean; actor?: CrmAuditActor } = {}
@@ -782,8 +891,9 @@ export class DataHealthService {
     const mergedCompanyIds = new Set<string>();
     for (const pair of companyDups) {
       // REGRA FISCAL: revalida com o estado atual (um merge anterior pode ter preenchido o CNPJ do primário)
-      const currentPrimary = repo.getCompanyById(pair.primary.id);
-      const currentDuplicate = repo.getCompanyById(pair.duplicate.id);
+      // Id exato: um alias (empresa já arquivada num merge anterior) não conta como existente.
+      const currentPrimary = repo.getCompanyByExactId(pair.primary.id);
+      const currentDuplicate = repo.getCompanyByExactId(pair.duplicate.id);
       if (
         !currentPrimary ||
         !currentDuplicate ||
@@ -796,15 +906,24 @@ export class DataHealthService {
         !mergedCompanyIds.has(pair.primary.id) &&
         !mergedCompanyIds.has(pair.duplicate.id)
       ) {
-        const res = this.mergeRecords(repo, {
-          entityType: 'COMPANY',
-          primaryId: pair.primary.id,
-          duplicateId: pair.duplicate.id,
-          actor: auditActor,
-          source: 'AUTO_CLEAN',
-        });
+        let res: MergeExecutionResult;
+        try {
+          res = this.mergeRecords(repo, {
+            entityType: 'COMPANY',
+            primaryId: pair.primary.id,
+            duplicateId: pair.duplicate.id,
+            actor: auditActor,
+            source: 'AUTO_CLEAN',
+            origin: 'AUTO_CLEAN',
+          });
+        } catch (err) {
+          // Base principal (15/12): Seta e dois clientes diferentes do ERP nunca se juntam; o par fica.
+          if (err instanceof CompanyMergeBlockedError) continue;
+          throw err;
+        }
         mergeResults.push(res);
-        mergedCompanyIds.add(pair.duplicate.id);
+        // A que fica pode ter sido invertida (fica a ligada ao ERP): marca a que foi arquivada.
+        mergedCompanyIds.add(res.removedDuplicateId);
         companiesMerged++;
       }
     }

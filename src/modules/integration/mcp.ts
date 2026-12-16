@@ -10,12 +10,12 @@
 // ============================================================================
 import { z } from 'zod/v4';
 import { authenticateBearer, hasScope, type AuthContext } from './auth-context';
-import { audit, beginIdempotency, checkRateLimit, credentialBucket, executeUseCase, finishIdempotency, newRequestId, preauthorizeUseCase } from './executor';
+import { audit, beginIdempotency, checkRateLimit, credentialBucket, executeUseCase, finishIdempotency, IDEMPOTENCY_PREVIOUS_FAILED, newRequestId, preauthorizeUseCase } from './executor';
 import { json, postgresUnavailable, problem, type IntegrationHttpRequest, type IntegrationHttpResponse } from './http';
 import { API_V1_VERSION } from './openapi';
 import { resolveIntegrationDeps, type IntegrationDeps } from './runtime';
 import type { IntegrationStore } from './store';
-import { INTEGRATION_USE_CASES, findUseCaseByToolName, type UseCaseDefinition } from './use-cases';
+import { INTEGRATION_USE_CASES, findUseCaseByToolName, isUseCaseEnabled, useCaseDisabledReason, type UseCaseDefinition } from './use-cases';
 
 export const MCP_SUPPORTED_PROTOCOL_VERSIONS = ['2025-06-18', '2025-03-26', '2024-11-05'] as const;
 export const MCP_SERVER_INFO = { name: 'stihub-mcp', title: 'STI-hub (CRM, Chamados e ERP)', version: API_V1_VERSION };
@@ -47,7 +47,7 @@ function toolSchema(schema: z.ZodType, io: 'input' | 'output'): Record<string, u
 }
 
 export function visibleTools(auth: Pick<AuthContext, 'scopes' | 'moduleAccess'>): UseCaseDefinition[] {
-  return INTEGRATION_USE_CASES.filter((uc) => hasScope(auth as AuthContext, uc.requiredScope));
+  return INTEGRATION_USE_CASES.filter((uc) => isUseCaseEnabled(uc) && hasScope(auth as AuthContext, uc.requiredScope));
 }
 
 export function describeTool(uc: UseCaseDefinition) {
@@ -60,7 +60,8 @@ export function describeTool(uc: UseCaseDefinition) {
     annotations: {
       title: uc.summary,
       readOnlyHint: !uc.mutation,
-      destructiveHint: false,
+      // Lote 3: commit de operacao perigosa (excluir/mesclar/enviar/emitir/baixar) => destrutivo.
+      destructiveHint: uc.dangerous === 'commit',
       idempotentHint: uc.idempotent,
       openWorldHint: false,
     },
@@ -102,9 +103,9 @@ async function handleMessage(
         serverInfo: MCP_SERVER_INFO,
         instructions:
           'Servidor MCP do STI-hub: CRM (contatos, empresas, negocios, atividades, pipelines, tarefas, automacao, marketing, insights, saude da base), ' +
-          'Chamados SetaDesk (TEC-/FIN-) e ERP somente leitura (painel, orcamentos, contratos, OS, vendas, compras, catalogo, cadastros, financeiro, bancos, fiscal). ' +
+          'Chamados SetaDesk (TEC-/FIN-) e ERP (leitura: painel, orcamentos, contratos, OS, vendas, compras, catalogo, cadastros, financeiro, bancos, fiscal; escrita reversivel: orcamentos, contratos, OS, pedidos, catalogo, fornecedores, lancamentos em aberto). ' +
           'Dados respeitam a carteira, os escopos e as alcadas do usuario; chamados mascarados; segredos fiscais nunca expostos. ' +
-          'Sem exclusao, merge, envio de e-mail/sequence, emissao/baixa fiscal ou financeira, sincronizacao ou administracao.',
+          'Criacoes exigem _meta["stihub/idempotencyKey"]. Sem exclusao, merge, envio de e-mail/sequence, emissao de fatura/NF/remessa, baixa/pagamento, aprovacao/aceite, ativacao/disparo de automacao, sincronizacao ou administracao.',
       });
     }
     case 'ping':
@@ -116,6 +117,11 @@ async function handleMessage(
       const args = (params as { arguments?: unknown }).arguments ?? {};
       const meta = ((params as { _meta?: unknown })._meta || {}) as Record<string, unknown>;
       const uc = findUseCaseByToolName(name);
+      // CISO 26/11 (Lote 3, 1): commit perigoso com a flag desligada => 404 OPERATION_DISABLED (fora do tools/list).
+      if (uc && useCaseDisabledReason(uc) === 'DANGEROUS_COMMIT' && hasScope(auth as AuthContext, uc.requiredScope)) {
+        await audit(store, { requestId, channel: 'mcp', authType: auth.authType, auth, scope: uc.requiredScope, action: `tools/call:${uc.toolName}`, path: req.path, statusCode: 404, ip: req.ip, startedAt, errorCode: 'OPERATION_DISABLED', now: deps.now() });
+        return rpcResult(id, { isError: true, content: [{ type: 'text', text: JSON.stringify({ status: 404, code: 'OPERATION_DISABLED', title: 'Execucao de operacoes perigosas desligada nesta instalacao (INTEGRATION_ENABLE_DANGEROUS_COMMITS). So a previa (*_prepare) esta disponivel.' }) }] });
+      }
       if (!uc || !visibleTools(auth).includes(uc)) {
         await audit(store, { requestId, channel: 'mcp', authType: auth.authType, auth, action: `tools/call:${name.slice(0, 64) || '?'}`, path: req.path, statusCode: 404, ip: req.ip, startedAt, errorCode: 'TOOL_NOT_FOUND', now: deps.now() });
         return rpcError(id, -32602, `Unknown tool: ${name.slice(0, 64)}`);
@@ -123,6 +129,10 @@ async function handleMessage(
       let idem: Awaited<ReturnType<typeof beginIdempotency>> = { kind: 'none' };
       if (uc.mutation) {
         const key = typeof meta['stihub/idempotencyKey'] === 'string' ? String(meta['stihub/idempotencyKey']) : undefined;
+        if (uc.requireIdempotencyKey && !key) {
+          await audit(store, { requestId, channel: 'mcp', authType: auth.authType, auth, scope: uc.requiredScope, action: `tools/call:${uc.toolName}`, path: req.path, statusCode: 428, ip: req.ip, startedAt, errorCode: 'IDEMPOTENCY_KEY_REQUIRED', now: deps.now() });
+          return rpcResult(id, { isError: true, content: [{ type: 'text', text: JSON.stringify({ status: 428, code: 'IDEMPOTENCY_KEY_REQUIRED', title: 'Esta criacao exige _meta["stihub/idempotencyKey"] (8-128 caracteres A-Z a-z 0-9 _ . : -).' }) }] });
+        }
         if (key) {
           // Reautoriza (escopo, dono ativo, teto vivo, alcada) ANTES de olhar o cache de replay.
           const pre = await preauthorizeUseCase(uc, auth, deps);
@@ -144,7 +154,12 @@ async function handleMessage(
       const result = r.ok
         ? { content: [{ type: 'text', text: JSON.stringify(r.body) }], structuredContent: r.body, isError: false }
         : { content: [{ type: 'text', text: JSON.stringify({ status: r.status, code: r.code, title: r.title, ...(r.extra || {}) }) }], isError: true };
-      if (uc.mutation) await finishIdempotency(store, idem, r.status, result);
+      if (uc.mutation) {
+        await finishIdempotency(store, idem, r.status, result, {
+          writeAttempted: r.writeAttempted === true,
+          failedBody: { isError: true, content: [{ type: 'text', text: JSON.stringify({ status: IDEMPOTENCY_PREVIOUS_FAILED.status, code: IDEMPOTENCY_PREVIOUS_FAILED.code, title: IDEMPOTENCY_PREVIOUS_FAILED.title }) }] },
+        });
+      }
       await audit(store, {
         requestId,
         channel: 'mcp',
@@ -157,6 +172,7 @@ async function handleMessage(
         ip: req.ip,
         startedAt,
         errorCode: r.ok ? null : r.code,
+        details: r.ok && r.audit ? { ...r.audit } : null,
         now: deps.now(),
       });
       return rpcResult(id, result);
@@ -180,7 +196,7 @@ export async function handleMcp(req: IntegrationHttpRequest, depsIn?: Integratio
     return problem(405, 'METHOD_NOT_ALLOWED', 'Servidor MCP stateless: use POST com JSON-RPC 2.0.', {}, { Allow: 'POST' });
   }
 
-  const authResult = await authenticateBearer(store, req.headers['authorization'], { channel: 'mcp', requestId, ip: req.ip, now: deps.now() });
+  const authResult = await authenticateBearer(store, req.headers['authorization'], { channel: 'mcp', requestId, ip: req.ip, now: deps.now(), listUsers: () => deps.createDataPort().listUsers() });
   if (!authResult.ok) {
     await audit(store, { requestId, channel: 'mcp', authType: 'none', action: 'mcp:auth', path: req.path, statusCode: authResult.status, ip: req.ip, startedAt, errorCode: authResult.code, now: deps.now() });
     return problem(authResult.status, authResult.code, authResult.title, {}, wwwAuth);

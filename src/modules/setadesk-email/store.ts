@@ -30,6 +30,8 @@ export interface StoredTicket {
   createdAt: string;
   firstViewedAt: string | null;
   firstViewedBy: string | null;
+  /** Lixeira: preenchido = chamado na lixeira (nunca recebe resposta por e-mail nem e reanimado). */
+  deletedAt?: string | null;
 }
 
 export interface NewEmailTicket {
@@ -250,7 +252,8 @@ export function createMemorySetaDeskEmailStore(init?: Partial<MemoryState>): Set
     },
     async findRecentRequesterTickets(email, sinceIso, excludeId) {
       return state.tickets.filter(
-        (t) => t.id !== excludeId && (t.requesterEmail || '').toLowerCase() === email.toLowerCase() && t.createdAt >= sinceIso
+        (t) =>
+          t.id !== excludeId && !t.deletedAt && (t.requesterEmail || '').toLowerCase() === email.toLowerCase() && t.createdAt >= sinceIso
       );
     },
     async insertRelatedSuggestion(ticketId, relatedId, reason, score) {
@@ -293,7 +296,10 @@ export function createMemorySetaDeskEmailStore(init?: Partial<MemoryState>): Set
       });
     },
     async claimDueOutbox(limit, nowIso) {
-      const due = state.outbox.filter((o) => o.status === 'PENDING' && o.nextAttemptAt <= nowIso).slice(0, limit);
+      // Lixeira: item de chamado na lixeira fica parado (nao envia); volta a valer se o chamado for restaurado.
+      const due = state.outbox
+        .filter((o) => o.status === 'PENDING' && o.nextAttemptAt <= nowIso && !byId(o.ticketId)?.deletedAt)
+        .slice(0, limit);
       for (const o of due) {
         o.status = 'SENDING';
         o.attempts += 1;
@@ -313,14 +319,15 @@ export function createMemorySetaDeskEmailStore(init?: Partial<MemoryState>): Set
     },
     async markFirstViewed(idOrKey, viewer, nowIso) {
       const t = byId(idOrKey) || byKey(idOrKey);
-      if (!t) return null;
+      if (!t || t.deletedAt) return null;
       if (t.firstViewedAt) return { ticket: { ...t }, firstTime: false };
       t.firstViewedAt = nowIso;
       t.firstViewedBy = viewer;
       return { ticket: { ...t }, firstTime: true };
     },
     async getTicketByIdOrKey(idOrKey) {
-      return byId(idOrKey) || byKey(idOrKey);
+      const t = byId(idOrKey) || byKey(idOrKey);
+      return t && !t.deletedAt ? t : null;
     },
   };
 }

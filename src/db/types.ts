@@ -279,12 +279,16 @@ export interface PipelineStage {
   dealRottingDays: number;
   isClosed?: boolean;
   isWon?: boolean;
+  /** Id da etapa no HubSpot (dealstage), para sincronização */
+  hubspotStageId?: string;
 }
 
 export interface Pipeline {
   id: string;
   name: string;
   isDefault: boolean;
+  /** Id do pipeline no HubSpot (pipeline), para sincronização */
+  hubspotPipelineId?: string;
   currency: string;
   stages: PipelineStage[];
   createdAt: string;
@@ -311,6 +315,8 @@ export interface Deal {
   proposalId?: string | null;
   ownerId: string | null;
   ownerName?: string;
+  /** Contatos associados (como no HubSpot); contactId continua sendo o principal */
+  contactIds?: string[];
   status: DealStatus;
   stageEnteredAt: string;
   lastActivityAt: string | null;
@@ -904,6 +910,13 @@ export interface ServiceTicket {
   importedAt?: string | null;
   importHash?: string | null;
   closedAt?: string | null;
+  /**
+   * Lixeira (soft delete). `deletedAt` preenchido = chamado na lixeira: some das listas, do GET por
+   * id, dos KPIs, do SLA, do portal e do threading de e-mail. Nunca editavel por PATCH.
+   */
+  deletedAt?: string | null;
+  deletedBy?: string | null;
+  deleteReason?: string | null;
 }
 
 // ============================================================================
@@ -1053,6 +1066,50 @@ export interface ErpProposalVersionEntry {
   snapshot: ErpProposalVersionSnapshot;
 }
 
+/** Fila da exportação STI-hub → GestãoClick, gravada no JSON da proposta. */
+export interface ErpProposalGcExportState {
+  /** STI_HUB = criada aqui. GESTAOCLICK = importada; não volta para o GC. */
+  origin: 'STI_HUB' | 'GESTAOCLICK';
+  status: 'PENDING' | 'SYNCED' | 'FAILED' | 'SKIPPED';
+  /** Id do orçamento no GestãoClick. Ausente até o primeiro POST. */
+  orcamentoId?: string | null;
+  /** Cliente resolvido no GC. Ausente quando a exportação não chegou a resolver. */
+  clienteId?: string | null;
+  clienteMetodo?: 'comp-gc' | 'cnpj' | 'nome' | null;
+  /** De/para quando o número do STI-hub não pôde ser o código do GC. */
+  codeMap?: {
+    stiCode: string;
+    gcCode: string | null;
+    gcId: string | null;
+    conflitoNumero: boolean;
+  } | null;
+  attempts: number;
+  nextRetryAt?: string | null;
+  lastAttemptAt?: string | null;
+  lastSuccessAt?: string | null;
+  lastError?: string | null;
+  log: ErpProposalGcExportLogEntry[];
+}
+
+export interface ErpProposalGcExportLogEntry {
+  at: string;
+  ok: boolean;
+  action: 'CREATE' | 'UPDATE' | 'SKIP' | 'DRY_RUN';
+  httpStatus?: number;
+  message: string;
+}
+
+/** Origem GestãoClick, preenchida só na importação. Não usar para propostas criadas no STI-hub. */
+export interface ErpProposalGcSource {
+  id: string;
+  codigo?: string;
+  clienteId?: string | null;
+  hash?: string | null;
+  situacao?: string;
+  valor_total?: number;
+  importadoEm?: string;
+}
+
 export interface ErpCommercialProposal {
   id: string;
   code: string;
@@ -1135,6 +1192,12 @@ export interface ErpCommercialProposal {
   sellerUserId?: string;
   /** Gravado só pelo servidor quando a conta de serviço cria a proposta. */
   createdByServiceAccount?: boolean;
+  /** Id do orçamento no GestãoClick depois da exportação. Não indica origem. */
+  gestaoClickOrcamentoId?: string | null;
+  /** Fila, log e retry da exportação para o GestãoClick. O cliente não grava este campo. */
+  gestaoClickExport?: ErpProposalGcExportState;
+  /** Presente só quando a proposta veio do GestãoClick. */
+  gcSource?: ErpProposalGcSource;
   /** Aberturas do link público pelo cliente (não conta sessão interna nem pré-visualização). */
   firstViewedAt?: string | null;
   lastViewedAt?: string | null;
@@ -1742,8 +1805,10 @@ export interface ErpFinancialEntry {
   amount: number;
   dueDate: string;
   paidAt: string | null;
-  status: 'ABERTO' | 'PAGO' | 'ATRASADO';
+  /** CANCELADO: recebivel cancelado junto com a fatura (CISO 26/11, Lote 3 item 5). */
+  status: 'ABERTO' | 'PAGO' | 'ATRASADO' | 'CANCELADO';
   invoiceId: string | null;
+  cancelledAt?: string | null;
   paymentMethod: string;
 }
 
@@ -1942,6 +2007,8 @@ export interface ErpServiceOrder {
   recurrence?: ErpServiceOrderRecurrence;
   /** Dia do mes em que a OS do periodo deve ser gerada (1-28; padrao 1 = logo apos o fim do periodo). */
   generationDay?: number;
+  /** API v1: ID do usuario dono quando criada pelo conector (posse por ID na escrita). */
+  sellerUserId?: string;
 }
 
 export type ErpServiceOrderRecurrence = 'MENSAL' | 'BIMESTRAL' | 'TRIMESTRAL' | 'SEMESTRAL' | 'ANUAL' | 'NENHUMA';
@@ -2009,7 +2076,8 @@ export interface ErpOfxTransactionItem {
   matchedFinancialEntryId?: string | null;
   matchedInvoiceId?: string | null;
   matchedCompanyName?: string | null;
-  status: "CONCILIADO_BAIXADO" | "NOVO_LANCAMENTO_CRIADO" | "JA_CONCILIADO";
+  /** CONCILIADO_PAREADO: casado com o extrato SEM baixa (autoPayMatched=false; CISO 26/11). */
+  status: "CONCILIADO_BAIXADO" | "CONCILIADO_PAREADO" | "NOVO_LANCAMENTO_CRIADO" | "JA_CONCILIADO";
 }
 
 export interface ErpOfxReconciliationResult {
@@ -2334,6 +2402,8 @@ export interface CrmTask {
   dueTime: string; // HH:mm
   reminderMinutesBefore: number | null; // 0, 15, 30, 60, 1440 or null
   assignedTo: string;
+  /** Quem criou (e-mail da sessão). Tarefa avulsa fica visível ao criador mesmo reatribuída. */
+  createdBy?: string;
   contactId: string | null;
   companyId: string | null;
   dealId: string | null;
@@ -2672,6 +2742,13 @@ export interface CrmDatabaseState {
   recordTombstones?: Record<string, Record<string, string>>;
   /** Log de auditoria de ações do usuário em contatos/empresas/negócios (criar, editar, excluir, mesclar, reatribuir dono, higienizar). */
   crmRecordAuditLogs?: CrmRecordAuditEntry[];
+  /**
+   * Base principal/secundária (15/12/2026): empresa duplicada arquivada num merge vira alias que
+   * aponta para a principal (getCompanyById resolve o alias). Nunca aparece em listCompanies.
+   */
+  companyAliases?: CrmCompanyAlias[];
+  /** Foto de cada merge de empresas (antes/depois e o que foi movido), base do desfazer. */
+  companyMergeSnapshots?: CrmCompanyMergeSnapshot[];
   emailTemplates?: CrmEmailTemplate[];
   proposalFollowupEnrollments?: ProposalFollowupEnrollment[];
   snippets?: CrmSnippet[];
@@ -2692,8 +2769,10 @@ export type CrmRecordAuditAction =
   | 'UPDATE'
   | 'DELETE'
   | 'MERGE'
+  | 'MERGED_INTO'
   | 'REASSIGN_OWNER'
-  | 'CLEANUP';
+  | 'CLEANUP'
+  | 'UNMERGE';
 
 export interface CrmRecordAuditFieldChange {
   field: string;
@@ -2715,5 +2794,70 @@ export interface CrmRecordAuditEntry {
   details?: string;
   /** Ex.: ids e CNPJ de cada lado num MERGE. */
   metadata?: Record<string, unknown>;
-  source?: 'API' | 'AUTO_CLEAN' | 'SCRIPT';
+  source?: 'API' | 'AUTO_CLEAN' | 'SCRIPT' | 'JOURNAL';
+  /** Rota HTTP que originou a ação (ex.: DELETE /api/contacts/:id, POST /api/state/reconcile). */
+  route?: string | null;
+}
+
+// ============================================================================
+// Base principal x secundária: alias da empresa arquivada e foto do merge (desfazer)
+// ============================================================================
+export type CrmCompanyMergeOrigin = 'ERP' | 'CRM' | 'DATA_HEALTH' | 'AUTO_CLEAN' | 'API';
+
+/** Ids de cada registro reapontado da empresa arquivada para a que ficou. */
+export interface CrmCompanyMergeMoved {
+  contacts: string[];
+  deals: string[];
+  timelineEvents: string[];
+  tickets: string[];
+  tasks: string[];
+  followups: string[];
+  formSubmissions: string[];
+  sequenceEnrollments: string[];
+  proposals: string[];
+  contracts: string[];
+  invoices: string[];
+  salesOrders: string[];
+  serviceOrders: string[];
+  /** Contatos/negócios cuja lista customProperties.associatedCompanyIds foi trocada. */
+  assocContacts: string[];
+  assocDeals: string[];
+}
+
+export interface CrmCompanyAlias {
+  aliasId: string;
+  primaryId: string;
+  mergeId: string;
+  archivedAt: string;
+  name: string;
+  cnpj: string | null;
+}
+
+export interface CrmCompanyMergeSuggestionNote {
+  score: number;
+  band: string | null;
+  note: string;
+}
+
+export interface CrmCompanyMergeSnapshot {
+  id: string;
+  status: 'ACTIVE' | 'UNDONE';
+  mergedAt: string;
+  actorName: string;
+  actorEmail: string | null;
+  origin: CrmCompanyMergeOrigin;
+  keptId: string;
+  mergedId: string;
+  /** true quando o pedido veio invertido e a empresa ligada ao ERP passou a ser a que fica. */
+  swapped: boolean;
+  keptBefore: Company;
+  mergedBefore: Company;
+  keptAfter: Company;
+  moved: CrmCompanyMergeMoved;
+  /** Listas associatedCompanyIds antes do merge (para restaurar no desfazer). */
+  assocBefore: { contacts: Record<string, string[]>; deals: Record<string, string[]> };
+  baseBefore: { kept: string; merged: string };
+  suggestion: CrmCompanyMergeSuggestionNote | null;
+  undoneAt?: string | null;
+  undoneBy?: string | null;
 }

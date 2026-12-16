@@ -108,7 +108,7 @@ describe('CISO 15/11: GET /api/erp/daily-sync do Vercel Cron', () => {
     assert.equal(spy.calls, 1, 'cron grava no banco');
     const data = (res.body as { data: Record<string, unknown> }).data;
     assert.deepEqual(Object.keys(data).sort(), [
-      'counts', 'countsDelta', 'liveConnected', 'logPendingMigration', 'logPersisted', 'logStatus', 'previousRunAt', 'syncedAt',
+      'connectorTrashPurge', 'counts', 'countsDelta', 'liveConnected', 'logPendingMigration', 'logPersisted', 'logStatus', 'previousRunAt', 'syncedAt',
     ]);
     for (const v of Object.values(data.counts as Record<string, unknown>)) assert.equal(typeof v, 'number');
     assert.equal(data.logPersisted, false, 'sem banco nos testes o log nao grava (no_db)');

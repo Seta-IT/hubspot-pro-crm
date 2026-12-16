@@ -155,7 +155,7 @@ describe('funil de venda — 9 etapas do HubSpot', () => {
     assert.equal(isFollowupContinueStage(ENTERPRISE_SALES_PIPELINE_ID, STAGE_FUP), true);
     assert.equal(isFollowupContinueStage(ENTERPRISE_SALES_PIPELINE_ID, STAGE_FINAL_FUP), true);
     assert.equal(isFollowupContinueStage(ENTERPRISE_SALES_PIPELINE_ID, STAGE_NEGOTIATION), false);
-    assert.equal(isFollowupEnrollStage('pipeline-locacao-equipamentos', 'stage-loc-simulacao'), true);
+    assert.equal(isFollowupEnrollStage('pipeline-locacao-equipamentos', 'stage-loc-proposal'), true);
     assert.equal(isFollowupEnrollStage('pipeline-cotacoes-compras', 'stage-cot-rfq'), false);
   });
 });

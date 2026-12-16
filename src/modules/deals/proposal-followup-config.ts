@@ -44,8 +44,9 @@ export interface FollowupTriggerStage {
 }
 
 /**
- * Pipeline 2 tem "Proposta Enviada" (id stage-proposal).
- * Pipelines 1 e 3 não têm esse nome: usamos a etapa equivalente de proposta.
+ * Pipeline 2 tem "Proposta Enviada" (id stage-proposal); Pipeline 1 (Locação) tem a mesma etapa
+ * com id stage-loc-proposal (funis unificados, 11/12/2026).
+ * Pipeline 3 não tem esse nome: usamos a etapa equivalente de proposta.
  * Pipeline 4 (Cotações & Compras / fornecedores) não tem etapa de proposta ao cliente — fora da sequência.
  * FUP e Final FuP não inscrevem: só mantêm a sequência já iniciada em Proposta Enviada.
  */
@@ -60,9 +61,10 @@ export const FOLLOWUP_TRIGGER_STAGES: readonly FollowupTriggerStage[] = [
   {
     pipelineId: 'pipeline-locacao-equipamentos',
     pipelineName: 'Pipeline 1: Locação & Serviços',
-    stageId: 'stage-loc-simulacao',
-    stageName: '2. Proposta & Simulação MRR (ERP)',
-    match: 'equivalent',
+    // Unificação 11/12/2026: Locação tem as mesmas 9 etapas de Vendas (IDs stage-loc-*).
+    stageId: 'stage-loc-proposal',
+    stageName: 'Proposta Enviada',
+    match: 'exact',
   },
   {
     pipelineId: 'pipeline-expansao-renovacao',
