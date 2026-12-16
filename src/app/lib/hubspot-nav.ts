@@ -94,6 +94,8 @@ export type NavTarget =
       type: 'crm';
       module: CrmModuleId;
       contactsSub?: 'CONTACTS' | 'COMPANIES' | 'TASKS';
+      /** Início (padrão) ou Previsão (metas e categorias de previsão). */
+      overviewSub?: 'HOME' | 'FORECAST';
       marketingSub?: MarketingHubSubView;
       dataHealthScope?: 'CRM' | 'ERP';
       adminSubView?: AdminSubView;
@@ -154,6 +156,7 @@ export interface NavAccessContext {
 export interface CurrentNavLocation {
   module: string;
   contactsSub?: 'CONTACTS' | 'COMPANIES' | 'TASKS';
+  overviewSub?: 'HOME' | 'FORECAST';
   marketingSub?: MarketingHubSubView;
   dataHealthScope?: 'CRM' | 'ERP';
   erpSection?: string;
@@ -369,7 +372,7 @@ export const HUBSPOT_NAV_ITEMS: HubspotNavItem[] = [
     railGroup: 'VENDAS',
     module: 'crm',
     permissionKey: 'crm.overview_ai',
-    target: { type: 'crm', module: 'OVERVIEW_AI' },
+    target: { type: 'crm', module: 'OVERVIEW_AI', overviewSub: 'FORECAST' },
     screenKey: 'crm:OVERVIEW_AI',
   },
   {
@@ -1391,6 +1394,7 @@ export function isTargetActive(target: NavTarget, loc: CurrentNavLocation): bool
     }
     if (loc.module !== target.module) return false;
     if (target.contactsSub) return loc.contactsSub === target.contactsSub;
+    if (target.module === 'OVERVIEW_AI') return (loc.overviewSub || 'HOME') === (target.overviewSub || 'HOME');
     if (target.marketingSub) return loc.marketingSub === target.marketingSub;
     if (target.dataHealthScope) return (loc.dataHealthScope || 'CRM') === target.dataHealthScope;
     return true;

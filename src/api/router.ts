@@ -264,6 +264,8 @@ import type { DistributedLockStore } from '../db/distributed-lock';
 import { TEMPLATE_BLOCK_LABELS } from '../modules/marketing/template-blocks';
 import type { SequenceExitRuleTrigger } from '../db/types';
 import { AiInsightsService } from '../modules/ai-insights/ai-insights-service';
+import { buildCrmDashboard, buildForecast, brMonthKey, dealForecastCategory, shiftBrMonth } from '../modules/dashboard/crm-dashboard';
+import { resolveActor as resolveAnalyticsActor } from './analytics-routes';
 import nodemailer from 'nodemailer';
 import { STI_HUB_MODULES_LIST, canEditCrmContacts, canEditCrmDealsKanban, canEditRbacItems, isModuleFullControl } from '../modules/erp/rbac-seed';
 import { canAccessWebForms, mergeWebFormsActor, type WebFormsAction } from '../modules/web-forms/forms-rbac';
@@ -9916,6 +9918,15 @@ export class CrmApiRouter {
             return { status: 400, body: { error: 'Um negócio não pode ser movido para Negócios Fechados; o card é aberto pelo sistema no ganho.', code: 'DEAL_PIPELINE_RESERVED' } };
           }
 
+          if (
+            body.forecastCategory !== undefined &&
+            body.forecastCategory !== null &&
+            body.forecastCategory !== '' &&
+            !['PIPELINE', 'BEST_CASE', 'COMMIT', 'CLOSED_WON', 'OMIT'].includes(String(body.forecastCategory))
+          ) {
+            return { status: 400, body: { error: 'Categoria de previsão inválida.', code: 'DEAL_FORECAST_CATEGORY_INVALID' } };
+          }
+          if (body.forecastCategory === '') (body as Record<string, unknown>).forecastCategory = null;
           const stageChanging = body.stageId && body.stageId !== existing.stageId;
           // Número e Link da Proposta são editáveis, com validação (link só http/https; inválido => 400).
           // O vínculo proposalId continua protegido contra troca pelo cliente.
@@ -16929,6 +16940,105 @@ export class CrmApiRouter {
           }
           return { status: 200, body: { data: this.migrationChecklist } };
         }
+      }
+
+      // ======================================================================
+      // PAINEL DO CRM E PREVISAO (/api/dashboard/crm, /api/forecast, /api/forecast/goals)
+      // Paridade HubSpot (16/12/2026): números reais no Início/Painéis e Previsão com metas.
+      // ======================================================================
+      if (cleanPath === '/api/dashboard/crm' || cleanPath === '/api/forecast' || cleanPath === '/api/forecast/goals') {
+        const actor = resolveAnalyticsActor(this.repo, query, ctx);
+        if ('status' in actor) return actor;
+        const period = query.period === 'quarter' ? 'quarter' : 'month';
+        const ref = /^\d{4}-(0[1-9]|1[0-2])$/.test(String(query.ref || '')) ? String(query.ref) : undefined;
+        const now = (this.workflowOptions.now || (() => new Date()))();
+        const scoped = actor.restricted
+          ? {
+              canSeeDeal: (d: Deal) => actor.canSeeDeal(d.id),
+              canSeeContact: (c: Contact) => actor.canSee(c.id),
+              canSeeEvent: (e: TimelineEvent) =>
+                e.dealId ? actor.canSeeDeal(e.dealId) : e.contactId ? actor.canSee(e.contactId) : false,
+            }
+          : {};
+        const goalsInScope = () =>
+          this.repo.listSalesGoals().filter((g) => !actor.restricted || this.repo.listDeals().some((d) => d.ownerId === g.ownerId && actor.canSeeDeal(d.id)));
+
+        if (cleanPath === '/api/dashboard/crm' && method === 'GET') {
+          const data = buildCrmDashboard({
+            deals: this.repo.listDeals(),
+            pipelines: this.repo.listPipelines(),
+            contacts: this.repo.listContacts(),
+            timelineEvents: this.repo.listTimelineEvents(),
+            goals: goalsInScope(),
+            now,
+            forecastPeriod: period,
+            forecastRef: ref,
+            ...scoped,
+          });
+          return { status: 200, body: { data: { ...data, scope: { restricted: actor.restricted } } } };
+        }
+        if (cleanPath === '/api/forecast' && method === 'GET') {
+          const deals = this.repo.listDeals().filter((d) => !isSystemClosedDealCard(d) && (!actor.restricted || actor.canSeeDeal(d.id)));
+          const refMonth = ref || brMonthKey(now)!;
+          const forecast = buildForecast(deals, this.repo.listPipelines(), goalsInScope(), period, refMonth);
+          const ownerMap = new Map<string, string>();
+          for (const d of deals) {
+            if (d.ownerId && (d.status === 'OPEN' || brMonthKey(d.updatedAt)! >= shiftBrMonth(refMonth, -12))) {
+              ownerMap.set(d.ownerId, d.ownerName || ownerMap.get(d.ownerId) || d.ownerId);
+            }
+          }
+          for (const g of goalsInScope()) if (!ownerMap.has(g.ownerId)) ownerMap.set(g.ownerId, g.ownerName || g.ownerId);
+          const inactive = (n: string) => /inativ/i.test(n);
+          const owners = [...ownerMap.entries()]
+            .map(([id, name]) => ({ id, name }))
+            .sort((a, b) => Number(inactive(a.name)) - Number(inactive(b.name)) || a.name.replace(/^\W+/, '').localeCompare(b.name.replace(/^\W+/, ''), 'pt-BR'));
+          const dealsInPeriod = deals
+            .filter((d) => {
+              const when = d.status === 'WON' ? brMonthKey(d.closedAt || d.updatedAt) : brMonthKey(d.expectedCloseDate);
+              return d.status !== 'LOST' && when && forecast.months.includes(when);
+            })
+            .map((d) => ({
+              id: d.id,
+              title: d.title,
+              value: d.value,
+              ownerId: d.ownerId,
+              ownerName: d.ownerName || null,
+              status: d.status,
+              probability: d.probability,
+              expectedCloseDate: d.expectedCloseDate,
+              pipelineId: d.pipelineId,
+              stageId: d.stageId,
+              forecastCategory: dealForecastCategory(d, this.repo.listPipelines()),
+              manualCategory: d.forecastCategory || null,
+            }))
+            .sort((a, b) => b.value - a.value);
+          return {
+            status: 200,
+            body: { data: { ...forecast, owners: forecast.owners, ownersCatalog: owners, deals: dealsInPeriod, canEditGoals: actor.isAdmin, goals: goalsInScope() } },
+          };
+        }
+        if (cleanPath === '/api/forecast/goals' && method === 'GET') {
+          return { status: 200, body: { data: goalsInScope(), canEditGoals: actor.isAdmin } };
+        }
+        if (cleanPath === '/api/forecast/goals' && (method === 'PUT' || method === 'POST')) {
+          if (!actor.isAdmin) return { status: 403, body: { error: 'Só administradores definem metas de vendas.' } };
+          const raw = Array.isArray(body.goals) ? (body.goals as unknown[]) : [];
+          if (raw.length === 0 || raw.length > 500) return { status: 400, body: { error: 'Envie de 1 a 500 metas em "goals".' } };
+          const goals: Array<{ ownerId: string; ownerName?: string; month: string; value: number | null }> = [];
+          for (const item of raw) {
+            const g = (item || {}) as Record<string, unknown>;
+            const ownerId = String(g.ownerId || '').trim();
+            const month = String(g.month || '').trim();
+            const value = g.value === null || g.value === '' ? null : Number(g.value);
+            if (!ownerId || ownerId.length > 120) return { status: 400, body: { error: 'Meta sem vendedor (ownerId).' } };
+            if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) return { status: 400, body: { error: `Mês inválido: ${month} (use AAAA-MM).` } };
+            if (value !== null && (!Number.isFinite(value) || value < 0 || value > 1e12)) return { status: 400, body: { error: 'Valor de meta inválido.' } };
+            goals.push({ ownerId, ownerName: g.ownerName ? String(g.ownerName).slice(0, 160) : undefined, month, value });
+          }
+          const saved = this.repo.upsertSalesGoals(goals, actor.email);
+          return { status: 200, body: { data: saved } };
+        }
+        return { status: 405, body: { error: 'Método não permitido.' } };
       }
 
       // ======================================================================

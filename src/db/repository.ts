@@ -178,6 +178,7 @@ import { assertUniquePipelineMailbox } from '../api/setadesk-pipeline-guards';
 import { omitMaskedTicketOverwrite } from '../app/lib/setadesk-ticket-search';
 import type { SetaDeskPipeline } from './types';
 import type { CrmCompanyAlias, CrmCompanyMergeSnapshot } from './types';
+import type { SalesGoal } from './types';
 import {
   CRM_RECORD_AUDIT_MAX,
   COMPANY_MERGE_SNAPSHOT_MAX,
@@ -8955,6 +8956,45 @@ export class CrmRepository {
     if (this.state.emailTemplates.length === before) return false;
     this.save();
     return true;
+  }
+
+  /** Metas de vendas (Previsão). */
+  listSalesGoals(): SalesGoal[] {
+    return [...(this.state.salesGoals || [])];
+  }
+
+  /**
+   * Grava metas por vendedor e mês. value <= 0 (ou null) remove a meta daquele mês.
+   * Retorna as metas resultantes.
+   */
+  upsertSalesGoals(
+    goals: Array<{ ownerId: string; ownerName?: string; month: string; value: number | null }>,
+    updatedBy?: string
+  ): SalesGoal[] {
+    if (!Array.isArray(this.state.salesGoals)) this.state.salesGoals = [];
+    const list = this.state.salesGoals;
+    const now = new Date().toISOString();
+    for (const g of goals) {
+      const idx = list.findIndex((x) => x.ownerId === g.ownerId && x.month === g.month);
+      const value = Number(g.value) || 0;
+      if (value <= 0) {
+        if (idx >= 0) list.splice(idx, 1);
+        continue;
+      }
+      const next: SalesGoal = {
+        id: idx >= 0 ? list[idx].id : `goal-${g.ownerId}-${g.month}`,
+        ownerId: g.ownerId,
+        ownerName: g.ownerName || (idx >= 0 ? list[idx].ownerName : undefined),
+        month: g.month,
+        value,
+        updatedAt: now,
+        updatedBy,
+      };
+      if (idx >= 0) list[idx] = next;
+      else list.push(next);
+    }
+    this.save();
+    return [...list];
   }
 
   listSnippets(): CrmSnippet[] {

@@ -21,6 +21,7 @@ import {
 } from 'lucide-react';
 
 import OverviewAiCopilotTab from './components/OverviewAiCopilotTab';
+import ForecastTab from './components/ForecastTab';
 import DealsKanbanTab, { EnrichedDeal, EnrichedPipeline } from './components/DealsKanbanTab';
 import { formatPipelineDisplayName } from './lib/pipeline-display';
 import ContactRecordPage from './components/contact-record/ContactRecordPage';
@@ -180,6 +181,8 @@ export default function HubSpotProCrmApp() {
   const [autoOpenNewProposalTrigger, setAutoOpenNewProposalTrigger] = useState<number>(0);
   const [prefillProposalDeal, setPrefillProposalDeal] = useState<EnrichedDeal | null>(null);
   const [contactsInitialSubView, setContactsInitialSubView] = useState<'CONTACTS' | 'COMPANIES' | 'TASKS'>('CONTACTS');
+  /** Paridade HubSpot (16/12): Início ou Previsão dentro do módulo OVERVIEW_AI. */
+  const [overviewSubView, setOverviewSubView] = useState<'HOME' | 'FORECAST'>('HOME');
   const [marketingSubView, setMarketingSubView] = useState<MarketingHubSubView>('CAMPAIGNS_ROI');
   const [marketingEmailsCount, setMarketingEmailsCount] = useState<number>(0);
   const [dataHealthScope, setDataHealthScope] = useState<'CRM' | 'ERP'>('CRM');
@@ -1456,7 +1459,7 @@ export default function HubSpotProCrmApp() {
     switch (screenId) {
       case 'CRM_OVERVIEW':
         setLastCrmSubModule('OVERVIEW_AI');
-        setActiveModule('OVERVIEW_AI');
+        (setOverviewSubView('HOME'), setActiveModule('OVERVIEW_AI'));
         break;
       case 'CRM_DEALS':
         setLastCrmSubModule('DEALS_KANBAN');
@@ -1513,6 +1516,7 @@ export default function HubSpotProCrmApp() {
       setContactsInitialSubView(applied.contactsSub);
       setContactsNavTrigger((n) => n + 1);
     }
+    if (applied.module === 'OVERVIEW_AI') setOverviewSubView(applied.overviewSub === 'FORECAST' ? 'FORECAST' : 'HOME');
     setContactRecordId(applied.contactRecordId || null);
     setCompanyRecordId(applied.companyRecordId || null);
     if (applied.marketingSub) {
@@ -1702,6 +1706,7 @@ export default function HubSpotProCrmApp() {
         return;
       }
       if (target.type !== 'crm') return;
+      if (target.module === 'OVERVIEW_AI') setOverviewSubView(target.overviewSub === 'FORECAST' ? 'FORECAST' : 'HOME');
       if (target.contactsSub) {
         setContactsInitialSubView(target.contactsSub);
         setContactsNavTrigger((n) => n + 1);
@@ -1721,6 +1726,7 @@ export default function HubSpotProCrmApp() {
   const navLocation = {
     module: activeModule,
     contactsSub: contactsInitialSubView,
+    overviewSub: overviewSubView,
     marketingSub: marketingSubView as import("./lib/hubspot-nav").MarketingHubSubView,
     dataHealthScope,
     erpSection: erpCurrentSection,
@@ -1736,6 +1742,7 @@ export default function HubSpotProCrmApp() {
     const route = locationFromNav({
       module: activeModule,
       contactsSub: contactsInitialSubView,
+      overviewSub: overviewSubView,
       marketingSub: marketingSubView,
       dataHealthScope,
       erpSection: erpCurrentSection,
@@ -1755,6 +1762,7 @@ export default function HubSpotProCrmApp() {
     homeScreenResolved,
     activeModule,
     contactsInitialSubView,
+    overviewSubView,
     marketingSubView,
     dataHealthScope,
     erpCurrentSection,
@@ -1957,7 +1965,7 @@ export default function HubSpotProCrmApp() {
           <div className="flex items-center gap-3 min-w-0">
             <button
               type="button"
-              onClick={() => setActiveModule("OVERVIEW_AI")}
+              onClick={() => (setOverviewSubView('HOME'), setActiveModule("OVERVIEW_AI"))}
               className="flex items-center gap-2.5 group cursor-pointer shrink-0"
             >
               <div className="px-2 h-8 rounded-[6px] bg-white group-hover:bg-slate-100 transition flex items-center justify-center gap-1 shadow-xs">
@@ -2364,7 +2372,7 @@ export default function HubSpotProCrmApp() {
             <div className="flex items-center gap-1.5 text-xs text-[#516f90] font-semibold mr-1">
               <button
                 type="button"
-                onClick={() => setActiveModule("OVERVIEW_AI")}
+                onClick={() => (setOverviewSubView('HOME'), setActiveModule("OVERVIEW_AI"))}
                 className="font-semibold text-[#0d2b4e] hover:underline cursor-pointer"
               >
                 STI-hub
@@ -2770,7 +2778,7 @@ export default function HubSpotProCrmApp() {
                       active: activeModule === 'OVERVIEW_AI',
                       onClick: () => {
                         setLastCrmSubModule('OVERVIEW_AI');
-                        setActiveModule('OVERVIEW_AI');
+                        (setOverviewSubView('HOME'), setActiveModule('OVERVIEW_AI'));
                       },
                     },
                     {
@@ -2879,7 +2887,7 @@ export default function HubSpotProCrmApp() {
                 healthScore={healthSummary?.globalHealthScore ?? 0}
                 onSelectOverview={() => {
                   setLastCrmSubModule('OVERVIEW_AI');
-                  setActiveModule('OVERVIEW_AI');
+                  (setOverviewSubView('HOME'), setActiveModule('OVERVIEW_AI'));
                 }}
                 onSelectPipeline={(pipeId) => {
                   setSelectedPipelineId(pipeId);
@@ -2934,7 +2942,17 @@ export default function HubSpotProCrmApp() {
                     </button>
                   </div>
                 )}
-                {activeModule === 'OVERVIEW_AI' && (
+                {activeModule === 'OVERVIEW_AI' && overviewSubView === 'FORECAST' && (
+                  <ForecastTab
+                    pipelines={pipelines}
+                    onOpenDeal={() => {
+                      setLastCrmSubModule('DEALS_KANBAN');
+                      setActiveModule('DEALS_KANBAN');
+                    }}
+                    onShowToast={showToast}
+                  />
+                )}
+                {activeModule === 'OVERVIEW_AI' && overviewSubView !== 'FORECAST' && (
                   <OverviewAiCopilotTab
                     report={aiReport}
                     userName={activeRbacUser?.name || undefined}
@@ -2944,7 +2962,8 @@ export default function HubSpotProCrmApp() {
                     dealsCount={deals.length}
                     formsCount={webForms.length}
                     automationsCount={workflows.length + sequences.length}
-                    healthScore={healthSummary?.globalHealthScore ?? 92}
+                    healthScore={healthSummary?.globalHealthScore}
+                    onNavigateToForecast={() => setOverviewSubView('FORECAST')}
                     onNavigateToMarketingForms={() => {
                       setLastCrmSubModule('MARKETING_FORMS');
                       setActiveModule('MARKETING_FORMS');
