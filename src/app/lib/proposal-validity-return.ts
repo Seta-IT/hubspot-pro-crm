@@ -35,6 +35,7 @@ export type ProposalSendOrigin = { kind: 'contrato' | 'proposta'; id: string };
 
 export type ProposalFlowIntent =
   | { kind: 'edit-validity'; proposalId: string; returnTo: ProposalSendOrigin | null }
+  | { kind: 'edit'; proposalId: string }
   | { kind: 'send-email'; origin: ProposalSendOrigin };
 
 export type ProposalFlowNavigation = {
@@ -115,6 +116,12 @@ export function parseProposalFlowIntent(search: string): ProposalFlowIntent | nu
     if (params.get('foco') !== 'validade') return null;
     return { kind: 'edit-validity', proposalId, returnTo: parseReturnToken(params.get('voltar')) };
   }
+  // Chatwoot (16/12): "Editar" no painel da conversa abre o rascunho na tela de Orçamentos.
+  if (acao === 'editar') {
+    const proposalId = params.get('proposta') || '';
+    if (!isSafeRecordId(proposalId)) return null;
+    return { kind: 'edit', proposalId };
+  }
   if (acao === 'enviar-email') {
     const origem = params.get('origem');
     const id = params.get('id') || '';
@@ -134,6 +141,9 @@ export function proposalFlowNavigation(search: string): ProposalFlowNavigation |
       section: 'ORCAMENTOS',
       target: { type: 'PROPOSAL', id: intent.proposalId, query: 'validade' },
     };
+  }
+  if (intent.kind === 'edit') {
+    return { section: 'ORCAMENTOS', target: { type: 'PROPOSAL', id: intent.proposalId, query: 'editar' } };
   }
   if (intent.origin.kind === 'contrato') {
     return { section: 'CONTRATOS', target: { type: 'CONTRACT_EMAIL', id: intent.origin.id } };
@@ -181,7 +191,7 @@ export function isInternalFlowHref(href: string): boolean {
   }
   const acao = params.get('acao');
   const tela = params.get('tela');
-  if (acao !== 'atualizar-validade' && acao !== 'enviar-email') return false;
+  if (acao !== 'atualizar-validade' && acao !== 'enviar-email' && acao !== 'editar') return false;
   if (tela !== 'ERP_PROPOSALS' && tela !== 'ERP_CONTRACTS') return false;
   for (const [key, value] of params.entries()) {
     if (value.includes('#') || value.includes('://') || value.includes('//')) return false;
@@ -199,7 +209,7 @@ export function isInternalFlowHref(href: string): boolean {
       continue;
     }
     if (key === 'proposta') {
-      if (acao !== 'atualizar-validade' || !isSafeRecordId(value)) return false;
+      if ((acao !== 'atualizar-validade' && acao !== 'editar') || !isSafeRecordId(value)) return false;
       continue;
     }
     if (key === 'id') {
@@ -211,6 +221,7 @@ export function isInternalFlowHref(href: string): boolean {
   if (acao === 'atualizar-validade') {
     return params.get('foco') === 'validade' && isSafeRecordId(params.get('proposta') || '');
   }
+  if (acao === 'editar') return isSafeRecordId(params.get('proposta') || '');
   const origem = params.get('origem');
   return (origem === 'contrato' || origem === 'proposta') && isSafeRecordId(params.get('id') || '');
 }
@@ -260,4 +271,12 @@ export function focusProposalValidityField(
     }
   }
   return true;
+}
+
+/** Link interno que abre a edição da proposta na tela de Orçamentos. */
+export function buildEditProposalHref(proposalId: string): string | null {
+  if (!isSafeRecordId(proposalId)) return null;
+  const params = new URLSearchParams({ tela: 'ERP_PROPOSALS', acao: 'editar', proposta: proposalId });
+  const href = `/?${params.toString()}`;
+  return isInternalFlowHref(href) ? href : null;
 }

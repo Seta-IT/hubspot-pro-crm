@@ -17,9 +17,10 @@ import {
   pedidoRascunhoIa,
   sugestaoEmpresaNova,
 } from '../src/modules/chatwoot/core';
-import { contexto, criarEmpresa, enviarProposta, vincularEmpresa, type ApiCall, type ChatwootDeps } from '../src/modules/chatwoot/service';
+import { contexto, criarEmpresa, enviarProposta, origemPermitida, vincularEmpresa, type ApiCall, type ChatwootDeps } from '../src/modules/chatwoot/service';
 import { isAllowedChatwootRoute } from '../src/modules/chatwoot/api-caller';
 import { applyBaseSecurityHeaders, isPublicStiHubPath } from '../src/middleware';
+import { buildEditProposalHref, isInternalFlowHref, proposalFlowNavigation } from '../src/app/lib/proposal-validity-return';
 
 const CW_CONTATO: CwContact = { id: 7, name: 'Maria Souza', email: 'maria@acme.com.br', phone: '+55 11 98888-7777', companyName: 'ACME Ltda' };
 const MSGS: CwMessage[] = [
@@ -339,5 +340,28 @@ describe('chatwoot — travas de rota e moldura', () => {
       if (antes === undefined) delete process.env.CHATWOOT_BASE_URL;
       else process.env.CHATWOOT_BASE_URL = antes;
     }
+  });
+});
+
+describe('chatwoot — origem do POST', () => {
+  it('aceita a origem pública do STI-hub atrás do proxy e recusa as outras', () => {
+    const env = { STI_HUB_PUBLIC_ORIGIN: 'https://sti-hub.setatelecom.com.br/' };
+    assert.equal(origemPermitida('https://sti-hub.setatelecom.com.br', 'http://0.0.0.0:8080', env), true);
+    assert.equal(origemPermitida('http://0.0.0.0:8080', 'http://0.0.0.0:8080', env), true);
+    assert.equal(origemPermitida('https://wapp.setatelecom.com.br', 'http://0.0.0.0:8080', env), false);
+    assert.equal(origemPermitida(null, 'http://0.0.0.0:8080', env), false);
+    assert.equal(origemPermitida('https://sti-hub.setatelecom.com.br', 'http://0.0.0.0:8080', {}), false);
+  });
+});
+
+describe('chatwoot — abrir o rascunho', () => {
+  it('link "Editar" abre a proposta na tela de Orçamentos', () => {
+    const href = buildEditProposalHref('prop-123')!;
+    assert.equal(href, '/?tela=ERP_PROPOSALS&acao=editar&proposta=prop-123');
+    assert.equal(isInternalFlowHref(href), true);
+    assert.deepEqual(proposalFlowNavigation(href.slice(1)), { section: 'ORCAMENTOS', target: { type: 'PROPOSAL', id: 'prop-123', query: 'editar' } });
+    assert.equal(buildEditProposalHref('../x'), null);
+    assert.equal(isInternalFlowHref('/?tela=ERP_PROPOSALS&acao=editar&proposta=p1&foco=validade'), false);
+    assert.equal(isInternalFlowHref('/?tela=ERP_PROPOSALS&acao=editar&id=p1'), false);
   });
 });
