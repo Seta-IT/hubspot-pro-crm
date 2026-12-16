@@ -1895,7 +1895,7 @@ export default function DealsKanbanTab({
           canMerge={companyChoice.canMerge}
           canCreate={companyChoice.canCreate}
           closeLabel="Voltar ao formulário"
-          onChoose={(choice) => void submitCompanyChoice(choice)}
+          onChoose={(choice) => { if (choice.action !== 'MERGE_SELECTED') void submitCompanyChoice(choice); }}
           onClose={() => setCompanyChoice(null)}
         />
       )}

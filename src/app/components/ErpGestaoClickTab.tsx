@@ -195,6 +195,7 @@ import GestaoClickCompanyModal from './GestaoClickCompanyModal';
 import { planOpenErpCustomer } from '../lib/open-erp-customer';
 import DataHealthTab from './DataHealthTab';
 import CompanySuggestionModal from './CompanySuggestionModal';
+import type { MergeSelectedPayload } from '../lib/company-merge-de-para-ui';
 import type { CompanyChoicePayload, CompanySuggestionItem, CompanySuggestionMode, CompanySummaryItem } from '../lib/company-suggestion-ui';
 import { CrmEmailTemplate, StiHubRbacState, StiHubUserRecord } from '../../db/types';
 import {
@@ -731,7 +732,7 @@ export default function ErpGestaoClickTab({
   }>(null);
 
   /** Grava a escolha (modal ou confirmação simples) em POST /resolve-company. */
-  const postProposalCompanyChoice = async (proposalId: string, choice: CompanyChoicePayload): Promise<{ ok: true; proposal?: ErpCommercialProposal } | { ok: false; error: string }> => {
+  const postProposalCompanyChoice = async (proposalId: string, choice: CompanyChoicePayload | MergeSelectedPayload): Promise<{ ok: true; proposal?: ErpCommercialProposal } | { ok: false; error: string }> => {
     const res = await fetch(`/api/erp/proposals/${encodeURIComponent(proposalId)}/resolve-company`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -799,7 +800,7 @@ export default function ErpGestaoClickTab({
     }
   };
 
-  const submitProposalCompanyChoice = async (choice: CompanyChoicePayload) => {
+  const submitProposalCompanyChoice = async (choice: CompanyChoicePayload | MergeSelectedPayload) => {
     const cur = proposalCompanyChoice;
     if (!cur) return;
     setProposalCompanyChoice({ ...cur, busy: true, error: null });
@@ -811,7 +812,7 @@ export default function ErpGestaoClickTab({
     if (r.proposal) recordUpsertedProposal(r.proposal);
     setProposalCompanyChoice(null);
     const label =
-      choice.action === 'MERGE' ? 'Empresas unificadas' : choice.action === 'USE' ? 'Empresa vinculada' : choice.action === 'CREATE' ? 'Empresa criada' : 'Empresa mantida';
+      choice.action === 'MERGE' || choice.action === 'MERGE_SELECTED' ? 'Empresas mescladas' : choice.action === 'USE' ? 'Empresa vinculada' : choice.action === 'CREATE' ? 'Empresa criada' : 'Empresa mantida';
     onShowToast(`${label} no negócio do orçamento ${cur.code}.`);
     await onRefresh();
   };
@@ -5882,6 +5883,7 @@ export default function ErpGestaoClickTab({
           error={proposalCompanyChoice.error}
           canMerge={proposalCompanyChoice.canMerge}
           canCreate={proposalCompanyChoice.canCreate}
+          allowMergeSelected
           onChoose={(choice) => void submitProposalCompanyChoice(choice)}
           onClose={() => {
             const pending = proposalCompanyChoice;
