@@ -64,6 +64,7 @@ export async function processSetaDeskOutbox(
       if (delay === null) {
         await store.completeOutbox(item.id, { status: 'FAILED', lastError: outboxErrorCode(err) });
         result.failed += 1;
+        if (item.kind === 'AGENT_REPLY') await noteAgentReplyNotDelivered(store, item.ticketId, item.id, item.to, now().toISOString());
       } else {
         await store.completeOutbox(item.id, {
           status: 'PENDING',
@@ -77,6 +78,8 @@ export async function processSetaDeskOutbox(
     const sentAt = now().toISOString();
     await store.completeOutbox(item.id, { status: 'SENT', sentAt, lastError: null });
     result.sent += 1;
+    // Resposta do atendente: o comentario publico ja existe no chamado; nao duplica.
+    if (item.kind === 'AGENT_REPLY') continue;
     // Registro no historico do chamado. Pacote H: publico so se todos os destinatarios
     // forem o solicitante ou o contato; papel AGENT; autor = sistema (envio automatico).
     try {
@@ -104,6 +107,31 @@ export async function processSetaDeskOutbox(
     }
   }
   return result;
+}
+
+/** Nota interna quando a resposta do atendente nao chegou ao cliente por e-mail (o portal ja mostra). */
+async function noteAgentReplyNotDelivered(store: SetaDeskEmailStore, ticketId: string, outboxId: string, to: string[], atIso: string): Promise<void> {
+  try {
+    await store.withTx(async (tx) => {
+      const t = await tx.getTicketById(ticketId);
+      if (!t || t.deletedAt) return;
+      await tx.insertComment({
+        id: `cm-fail-${outboxId}`,
+        ticketId: t.id,
+        author: SETADESK_SYSTEM_AUTHOR,
+        authorEmail: null,
+        authorRole: 'AGENT',
+        isInternal: true,
+        body: `Não foi possível enviar a última resposta por e-mail para ${to.join(', ')}. Ela continua visível no Portal do Cliente.`,
+        bodyHtml: null,
+        source: 'EMAIL',
+        emailMessageId: null,
+        createdAt: atIso,
+      });
+    });
+  } catch {
+    // so registro; nunca derruba o ciclo
+  }
 }
 
 export { newId };

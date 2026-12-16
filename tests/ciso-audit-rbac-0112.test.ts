@@ -90,8 +90,22 @@ describe('CISO — classifyRouteRequiredModule (bloco CRM ampliado)', () => {
     const onlyChamados = tok({ crm: false, erp: false, chamados: true });
     const onlyErp = tok({ crm: false, erp: true, chamados: false });
     const crm = tok({ crm: true, erp: false, chamados: false });
+    // Desk Service 16/12: quem só tem Chamados LÊ contatos (lista e contato); escrever segue bloqueado.
+    for (const p of ['/api/contacts', '/api/contacts/abc']) {
+      assert.equal(evaluateStiHubRouteProtection({ pathname: p, method: 'GET', sessionToken: onlyChamados }).allowed, true, p);
+      for (const method of ['POST', 'PATCH', 'PUT', 'DELETE']) {
+        assert.equal(evaluateStiHubRouteProtection({ pathname: p, method, sessionToken: onlyChamados }).statusCode, 403, `${method} ${p}`);
+      }
+    }
+    assert.equal(evaluateStiHubRouteProtection({ pathname: '/api/contacts/abc/record', method: 'GET', sessionToken: onlyChamados }).statusCode, 403);
     for (const p of ['/api/contacts', '/api/contacts/abc', '/api/timeline', '/api/tasks', '/api/tasks/t1']) {
-      const a = evaluateStiHubRouteProtection({ pathname: p, method: 'GET', sessionToken: onlyChamados });
+      if (!p.startsWith('/api/contacts')) {
+        const a = evaluateStiHubRouteProtection({ pathname: p, method: 'GET', sessionToken: onlyChamados });
+        assert.equal(a.allowed, false, p);
+        assert.equal(a.statusCode, 403, p);
+        assert.equal(a.reason, 'MODULE_CRM_FORBIDDEN', p);
+      }
+      const a = evaluateStiHubRouteProtection({ pathname: p, method: 'GET', sessionToken: onlyErp });
       assert.equal(a.allowed, false, p);
       assert.equal(a.statusCode, 403, p);
       assert.equal(a.reason, 'MODULE_CRM_FORBIDDEN', p);
@@ -113,7 +127,13 @@ describe('CISO — classifyRouteRequiredModule (bloco CRM ampliado)', () => {
     const repo = createInMemoryRepository();
     const router = new CrmApiRouter(repo);
     const t = tok({ crm: false, erp: false, chamados: true });
+    const erp = tok({ crm: false, erp: true, chamados: false });
     for (const path of ['/api/contacts', '/api/timeline', '/api/tasks']) {
+      const r = await router.dispatch({ method: 'GET', path, query: { ...HTTP, _sessionToken: erp }, body: {} });
+      assert.ok(r.status === 403 || r.status === 401, `${path} => ${r.status}`);
+    }
+    // Desk Service 16/12: só Chamados lê a lista de contatos, mas não timeline/tarefas do CRM.
+    for (const path of ['/api/timeline', '/api/tasks']) {
       const r = await router.dispatch({ method: 'GET', path, query: { ...HTTP, _sessionToken: t }, body: {} });
       assert.ok(r.status === 403 || r.status === 401, `${path} => ${r.status}`);
     }

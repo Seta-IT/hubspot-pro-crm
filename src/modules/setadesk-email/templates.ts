@@ -7,7 +7,7 @@
 
 import { escapeHtml } from '../email/email-html';
 
-export type SetaDeskAutoEmailKind = 'CONFIRMATION' | 'ANALYSIS_NOTICE';
+export type SetaDeskAutoEmailKind = 'CONFIRMATION' | 'ANALYSIS_NOTICE' | 'AGENT_REPLY';
 
 export interface SetaDeskAutoEmail {
   subject: string;
@@ -43,6 +43,30 @@ export function buildAnalysisNoticeEmail(ticketKey: string): SetaDeskAutoEmail {
     subject: `[${key}] Chamado em atendimento`,
     bodyText: `Olá, ${main} ${SIGNATURE}`,
     bodyHtml: toHtml(['Olá,', main, SIGNATURE]),
+  };
+}
+
+/**
+ * Resposta publica do atendente (16/12, decisao do Marcelo: "aparecer em ambos", portal e e-mail).
+ * O [CHAVE] no assunto mantem a resposta do cliente no mesmo chamado.
+ */
+export function buildAgentReplyEmail(ticketKey: string, replyBody: string, authorName?: string | null): SetaDeskAutoEmail {
+  const key = String(ticketKey).trim().toUpperCase();
+  const text = String(replyBody || '').trim();
+  const who = String(authorName || '').trim();
+  const footer = 'Para responder, basta responder a este e-mail mantendo o número do chamado no assunto. Você também pode acompanhar pelo Portal do Cliente.';
+  const sign = who ? `${who} • Equipe Seta Telecom` : 'Equipe Seta Telecom';
+  const bodyHtml =
+    '<p>Olá,</p>' +
+    text
+      .split(/\n{2,}/)
+      .map((para) => `<p>${escapeHtml(para).replace(/\n/g, '<br>')}</p>`)
+      .join('') +
+    toHtml([footer, sign]);
+  return {
+    subject: `[${key}] Atualização do seu chamado`,
+    bodyText: `Olá,\n\n${text}\n\n${footer}\n\n${sign}`,
+    bodyHtml,
   };
 }
 

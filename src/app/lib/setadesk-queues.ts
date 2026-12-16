@@ -43,21 +43,25 @@ export function sidebarQueuesForPipeline(pipelineId: string | null | undefined):
   return [SETA_NOC_QUEUES[0], SETA_NOC_QUEUES[1], SETA_NOC_QUEUES[2], SETADESK_FIN_DEFAULT_QUEUE];
 }
 
+/**
+ * Rotulos do negocio da Seta (16/12, pedido do Marcelo): um nome so, igual no menu lateral,
+ * nos filtros e no chamado. O identificador gravado nao muda.
+ */
+export const SETADESK_QUEUE_LABELS: Record<string, string> = {
+  [SETA_NOC_QUEUES[0]]: 'Suporte N1 - Triagem',
+  [SETA_NOC_QUEUES[1]]: 'Telefonia e PABX (N2)',
+  [SETA_NOC_QUEUES[2]]: 'Links, Internet e SD-WAN (N3)',
+  [SETA_NOC_QUEUES[3]]: 'Equipamentos em Locação - troca e RMA',
+  [SETADESK_FIN_DEFAULT_QUEUE]: 'Financeiro - Cobrança e Faturamento',
+};
+
 /** Rotulo exibido. O identificador gravado nao muda. */
 export function setaNocQueueLabel(queue: string | null | undefined): string {
   if (!queue) return '';
-  if (queue === SETA_NOC_QUEUES[0]) return 'Suporte N1 - Triagem';
-  // 16/12: "NOC" sai dos rotulos visiveis (pedido de 01/12, "remover NOC 24x7").
-  if (queue === SETA_NOC_QUEUES[1]) return 'Suporte N2 - PABX/VoIP & SD-WAN';
-  if (queue === SETA_NOC_QUEUES[2]) return 'Suporte N3 - Links & SD-WAN Core';
-  if (queue === SETA_NOC_QUEUES[3]) return 'Field Service - RMA e troca de equipamento';
-  if (queue === SETADESK_FIN_DEFAULT_QUEUE) return 'Financeiro';
-  return queue;
+  return SETADESK_QUEUE_LABELS[queue] || queue;
 }
 
 export function sidebarQueueLabel(queue: string): string {
-  if (queue === SETA_NOC_QUEUES[1]) return 'PABX/VoIP & SD-WAN (N2)';
-  if (queue === SETA_NOC_QUEUES[2]) return 'Links & SD-WAN Core (N3)';
   return setaNocQueueLabel(queue);
 }
 

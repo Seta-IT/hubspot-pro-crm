@@ -35,18 +35,20 @@ describe('SetaDesk filas por pipeline', () => {
   it('rotulos exibidos nao alteram o identificador gravado', () => {
     assert.equal(SETADESK_FIN_DEFAULT_QUEUE, 'Financeiro & Faturamento Telecom');
     assert.equal(setaNocQueueLabel(SETA_NOC_QUEUES[0]), 'Suporte N1 - Triagem');
-    assert.equal(setaNocQueueLabel(SETADESK_FIN_DEFAULT_QUEUE), 'Financeiro');
+    assert.equal(setaNocQueueLabel(SETADESK_FIN_DEFAULT_QUEUE), 'Financeiro - Cobrança e Faturamento');
     // 16/12: nenhum rotulo visivel de fila mostra "NOC" (o valor gravado nao muda).
     for (const q of SETA_NOC_QUEUES) assert.doesNotMatch(setaNocQueueLabel(q), /NOC/);
-    assert.equal(setaNocQueueLabel(SETA_NOC_QUEUES[1]), 'Suporte N2 - PABX/VoIP & SD-WAN');
-    assert.equal(sidebarQueueLabel(SETA_NOC_QUEUES[1]), 'PABX/VoIP & SD-WAN (N2)');
-    assert.equal(sidebarQueueLabel(SETA_NOC_QUEUES[2]), 'Links & SD-WAN Core (N3)');
+    assert.equal(setaNocQueueLabel(SETA_NOC_QUEUES[1]), 'Telefonia e PABX (N2)');
+    assert.equal(setaNocQueueLabel(SETA_NOC_QUEUES[2]), 'Links, Internet e SD-WAN (N3)');
+    assert.equal(setaNocQueueLabel(SETA_NOC_QUEUES[3]), 'Equipamentos em Locação - troca e RMA');
+    // Menu lateral usa o mesmo nome do chamado.
+    for (const q of SETA_NOC_QUEUES) assert.equal(sidebarQueueLabel(q), setaNocQueueLabel(q));
   });
 
   it('chamado FIN sem fila aparece na fila padrao; valor gravado prevalece', () => {
     const empty = { pipelineId: 'pl-fin', assignee: '', queue: null };
     assert.equal(ticketEffectiveQueue(empty), SETADESK_FIN_DEFAULT_QUEUE);
-    assert.equal(ticketQueueLabel(empty), 'Financeiro');
+    assert.equal(ticketQueueLabel(empty), 'Financeiro - Cobrança e Faturamento');
     assert.equal(ticketMatchesQueue(empty, SETADESK_FIN_DEFAULT_QUEUE), true);
 
     const named = { pipelineId: 'pl-fin', assignee: 'Evelyn Ternero', queue: 'Evelyn Ternero' };

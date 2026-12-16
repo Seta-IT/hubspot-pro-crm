@@ -105,6 +105,7 @@ import { createSetaDeskGraphClient, type SetaDeskFetch } from '../modules/setade
 import { createPostgresSetaDeskEmailStore, listSetaDeskEmailMessagesForTicket } from '../modules/setadesk-email/store-postgres';
 import { runSetaDeskEmailIntake } from '../modules/setadesk-email/intake';
 import { markSetaDeskTicketViewed } from '../modules/setadesk-email/first-view';
+import { enqueueAgentReplyEmail, type AgentReplyEmailInput } from '../modules/setadesk-email/agent-reply';
 import { resolveRequesterLink } from '../modules/setadesk-email/parse';
 import { computeRealtimeTicketSla, computeRealtimeTicketsAndKpis } from '../modules/setadesk/sla';
 import { presentTicketEmailMessages } from '../modules/setadesk/ticket-thread';
@@ -280,6 +281,7 @@ import {
 } from '../app/lib/home-screen';
 import {
   classifyRouteRequiredModule,
+  isChamadosContactsReadRoute,
   isProposalMutationPath,
   isPublicStiHubPath,
   PROPOSAL_EDITOR_ERP_ROLES,
@@ -1234,6 +1236,23 @@ export function boundedListLimit(limitRaw: string | undefined, defaultLimit: num
   const n = Math.floor(Number(limitRaw));
   if (!Number.isFinite(n) || n < 1) return String(defaultLimit);
   return String(Math.min(LIST_MAX_LIMIT, n));
+}
+
+/** 16/12: marca (fora do JSON) a resposta publica do atendente que tambem vai por e-mail. */
+const AGENT_REPLY_EMAIL = Symbol('agentReplyEmail');
+type AgentReplyMarked = { [AGENT_REPLY_EMAIL]?: AgentReplyEmailInput };
+function withAgentReplyEmail<T extends object>(resp: T, ticket: ServiceTicket, body: Record<string, unknown>): T {
+  const last = (ticket.comments || [])[ticket.comments.length - 1];
+  if (last && !last.isInternal && last.authorRole === 'AGENT' && String(last.body || '').trim()) {
+    (resp as AgentReplyMarked)[AGENT_REPLY_EMAIL] = {
+      ticketId: ticket.id,
+      commentId: last.id,
+      body: String(last.body),
+      authorName: last.author || null,
+    };
+  }
+  void body;
+  return resp;
 }
 
 export class CrmApiRouter {
@@ -2557,6 +2576,19 @@ export class CrmApiRouter {
         try {
           const actor = verifyStiHubSessionToken(query._sessionToken || null).claims?.email || null;
           await syncSetaDeskTickets(this.repo.getState().serviceTickets || [], setaDeskBaseline, actor);
+          // 16/12: resposta publica do atendente tambem por e-mail, so depois de gravada.
+          const pendingReply = (response as AgentReplyMarked)[AGENT_REPLY_EMAIL];
+          const pool = pendingReply ? getPostgresPool() : null;
+          if (pendingReply && pool) {
+            try {
+              await enqueueAgentReplyEmail(
+                createPostgresSetaDeskEmailStore(pool, { contactEmailOf: (id) => this.repo.getContactById(id)?.email || null }),
+                pendingReply
+              );
+            } catch (err) {
+              console.error('[Desk Service] Falha ao enfileirar e-mail da resposta:', (err as Error)?.message || err);
+            }
+          }
         } catch (err) {
           console.error('[SetaDesk] Falha ao gravar chamados no Postgres:', (err as Error)?.message || err);
         }
@@ -6087,6 +6119,18 @@ export class CrmApiRouter {
     };
   }
 
+  /** Desk Service: sessão 2FA sem módulo CRM mas com Chamados (leitura de contatos liberada). */
+  private isChamadosOnlyContactReader(
+    query: Record<string, string | undefined>,
+    ctx: { trustedInternal: boolean; serviceAccount?: boolean }
+  ): boolean {
+    if (ctx.trustedInternal || ctx.serviceAccount) return false;
+    const token = query._sessionToken;
+    if (!token) return false;
+    const sess = this.repo.resolveSessionFromToken(token);
+    return Boolean(sess.authenticated && sess.mfaVerified && sess.user && !sess.moduleAccess?.crm && sess.moduleAccess?.chamados);
+  }
+
   /** GET /api/contacts/:id/record — dados da página completa do contato. */
   private contactRecordPage(
     id: string,
@@ -6161,13 +6205,15 @@ export class CrmApiRouter {
     if (!safeId) {
       return { ok: false, status: 400, body: { error: 'Identificador de contato inválido.', code: 'CONTACT_ID_INVALID' } };
     }
-    const contactPerm = this.sessionCrmItemPermission(query, ctx, 'crm.contacts');
+    const contactPerm = this.isChamadosOnlyContactReader(query, ctx)
+      ? { view: true, edit: false, delete: false }
+      : this.sessionCrmItemPermission(query, ctx, 'crm.contacts');
     if (!contactPerm.view) {
       return { ok: false, status: 403, body: { error: 'Seu perfil não tem permissão para abrir contatos.', code: 'CRM_CONTACTS_FORBIDDEN' } };
     }
     const contact = this.repo.getContactById(safeId);
     // Fora da carteira responde igual a inexistente (não revela que o registro existe).
-    if (!contact || !this.sessionCanSeeCrmRecord(query, ctx, { contactId: safeId })) {
+    if (!contact || (!this.isChamadosOnlyContactReader(query, ctx) && !this.sessionCanSeeCrmRecord(query, ctx, { contactId: safeId }))) {
       return { ok: false, status: 404, body: { error: 'Contato não encontrado.' } };
     }
     return { ok: true, safeId, contact, contactPerm };
@@ -6184,7 +6230,8 @@ export class CrmApiRouter {
   private crmActivityRowGuard(
     query: Record<string, string | undefined>,
     ctx: { trustedInternal: boolean; serviceAccount?: boolean },
-    filters: { contactId?: string; companyId?: string; dealId?: string }
+    filters: { contactId?: string; companyId?: string; dealId?: string },
+    opts?: { chamadosContactsRead?: boolean }
   ):
     | {
         ok: true;
@@ -6214,6 +6261,16 @@ export class CrmApiRouter {
       return { ok: false, status: 401, body: { error: 'Sessão corporativa STI-hub com 2FA obrigatória.', code: 'MFA_AUTH_REQUIRED' } };
     }
     if (!sess.moduleAccess?.crm) {
+      // Desk Service (16/12): quem só tem Chamados lê todos os contatos (lista), para vincular o
+      // solicitante ao abrir um chamado. Só leitura; editar/excluir seguem exigindo o CRM.
+      if (opts?.chamadosContactsRead && sess.moduleAccess?.chamados) {
+        const reader = {
+          id: String(sess.user.id || ''),
+          email: String(sess.user.email || '').toLowerCase(),
+          name: String(sess.user.name || sess.user.email || ''),
+        };
+        return { ok: true, canSee: () => false, canSeeOwned: () => true, canEnrich: { contact: false, company: false, deal: false }, actor: reader, restricted: false };
+      }
       return { ok: false, status: 403, body: { error: 'Seu perfil não tem acesso ao CRM.', code: 'MODULE_CRM_FORBIDDEN' } };
     }
     const perms = {
@@ -8872,7 +8929,8 @@ export class CrmApiRouter {
           const hasMod =
             (reqMod === "CRM" && resolvedSession.moduleAccess.crm) ||
             (reqMod === "ERP" && resolvedSession.moduleAccess.erp) ||
-            (reqMod === "CHAMADOS" && resolvedSession.moduleAccess.chamados);
+            (reqMod === "CHAMADOS" && resolvedSession.moduleAccess.chamados) ||
+            (reqMod === "CRM" && resolvedSession.moduleAccess.chamados && isChamadosContactsReadRoute(cleanPath, method));
           if (!hasMod) {
             this.repo.appendSecurityAuditLog({
               actorEmail: resolvedSession.user.email,
@@ -9177,7 +9235,7 @@ export class CrmApiRouter {
         if (method === "GET") {
           // RBAC fail-closed: módulo CRM + carteira filtrada no servidor ANTES de ordenar/paginar
           // (total, limit e offset valem só para o que o usuário enxerga).
-          const listGuard = this.crmActivityRowGuard(query, ctx, {});
+          const listGuard = this.crmActivityRowGuard(query, ctx, {}, { chamadosContactsRead: true });
           if (!listGuard.ok) return { status: listGuard.status, body: listGuard.body, headers: this.noStoreHeaders() };
           const contacts = this.repo
             .listContacts({
@@ -11830,7 +11888,7 @@ export class CrmApiRouter {
         }
         const sla = computeRealtimeTicketSla(updated);
         updated.slaStatus = sla.slaStatus;
-        return { status: 201, body: { data: maskTicketForResponse(updated) } };
+        return withAgentReplyEmail({ status: 201, body: { data: maskTicketForResponse(updated) } }, updated, body);
       }
 
       const ticketCreateOsMatch = cleanPath.match(
@@ -11958,7 +12016,7 @@ export class CrmApiRouter {
             if (!withComment) return { status: 404, body: { error: 'Chamado não encontrado.' } };
             const sla = computeRealtimeTicketSla(withComment);
             withComment.slaStatus = sla.slaStatus;
-            return { status: 200, body: { data: maskTicketForResponse(withComment) } };
+            return withAgentReplyEmail({ status: 200, body: { data: maskTicketForResponse(withComment) } }, withComment, body);
           }
 
           if (body.action === 'CREATE_OS') {
