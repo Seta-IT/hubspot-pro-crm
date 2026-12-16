@@ -12,6 +12,25 @@ import { publicOrigin } from './mail-tracking';
 import type { GraphFileAttachment } from './mailbox-attachments';
 
 export const GRAPH_SCOPES = ['offline_access', 'User.Read', 'Mail.Send', 'Mail.Read'] as const;
+/** Escopo extra da agenda (paridade HubSpot, 16/12/2026). Só pedido com MS_GRAPH_CALENDAR_SYNC=1. */
+export const GRAPH_CALENDAR_SCOPE = 'Calendars.Read';
+
+export function isCalendarSyncEnabled(): boolean {
+  return String(process.env.MS_GRAPH_CALENDAR_SYNC || '').trim() === '1';
+}
+
+/** Escopos pedidos ao conectar: os de e-mail e, se ligado, a agenda (só leitura). */
+export function graphConnectScopes(): string[] {
+  return isCalendarSyncEnabled() ? [...GRAPH_SCOPES, GRAPH_CALENDAR_SCOPE] : [...GRAPH_SCOPES];
+}
+
+/** Escopos da renovação: os de e-mail mais a agenda só se o token anterior já a tinha (sem novo consentimento). */
+export function graphRefreshScopes(previousScope?: string): string[] {
+  const had = String(previousScope || '')
+    .split(/\s+/)
+    .some((x) => x.toLowerCase().endsWith(GRAPH_CALENDAR_SCOPE.toLowerCase()));
+  return had ? [...GRAPH_SCOPES, GRAPH_CALENDAR_SCOPE] : [...GRAPH_SCOPES];
+}
 export const GRAPH_BASE = 'https://graph.microsoft.com/v1.0';
 export const OAUTH_RETURN_PATH = '/conta/email/retorno';
 export const OAUTH_STATE_TTL_MS = 10 * 60 * 1000;
@@ -63,7 +82,7 @@ export function buildAuthorizeUrl(cfg: MsGraphConfig, state: string, codeChallen
   u.searchParams.set('response_type', 'code');
   u.searchParams.set('redirect_uri', cfg.redirectUri);
   u.searchParams.set('response_mode', 'query');
-  u.searchParams.set('scope', GRAPH_SCOPES.join(' '));
+  u.searchParams.set('scope', graphConnectScopes().join(' '));
   u.searchParams.set('state', state);
   u.searchParams.set('code_challenge', codeChallenge);
   u.searchParams.set('code_challenge_method', 'S256');
@@ -118,12 +137,94 @@ export function exchangeAuthCode(cfg: MsGraphConfig, fetchFn: FetchLike, code: s
     code,
     redirect_uri: cfg.redirectUri,
     code_verifier: verifier,
-    scope: GRAPH_SCOPES.join(' '),
+    scope: graphConnectScopes().join(' '),
   });
 }
 
-export function refreshGraphTokens(cfg: MsGraphConfig, fetchFn: FetchLike, refreshToken: string): Promise<GraphTokens> {
-  return tokenRequest(cfg, fetchFn, { grant_type: 'refresh_token', refresh_token: refreshToken, scope: GRAPH_SCOPES.join(' ') });
+export function refreshGraphTokens(cfg: MsGraphConfig, fetchFn: FetchLike, refreshToken: string, previousScope?: string): Promise<GraphTokens> {
+  return tokenRequest(cfg, fetchFn, { grant_type: 'refresh_token', refresh_token: refreshToken, scope: graphRefreshScopes(previousScope).join(' ') });
+}
+
+/** O token tem a agenda (Calendars.Read)? */
+export function tokenHasCalendarScope(scope?: string): boolean {
+  return graphRefreshScopes(scope).includes(GRAPH_CALENDAR_SCOPE);
+}
+
+export interface GraphCalendarEvent {
+  id: string;
+  subject: string;
+  bodyPreview: string;
+  /** Horário de Brasília, AAAA-MM-DDTHH:mm:ss. */
+  startLocal: string;
+  endLocal: string;
+  durationMin: number;
+  isAllDay: boolean;
+  isCancelled: boolean;
+  isPrivate: boolean;
+  location: string;
+  organizer: string;
+  organizerName: string;
+  attendees: string[];
+  onlineMeetingUrl: string | null;
+}
+
+/** UTC (dateTime sem fuso do Graph) -> horário de Brasília (UTC-3, sem horário de verão desde 2019). */
+export function graphUtcToBrasilia(dateTime: string): string | null {
+  const raw = String(dateTime || '').trim();
+  if (!raw) return null;
+  const iso = /[zZ]|[+-]\d{2}:?\d{2}$/.test(raw) ? raw : `${raw.replace(/\.\d+$/, '')}Z`;
+  const t = new Date(iso).getTime();
+  if (!Number.isFinite(t)) return null;
+  return new Date(t - 3 * 3600_000).toISOString().slice(0, 19);
+}
+
+function mapCalendarEvent(e: any): GraphCalendarEvent | null {
+  if (!e || typeof e.id !== 'string') return null;
+  const startLocal = graphUtcToBrasilia(e.start?.dateTime);
+  const endLocal = graphUtcToBrasilia(e.end?.dateTime);
+  if (!startLocal || !endLocal) return null;
+  const addr = (r: any) => String(r?.emailAddress?.address || '').trim().toLowerCase();
+  const durationMin = Math.max(0, Math.round((new Date(`${endLocal}Z`).getTime() - new Date(`${startLocal}Z`).getTime()) / 60000));
+  return {
+    id: e.id,
+    subject: String(e.subject || '').slice(0, 300),
+    bodyPreview: String(e.bodyPreview || '').slice(0, 500),
+    startLocal,
+    endLocal,
+    durationMin,
+    isAllDay: e.isAllDay === true,
+    isCancelled: e.isCancelled === true,
+    isPrivate: String(e.sensitivity || '').toLowerCase() === 'private' || String(e.sensitivity || '').toLowerCase() === 'confidential',
+    location: String(e.location?.displayName || '').slice(0, 200),
+    organizer: addr(e.organizer),
+    organizerName: String(e.organizer?.emailAddress?.name || '').slice(0, 120),
+    attendees: (Array.isArray(e.attendees) ? e.attendees : []).map(addr).filter(Boolean).slice(0, 100),
+    onlineMeetingUrl: typeof e.onlineMeeting?.joinUrl === 'string' ? e.onlineMeeting.joinUrl.slice(0, 500) : null,
+  };
+}
+
+/** Eventos da agenda entre duas datas (calendarView), até `max`. Exige Calendars.Read. */
+export async function listGraphCalendarView(
+  fetchFn: FetchLike,
+  accessToken: string,
+  startIso: string,
+  endIso: string,
+  max = 300
+): Promise<GraphCalendarEvent[]> {
+  const sel = 'id,subject,bodyPreview,start,end,isAllDay,isCancelled,sensitivity,location,organizer,attendees,onlineMeeting';
+  let path: string | null =
+    `/me/calendarView?startDateTime=${encodeURIComponent(startIso)}&endDateTime=${encodeURIComponent(endIso)}&$select=${sel}&$top=50&$orderby=start/dateTime`;
+  const out: GraphCalendarEvent[] = [];
+  while (path && out.length < max) {
+    const page: any = await graph(fetchFn, accessToken, path);
+    for (const raw of Array.isArray(page?.value) ? page.value : []) {
+      const ev = mapCalendarEvent(raw);
+      if (ev) out.push(ev);
+    }
+    const next = typeof page?.['@odata.nextLink'] === 'string' ? page['@odata.nextLink'] : null;
+    path = next && next.startsWith(GRAPH_BASE) ? next.slice(GRAPH_BASE.length) : null;
+  }
+  return out.slice(0, max);
 }
 
 /** Cabeçalhos do Graph. POST sem corpo (ex.: /messages/{id}/send) exige Content-Length 0 e não deve levar Content-Type JSON. */

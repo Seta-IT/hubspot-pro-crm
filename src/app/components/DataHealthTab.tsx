@@ -27,6 +27,7 @@ import {
 import { AutoCleanResult, DataHealthSummaryReport } from '../../modules/data-health/health-service';
 import { formatBRL } from './ui-helpers';
 import HubspotPendingPanel from './HubspotPendingPanel';
+import HubspotHistoryImportPanel from './HubspotHistoryImportPanel';
 import {
   DH_BLOCK_SIZE,
   DH_COUNTS_URL,
@@ -1508,6 +1509,7 @@ export default function DataHealthTab({
 
       {/* TAB 4: STALE RECORDS (>90 DAYS) & ROTTING DEALS */}
       {activeIssueTab === 'HUBSPOT_PENDING' && <HubspotPendingPanel access={hubspotPendingAccess} />}
+      {activeIssueTab === 'HUBSPOT_PENDING' && <HubspotHistoryImportPanel />}
 
       {activeIssueTab === 'STALE' && (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
