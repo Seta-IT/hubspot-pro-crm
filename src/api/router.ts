@@ -1,4 +1,21 @@
 import { findSalesForProposal, proposalHasSale, proposalHasSaleBody } from '../modules/erp/proposal-sale-lock';
+import {
+  getDefaultHubSpotActivityStore,
+  HUBSPOT_ACTIVITY_KINDS,
+  HUBSPOT_ACTIVITY_PROPERTIES,
+  HUBSPOT_OBJECT_OF,
+  HubSpotApiError,
+  hubspotImportToken,
+  importHubSpotActivityBatch,
+  makeHubSpotClient,
+  makeIdResolver,
+  MemoryHubSpotActivityStore,
+  type HubSpotActivityKind,
+  type HubSpotActivityRow,
+  type HubSpotActivityStore,
+  type HubSpotFetch,
+} from '../modules/hubspot-import/activity-history';
+import { HUBSPOT_EMAIL_PROPERTIES, importHubSpotEmailHistory } from '../modules/email/hubspot-email-history';
 import { filterActivities, activityOutcome, activityDurationMin, outcomeSummary } from '../modules/activities/activity-index';
 import { DuplicatesIndex, type DuplicateLists } from '../modules/data-health/duplicates-index';
 import {
@@ -1277,6 +1294,9 @@ export class CrmApiRouter {
 
   /** E-mail individual do CRM (caixa Outlook do usuario): tabelas proprias, fora do crm_state_v1. */
   private readonly mailboxStore: MailboxStore;
+  private readonly hubspotActivityStore: HubSpotActivityStore;
+  private readonly hubspotFetch: HubSpotFetch;
+  private hubspotOwnerCache: Map<string, { name: string; email: string }> | null = null;
   private readonly mailboxFetch: FetchLike;
   private readonly mailboxSendLimiter = newMailboxSendLimiter();
   /** Exportação do CRM (CSV) por usuário (CISO 10/12): CRM_EXPORT_RATE_LIMIT por janela. */
@@ -1288,7 +1308,7 @@ export class CrmApiRouter {
 
   constructor(
     repo?: CrmRepository,
-    options?: { certificateStore?: CertificateStore; companyEmitterStore?: CompanyEmitterStore; sefaz?: SefazRouterOptions; mailboxStore?: MailboxStore; mailboxFetch?: FetchLike; marketing?: MarketingRouterOptions; workflows?: WorkflowsRouterOptions; signalStore?: SignalStore; enterprise?: { experiments?: ExperimentStore; ai?: AiSuggestionStore; llm?: LlmClient | null }; wonWorkflow?: { store?: WonWorkflowStore; notifier?: WonWorkflowNotifier } }
+    options?: { certificateStore?: CertificateStore; companyEmitterStore?: CompanyEmitterStore; sefaz?: SefazRouterOptions; mailboxStore?: MailboxStore; mailboxFetch?: FetchLike; hubspotImport?: { store?: HubSpotActivityStore; fetch?: HubSpotFetch }; marketing?: MarketingRouterOptions; workflows?: WorkflowsRouterOptions; signalStore?: SignalStore; enterprise?: { experiments?: ExperimentStore; ai?: AiSuggestionStore; llm?: LlmClient | null }; wonWorkflow?: { store?: WonWorkflowStore; notifier?: WonWorkflowNotifier } }
   ) {
     this.isSingletonRepo = !repo;
     this.repo = repo || getRepository();
@@ -1301,6 +1321,8 @@ export class CrmApiRouter {
       (!repo ? getDefaultCompanyEmitterStore() : isPostgresEnabled() ? new PostgresCompanyEmitterStore() : new MemoryCompanyEmitterStore());
     this.mailboxStore = options?.mailboxStore || (!repo ? getDefaultMailboxStore() : new MemoryMailboxStore());
     this.mailboxFetch = options?.mailboxFetch || ((input, init) => fetch(input, init));
+    this.hubspotActivityStore = options?.hubspotImport?.store || (!repo ? getDefaultHubSpotActivityStore() : new MemoryHubSpotActivityStore());
+    this.hubspotFetch = options?.hubspotImport?.fetch || ((input, init) => fetch(input, init));
     this.marketingOptions = options?.marketing || {};
     this.marketingStore = this.marketingOptions.store || (!repo ? getDefaultMarketingStore() : new MemoryMarketingStore());
     this.workflowOptions = options?.workflows || {};
@@ -16970,6 +16992,119 @@ export class CrmApiRouter {
       }
 
       // ======================================================================
+      // HISTÓRICO DO HUBSPOT (paridade, item 1)
+      //   GET  /api/migration/hubspot/activities          -> token configurado?, contagens e cursores (admin)
+      //   POST /api/migration/hubspot/activities          -> { kind, maxPages?, dryRun?, restart? } importa um lote (admin)
+      //   GET  /api/hubspot-history?contactId=|companyId=|dealId=  -> histórico importado da ficha (carteira)
+      // ======================================================================
+      if (cleanPath === '/api/migration/hubspot/activities') {
+        const actor = resolveAnalyticsActor(this.repo, query, ctx);
+        if ('status' in actor) return actor;
+        if (!actor.isAdmin) return { status: 403, body: { error: 'Só administradores importam o histórico do HubSpot.' } };
+        const store = this.hubspotActivityStore;
+        const token = hubspotImportToken();
+        if (method === 'GET') {
+          const cursors: Record<string, unknown> = {};
+          for (const k of [...HUBSPOT_ACTIVITY_KINDS, 'EMAIL']) cursors[k] = await store.getCursor(k);
+          return { status: 200, body: { data: { tokenConfigured: !!token, counts: await store.countByKind(), cursors } } };
+        }
+        if (method !== 'POST') return { status: 405, body: { error: 'Método não permitido.' } };
+        if (!token) return { status: 503, body: { error: 'Token do HubSpot não configurado (HUBSPOT_PRIVATE_APP_TOKEN).', code: 'HUBSPOT_TOKEN_MISSING' } };
+        const kind = String(body.kind || '').toUpperCase();
+        if (![...HUBSPOT_ACTIVITY_KINDS, 'EMAIL'].includes(kind)) return { status: 400, body: { error: 'kind deve ser CALL, NOTE, MEETING, TASK ou EMAIL.' } };
+        const maxPages = Math.max(1, Math.min(Number(body.maxPages) || 20, 200));
+        const dryRun = body.dryRun === true;
+        const restart = body.restart === true;
+        const client = makeHubSpotClient(token, this.hubspotFetch);
+        const { resolver, prefetch } = makeIdResolver(
+          { contacts: this.repo.listContacts(), companies: this.repo.listCompanies(), deals: this.repo.listDeals() },
+          client
+        );
+        try {
+          if (!this.hubspotOwnerCache) {
+            this.hubspotOwnerCache = new Map(
+              (await client.owners()).map((o) => [o.id, { name: `${o.firstName} ${o.lastName}`.trim() || o.email, email: o.email.toLowerCase() }])
+            );
+          }
+          const owners = this.hubspotOwnerCache;
+          const object = HUBSPOT_OBJECT_OF[kind as HubSpotActivityKind | 'EMAIL'];
+          if (kind === 'EMAIL') {
+            const saved = restart ? null : await store.getCursor('EMAIL');
+            if (saved?.done && !restart) return { status: 200, body: { data: { kind, done: true, pages: 0, read: 0, imported: 0 } } };
+            let first = true;
+            let lastNext: string | null = saved?.after || null;
+            const r = await importHubSpotEmailHistory({
+              store: this.mailboxStore,
+              ids: resolver,
+              maxPages,
+              dryRun,
+              fetchPage: async (after) => {
+                const page = await client.page(object, [...HUBSPOT_EMAIL_PROPERTIES], first ? saved?.after || null : after);
+                first = false;
+                await prefetch(page.results);
+                lastNext = page.nextAfter;
+                return page;
+              },
+            });
+            if (!dryRun) {
+              await store.saveCursor({
+                kind: 'EMAIL',
+                after: lastNext,
+                done: !lastNext,
+                read: (saved?.read || 0) + r.read,
+                imported: (saved?.imported || 0) + r.imported,
+                skipped: (saved?.skipped || 0) + r.skippedUnlinked + r.skippedNeverLog + r.invalid,
+                updatedAt: new Date().toISOString(),
+              });
+            }
+            return { status: 200, body: { data: { kind, ...r, done: !lastNext, dryRun } } };
+          }
+          const k = kind as HubSpotActivityKind;
+          const r = await importHubSpotActivityBatch({
+            kind: k,
+            store,
+            ids: resolver,
+            owner: (id) => owners.get(id) || null,
+            maxPages,
+            dryRun,
+            restart,
+            fetchPage: async (after) => {
+              const page = await client.page(object, HUBSPOT_ACTIVITY_PROPERTIES[k], after);
+              await prefetch(page.results);
+              return page;
+            },
+          });
+          return { status: 200, body: { data: r } };
+        } catch (e) {
+          if (e instanceof HubSpotApiError) {
+            const msg =
+              e.status === 401 || e.status === 403
+                ? 'O HubSpot recusou o token (verifique os escopos de leitura do app privado).'
+                : e.status === 429
+                  ? 'Limite de chamadas do HubSpot atingido. Tente de novo em alguns segundos; o progresso fica salvo.'
+                  : `Erro do HubSpot (${e.status}).`;
+            return { status: 502, body: { error: msg, code: 'HUBSPOT_API_ERROR', hubspotStatus: e.status } };
+          }
+          throw e;
+        }
+      }
+
+      if (cleanPath === '/api/hubspot-history' && method === 'GET') {
+        const ref = {
+          contactId: query.contactId ? String(query.contactId) : undefined,
+          companyId: query.companyId ? String(query.companyId) : undefined,
+          dealId: query.dealId ? String(query.dealId) : undefined,
+        };
+        const guard = this.crmActivityRowGuard(query, ctx, ref);
+        if (!guard.ok) return { status: guard.status, body: guard.body };
+        if (!ref.contactId && !ref.companyId && !ref.dealId) return { status: 400, body: { error: 'Informe contactId, companyId ou dealId.' } };
+        const rows = (await this.hubspotActivityStore.listForRecord(ref, Math.min(Number(query.limit) || 200, 500))).filter((r) =>
+          guard.canSee({ contactId: r.contactId, companyId: r.companyId, dealId: r.dealId } as never)
+        );
+        return { status: 200, body: { data: rows, total: rows.length }, headers: this.noStoreHeaders() };
+      }
+
+      // ======================================================================
       // CHAMADAS E REUNIÕES (/api/activities?type=CALL|MEETING) — paridade HubSpot
       // Mesma regra de carteira da linha do tempo (crmActivityRowGuard).
       // ======================================================================
@@ -16980,7 +17115,33 @@ export class CrmApiRouter {
         const day = /^\d{4}-\d{2}-\d{2}$/;
         const from = day.test(String(query.from || '')) ? String(query.from) : undefined;
         const to = day.test(String(query.to || '')) ? String(query.to) : undefined;
-        const visible = this.repo.listTimelineEvents({ type }).filter((ev) => guard.canSee(ev));
+        const imported: HubSpotActivityRow[] = await this.hubspotActivityStore
+          .listByKind(type, {
+            fromIso: from ? new Date(`${from}T00:00:00-03:00`).toISOString() : undefined,
+            toIso: to ? new Date(`${to}T23:59:59.999-03:00`).toISOString() : undefined,
+          }, 20000)
+          .catch(() => []);
+        const importedAsEvents = imported.map((r) => ({
+          id: r.id,
+          type: r.kind,
+          title: r.title,
+          body: r.body || null,
+          metadata: {
+            ...r.metadata,
+            outcome: r.outcome || undefined,
+            durationMin: r.durationMin ?? undefined,
+            hostName: r.ownerName,
+            mailboxOwner: r.ownerEmail,
+            startAt: new Date(Date.parse(r.occurredAt) - 3 * 3600_000).toISOString().slice(0, 19),
+            endAt: typeof r.metadata.endAt === 'string' ? new Date(Date.parse(r.metadata.endAt as string) - 3 * 3600_000).toISOString().slice(0, 19) : undefined,
+          },
+          contactId: r.contactId,
+          companyId: r.companyId,
+          dealId: r.dealId,
+          actor: r.ownerEmail || r.ownerName || 'HubSpot',
+          createdAt: r.occurredAt,
+        })) as unknown as TimelineEvent[];
+        const visible = [...this.repo.listTimelineEvents({ type }), ...importedAsEvents].filter((ev) => guard.canSee(ev));
         const rows = filterActivities(visible, {
           type,
           from,

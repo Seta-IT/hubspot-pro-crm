@@ -256,10 +256,24 @@ export function monthGroupKey(iso: string): { key: string; label: string } {
 
 const TASK_PRIORITY_LABEL: Record<string, string> = { HIGH: 'Alta', MEDIUM: 'Média', LOW: 'Baixa', NONE: 'Sem prioridade' };
 
+export type HubSpotHistoryLike = {
+  id: string;
+  kind: string;
+  title?: string;
+  body?: string;
+  outcome?: string;
+  status?: string;
+  durationMin?: number | null;
+  ownerName?: string;
+  occurredAt: string;
+};
+
 export function toActivityItems(input: {
   timeline?: TimelineEventLike[] | null;
   tasks?: TaskLike[] | null;
   emails?: EmailLike[] | null;
+  /** Histórico importado do HubSpot (GET /api/hubspot-history). */
+  history?: HubSpotHistoryLike[] | null;
   now?: Date;
 }): ActivityItem[] {
   const now = input.now || new Date();
@@ -296,6 +310,21 @@ export function toActivityItems(input: {
       at: due || t.createdAt,
       overdue,
       meta: `${done ? 'Concluída' : overdue ? 'Vencida' : 'Aberta'}${t.priority ? ` · Prioridade ${TASK_PRIORITY_LABEL[String(t.priority)] || t.priority}` : ''}`,
+    });
+  }
+  for (const h of input.history || []) {
+    const kind = KIND_BY_TYPE[String(h.kind || '').toUpperCase()] || 'OTHER';
+    const bits = [h.outcome, h.status, h.durationMin ? `${h.durationMin} min` : '', 'Importado do HubSpot'].filter(Boolean);
+    items.push({
+      id: `hs:${h.id}`,
+      kind,
+      sourceType: String(h.kind || ''),
+      title: String(h.title || ''),
+      body: String(h.body || ''),
+      actor: String(h.ownerName || ''),
+      at: h.occurredAt,
+      overdue: false,
+      meta: bits.join(' · '),
     });
   }
   for (const ev of input.timeline || []) {

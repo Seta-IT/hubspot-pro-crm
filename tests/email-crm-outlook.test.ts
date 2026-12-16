@@ -545,9 +545,14 @@ describe('Encaixe da importacao do historico de e-mails do HubSpot (sem rodar)',
     assert.equal(r2.duplicates, 1);
     assert.equal(store.messages.length, 1);
   });
-  it('nao esta ligado a nenhuma rota', () => {
+  it('so e chamado pela importacao do historico (admin + token do HubSpot), paridade item 1 de 16/12', () => {
     const router = readFileSync(join(process.cwd(), 'src/api/router.ts'), 'utf8');
-    assert.ok(!router.includes('hubspot-email-history'));
+    const uses = router.split('importHubSpotEmailHistory(').length - 1;
+    assert.equal(uses, 1);
+    const at = router.indexOf('importHubSpotEmailHistory(');
+    const block = router.slice(router.lastIndexOf("cleanPath === '/api/migration/hubspot/activities'", at), at);
+    assert.ok(block.includes('actor.isAdmin'));
+    assert.ok(block.includes('hubspotImportToken()'));
   });
 });
 

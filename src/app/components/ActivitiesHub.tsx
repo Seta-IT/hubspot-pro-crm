@@ -241,7 +241,7 @@ function ActivityIndex({ type, onOpenContact }: { type: 'CALL' | 'MEETING'; onOp
                   <td className="py-2 pr-3 max-w-xs">
                     <div className="font-medium text-slate-900">{r.title}</div>
                     {r.body ? <div className="text-[10px] text-slate-500 line-clamp-2">{r.body}</div> : null}
-                    {r.source === 'OUTLOOK_CALENDAR' ? <span className="text-[10px] text-[#0091ae]">Agenda do Outlook</span> : null}
+                    {r.source === 'OUTLOOK_CALENDAR' ? <span className="text-[10px] text-[#0091ae]">Agenda do Outlook</span> : r.source === 'HUBSPOT_IMPORT' ? <span className="text-[10px] text-[#ff7a59]">Importado do HubSpot</span> : null}
                     {r.location ? <div className="text-[10px] text-slate-500">{r.location}</div> : null}
                   </td>
                   <td className="py-2 pr-3">
