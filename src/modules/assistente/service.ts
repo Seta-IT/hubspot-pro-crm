@@ -28,7 +28,7 @@ import { signActionToken, verifyActionToken } from './confirmation';
 import { rotearPergunta, hojeIso } from './roteador';
 import { resumoConhecimentoParaPrompt } from './conhecimento';
 import { exemplosDialogoParaPrompt } from './treinamento';
-import { avancarFluxo, fluxoSchema, respostaCurtaDeCampo, selecaoSchema, textoMemoriaSugestao, type SaidaFluxo } from './fluxo-proposta';
+import { avancarFluxo, completarEntregaDaConversa, fluxoSchema, respostaCurtaDeCampo, respostaDeEntrega, selecaoSchema, textoMemoriaSugestao, type SaidaFluxo } from './fluxo-proposta';
 import { RESPOSTA_LICAO_CNPJS, RESPOSTA_LICAO_SEGREDO, blocoMemoriasParaPrompt, detectarLicao, respostaLicaoGravada, selecionarMemorias } from './memoria';
 import type { MemoriaAprendida, RegraAcessorio, TipoMemoria } from './conversas-store';
 import { PERGUNTA_QUAL_REGISTRO, marcaContexto, registroEmContexto, rotaDoContexto, termoGenerico, type RegistroContexto } from './contexto';
@@ -270,9 +270,11 @@ export async function handleChat(rawBody: unknown, deps: AssistenteDeps): Promis
     // Pedido de proposta nova com dados: vai ao modelo (que monta o rascunho), nunca vira consulta.
     // t195u: resposta curta a uma pergunta do rascunho ("boleto", "IGP-M", "sim") também nunca
     // vira consulta (antes "boleto" abria "Consultar faturas").
-    const respostaDoRascunho = !!anterior && anterior.papel === 'assistente' && respostaCurtaDeCampo(last.texto) &&
-      anterior.texto.trim() !== PERGUNTA_QUAL_REGISTRO &&
-      (ehPerguntaFluxoProposta(anterior.texto) || /forma de pagamento|reajuste|prazo do contrato|rascunho/i.test(anterior.texto));
+    const respostaDoRascunho = !!anterior && anterior.papel === 'assistente' && (
+      (respostaCurtaDeCampo(last.texto) &&
+        anterior.texto.trim() !== PERGUNTA_QUAL_REGISTRO &&
+        (ehPerguntaFluxoProposta(anterior.texto) || /forma de pagamento|reajuste|prazo do contrato|rascunho/i.test(anterior.texto))) ||
+      respostaDeEntrega(last.texto, anterior.texto));
     rota = pedidoNovaProposta(last.texto) || respostaDoRascunho ? null : rotearPergunta(textoRota, { agora: deps.now(), respondendoPergunta, contexto });
   } catch {
     rota = null;
@@ -380,6 +382,7 @@ async function proporAcao(nome: string, rawArgs: unknown, textoModelo: string, d
     const tipoConversa = tipoPropostaDaConversa(mensagens);
     if (tipoConversa) cleaned.tipo_proposta = tipoConversa;
   }
+  if (tool.name === 'criar_rascunho_proposta') completarEntregaDaConversa(cleaned, mensagens);
   const args = tool.coagir ? tool.coagir(cleaned) : cleaned;
   if (tool.faltando && tool.disponivel(deps.user)) {
     const pergunta = tool.faltando(args);

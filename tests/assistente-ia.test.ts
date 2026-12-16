@@ -542,6 +542,8 @@ describe('assistente — fluxo da proposta (A3C cloud, 36 meses)', () => {
   ];
   const PEDIDO = 'gere uma proposta locaçao de 36 meses para A3C cloud de 3 servidores dell r640 com 256Gb de ram e 3 SSDs de 2tb cada';
   const ITENS = [{ descricao: 'Servidor Dell R640, 256 GB RAM, 3 SSD 2 TB', quantidade: 3, tipo: 'locacao' }];
+  // Frete e prazo de entrega já respondidos ("ok" = padrão); a pergunta em si tem teste próprio.
+  const ENTREGA = { frete_a_definir: true, prazo_entrega_padrao: true };
   // Busca do servidor e literal (como a rota real): "A3C cloud" nao acha nada; sem search devolve tudo.
   const companiesRoute = (r: ApiCallRequest) => {
     const q = new URL(`http://x${r.path}`).searchParams.get('search');
@@ -567,7 +569,7 @@ describe('assistente — fluxo da proposta (A3C cloud, 36 meses)', () => {
 
   it('turno 1: proposta com 2 empresas possíveis pergunta qual, sem gravar nada', async () => {
     const { api, calls } = fakeApi({ 'GET /api/companies': companiesRoute });
-    const llm = fakeLlm({ toolCalls: [{ name: 'criar_rascunho_proposta', args: { cliente: 'A3C cloud', prazo_meses: 36, itens: ITENS } }] });
+    const llm = fakeLlm({ toolCalls: [{ name: 'criar_rascunho_proposta', args: { cliente: 'A3C cloud', prazo_meses: 36, itens: ITENS, ...ENTREGA } }] });
     const r = await handleChat({ mensagens: [{ papel: 'usuario', texto: PEDIDO }] }, deps({ api, llm }));
     assert.equal(r.body.tipo, 'texto');
     assert.match(String(r.body.texto), /Encontrei 2 empresas/);
@@ -582,7 +584,7 @@ describe('assistente — fluxo da proposta (A3C cloud, 36 meses)', () => {
       'GET /api/companies': companiesRoute,
       'POST /api/erp/proposals': (r) => ({ status: 201, body: { data: { id: 'prop-9', code: '2001', ...r.body } } }),
     });
-    const llm = fakeLlm({ toolCalls: [{ name: 'criar_rascunho_proposta', args: { cliente: 'A3CLOUD.IT LTDA', prazo_meses: '36', itens: ITENS } }] });
+    const llm = fakeLlm({ toolCalls: [{ name: 'criar_rascunho_proposta', args: { cliente: 'A3CLOUD.IT LTDA', prazo_meses: '36', itens: ITENS, ...ENTREGA } }] });
     const d = deps({ api, llm });
     const historico = [
       { papel: 'usuario' as const, texto: PEDIDO },
@@ -613,7 +615,7 @@ describe('assistente — fluxo da proposta (A3C cloud, 36 meses)', () => {
 
   it('uma empresa só: o cartão sai direto no primeiro turno', async () => {
     const { api } = fakeApi({ 'GET /api/companies': (r) => ({ status: 200, body: { data: r.path.includes('search') ? [] : [A3[0], A3[2]] } }) });
-    const llm = fakeLlm({ toolCalls: [{ name: 'criar_rascunho_proposta', args: { cliente: 'A3C cloud', prazo_meses: 36, itens: ITENS } }] });
+    const llm = fakeLlm({ toolCalls: [{ name: 'criar_rascunho_proposta', args: { cliente: 'A3C cloud', prazo_meses: 36, itens: ITENS, ...ENTREGA } }] });
     const r = await handleChat({ mensagens: [{ papel: 'usuario', texto: PEDIDO }] }, deps({ api, llm }));
     assert.equal(r.body.tipo, 'proposta');
     assert.match((r.body.proposta as any).linhas.join('\n'), /A3CLOUD\.IT LTDA/);
