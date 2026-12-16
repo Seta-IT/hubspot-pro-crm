@@ -453,6 +453,16 @@ export const HUBSPOT_NAV_ITEMS: HubspotNavItem[] = [
     screenKey: 'erp:ORCAMENTOS:ORC_SPARE_PARTS',
   },
   {
+    id: 'quotes-lpu',
+    label: 'LPU (preços médios)',
+    category: 'RECEITA',
+    icon: 'quotes',
+    module: 'erp',
+    permissionKey: 'erp.orcamentos_propostas',
+    target: { type: 'erp', section: 'ORCAMENTOS', subId: 'ORC_LPU' },
+    screenKey: 'erp:ORCAMENTOS:ORC_LPU',
+  },
+  {
     id: 'quotes-aux',
     label: 'Opções auxiliares de orçamentos',
     category: 'RECEITA',
