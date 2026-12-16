@@ -45,6 +45,22 @@ export interface Resp {
   body: Record<string, unknown>;
 }
 
+/**
+ * POST do painel só da própria origem. Atrás do proxy do Cloud Run a URL da requisição traz o
+ * host interno, então vale também a origem pública do STI-hub (STI_HUB_PUBLIC_ORIGIN).
+ */
+export function origemPermitida(origin: string | null, origemDaRequisicao: string, env: Record<string, string | undefined> = process.env): boolean {
+  if (!origin) return false;
+  const permitidas = new Set<string>([origemDaRequisicao]);
+  try {
+    const pub = String(env.STI_HUB_PUBLIC_ORIGIN || '').trim();
+    if (pub) permitidas.add(new URL(pub).origin);
+  } catch {
+    /* env inválido: só a origem da requisição */
+  }
+  return permitidas.has(origin);
+}
+
 const err = (status: number, code: string, error: string): Resp => ({ status, body: { error, code } });
 const ok = (status: number, r: { status: number }) => r.status >= 200 && r.status < 300;
 const idOk = (v: unknown) => typeof v === 'string' && /^[A-Za-z0-9_.:-]{1,120}$/.test(v);
@@ -76,7 +92,7 @@ function contatoDto(c: any) {
 const empresaDto = (e: any): EmpresaLite | null => (e && e.id ? { id: String(e.id), name: String(e.name || ''), domain: e.domain ?? null, cnpj: e.cnpj ?? null } : null);
 
 function valorProposta(p: any): number | null {
-  for (const k of ['totalValue', 'grandTotal', 'total', 'tcv', 'totalAmount']) {
+  for (const k of ['totalContractValue', 'totalValue', 'grandTotal', 'total', 'tcv', 'totalAmount']) {
     const v = Number(p?.[k]);
     if (Number.isFinite(v) && v > 0) return v;
   }
