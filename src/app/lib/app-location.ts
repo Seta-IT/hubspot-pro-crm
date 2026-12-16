@@ -89,6 +89,9 @@ const EXTRA_APP_TELAS = new Set<string>([
   COMPANY_RECORD_TELA,
   'CRM_TASKS',
   'CRM_FORECAST',
+  'CRM_CALLS',
+  'CRM_MEETINGS',
+  'CRM_CALENDAR',
   'CRM_MARKETING',
   'CRM_AUTOMATIONS',
   'CRM_DATA_HEALTH',
@@ -128,7 +131,7 @@ export type AppliedAppNav =
       kind: 'crm';
       module: string;
       contactsSub?: 'CONTACTS' | 'COMPANIES' | 'TASKS';
-      overviewSub?: 'HOME' | 'FORECAST';
+      overviewSub?: 'HOME' | 'FORECAST' | 'CALLS' | 'MEETINGS' | 'CALENDAR';
       contactRecordId?: string;
       companyRecordId?: string;
       marketingSub?: string;
@@ -241,7 +244,10 @@ export function locationFromNav(nav: AppNavSnapshot): AppLocationRoute | null {
           : 'CHAMADOS_OVERVIEW';
     return { tela };
   }
-  if (nav.module === 'OVERVIEW_AI') return { tela: nav.overviewSub === 'FORECAST' ? 'CRM_FORECAST' : 'CRM_OVERVIEW' };
+  if (nav.module === 'OVERVIEW_AI') {
+    const sub = nav.overviewSub || 'HOME';
+    return { tela: sub === 'HOME' ? 'CRM_OVERVIEW' : `CRM_${sub}` };
+  }
   if (nav.module === 'DEALS_KANBAN') return { tela: 'CRM_DEALS' };
   if (nav.module === 'CONTACTS_COMPANIES') {
     const contato = sanitizeContactRecordId(nav.contactRecordId || undefined);
@@ -274,6 +280,9 @@ export function appliedNavFromLocation(route: AppLocationRoute): AppliedAppNav |
   }
   if (tela === 'CRM_OVERVIEW') return { kind: 'crm', module: 'OVERVIEW_AI', overviewSub: 'HOME' };
   if (tela === 'CRM_FORECAST') return { kind: 'crm', module: 'OVERVIEW_AI', overviewSub: 'FORECAST' };
+  if (tela === 'CRM_CALLS') return { kind: 'crm', module: 'OVERVIEW_AI', overviewSub: 'CALLS' };
+  if (tela === 'CRM_MEETINGS') return { kind: 'crm', module: 'OVERVIEW_AI', overviewSub: 'MEETINGS' };
+  if (tela === 'CRM_CALENDAR') return { kind: 'crm', module: 'OVERVIEW_AI', overviewSub: 'CALENDAR' };
   if (tela === 'CRM_DEALS') return { kind: 'crm', module: 'DEALS_KANBAN' };
   if (tela === 'CRM_CONTACTS') return { kind: 'crm', module: 'CONTACTS_COMPANIES', contactsSub: 'CONTACTS' };
   if (tela === CONTACT_RECORD_TELA) {

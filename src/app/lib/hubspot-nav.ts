@@ -55,6 +55,9 @@ export type NavIconId =
   | 'forms'
   | 'workflow'
   | 'forecast'
+  | 'calls'
+  | 'meetings'
+  | 'calendar'
   | 'health'
   | 'settings'
   | 'tickets'
@@ -95,7 +98,7 @@ export type NavTarget =
       module: CrmModuleId;
       contactsSub?: 'CONTACTS' | 'COMPANIES' | 'TASKS';
       /** Início (padrão) ou Previsão (metas e categorias de previsão). */
-      overviewSub?: 'HOME' | 'FORECAST';
+      overviewSub?: 'HOME' | 'FORECAST' | 'CALLS' | 'MEETINGS' | 'CALENDAR';
       marketingSub?: MarketingHubSubView;
       dataHealthScope?: 'CRM' | 'ERP';
       adminSubView?: AdminSubView;
@@ -156,7 +159,7 @@ export interface NavAccessContext {
 export interface CurrentNavLocation {
   module: string;
   contactsSub?: 'CONTACTS' | 'COMPANIES' | 'TASKS';
-  overviewSub?: 'HOME' | 'FORECAST';
+  overviewSub?: 'HOME' | 'FORECAST' | 'CALLS' | 'MEETINGS' | 'CALENDAR';
   marketingSub?: MarketingHubSubView;
   dataHealthScope?: 'CRM' | 'ERP';
   erpSection?: string;
@@ -191,8 +194,6 @@ export const SETTINGS_GROUPS: Array<{ id: SettingsGroupId; label: string }> = [
 
 /** Itens do HubSpot sem tela equivalente no sti-hub — não aparecem no menu. */
 export const HUBSPOT_OMITTED_ITEMS: Array<{ category: string; label: string; reason: string }> = [
-  { category: 'CRM', label: 'Chamadas', reason: 'Não há tela de chamadas no sti-hub.' },
-  { category: 'CRM', label: 'Reuniões', reason: 'Não há tela de reuniões no sti-hub.' },
   { category: 'CRM', label: 'Caixa de entrada', reason: 'Não há inbox operacional; as caixas Outlook ficam em Configurações.' },
   { category: 'CRM', label: 'Snippets', reason: 'Não há tela de snippets.' },
   { category: 'CRM', label: 'Manuais de atividades', reason: 'Não há tela de manuais de atividades.' },
@@ -203,7 +204,6 @@ export const HUBSPOT_OMITTED_ITEMS: Array<{ category: string; label: string; rea
   { category: 'Marketing', label: 'Pontuação de leads', reason: 'A tela existente já está em Segmentos (Segmentos & Lead Scoring).' },
   { category: 'Marketing', label: 'Análise de marketing', reason: 'A análise existente já está em Campanhas & ROI.' },
   { category: 'Conteúdo', label: 'Conteúdo (categoria)', reason: 'Não há módulo de conteúdo / CMS.' },
-  { category: 'Vendas', label: 'Calendar', reason: 'Não há calendário de vendas.' },
   { category: 'Vendas', label: 'Agendador de reuniões', reason: 'Não há agendador de reuniões.' },
   { category: 'Vendas', label: 'Atividades', reason: 'A tela equivalente já está em Tarefas.' },
   { category: 'Vendas', label: 'Documentos', reason: 'A aba Documentos do compositor permanece bloqueada; não há tela.' },
@@ -363,6 +363,37 @@ export const HUBSPOT_NAV_ITEMS: HubspotNavItem[] = [
     permissionKey: 'crm.marketing_lists_scoring_forms',
     target: { type: 'crm', module: 'MARKETING_FORMS', marketingSub: 'FORMS_LANDING_PAGES' },
     screenKey: 'crm:MARKETING_FORMS:FORMS_LANDING_PAGES',
+  },
+  {
+    id: 'calls',
+    label: 'Chamadas',
+    category: 'CRM',
+    icon: 'calls',
+    module: 'crm',
+    permissionKey: 'crm.contacts',
+    target: { type: 'crm', module: 'OVERVIEW_AI', overviewSub: 'CALLS' },
+    screenKey: 'crm:OVERVIEW_AI:CALLS',
+  },
+  {
+    id: 'meetings',
+    label: 'Reuniões',
+    category: 'CRM',
+    icon: 'meetings',
+    module: 'crm',
+    permissionKey: 'crm.contacts',
+    target: { type: 'crm', module: 'OVERVIEW_AI', overviewSub: 'MEETINGS' },
+    screenKey: 'crm:OVERVIEW_AI:MEETINGS',
+  },
+  {
+    id: 'calendar',
+    label: 'Calendário',
+    category: 'VENDAS',
+    icon: 'calendar',
+    railGroup: 'VENDAS',
+    module: 'crm',
+    permissionKey: 'crm.contacts',
+    target: { type: 'crm', module: 'OVERVIEW_AI', overviewSub: 'CALENDAR' },
+    screenKey: 'crm:OVERVIEW_AI:CALENDAR',
   },
   {
     id: 'forecast',

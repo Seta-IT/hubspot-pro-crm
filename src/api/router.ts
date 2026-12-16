@@ -1,4 +1,5 @@
 import { findSalesForProposal, proposalHasSale, proposalHasSaleBody } from '../modules/erp/proposal-sale-lock';
+import { filterActivities, activityOutcome, activityDurationMin, outcomeSummary } from '../modules/activities/activity-index';
 import { DuplicatesIndex, type DuplicateLists } from '../modules/data-health/duplicates-index';
 import {
   dataHealthBlockLimit,
@@ -16966,6 +16967,62 @@ export class CrmApiRouter {
           }
           return { status: 200, body: { data: this.migrationChecklist } };
         }
+      }
+
+      // ======================================================================
+      // CHAMADAS E REUNIÕES (/api/activities?type=CALL|MEETING) — paridade HubSpot
+      // Mesma regra de carteira da linha do tempo (crmActivityRowGuard).
+      // ======================================================================
+      if (cleanPath === '/api/activities' && method === 'GET') {
+        const guard = this.crmActivityRowGuard(query, ctx, {});
+        if (!guard.ok) return { status: guard.status, body: guard.body };
+        const type = String(query.type || 'CALL').toUpperCase() === 'MEETING' ? 'MEETING' : 'CALL';
+        const day = /^\d{4}-\d{2}-\d{2}$/;
+        const from = day.test(String(query.from || '')) ? String(query.from) : undefined;
+        const to = day.test(String(query.to || '')) ? String(query.to) : undefined;
+        const visible = this.repo.listTimelineEvents({ type }).filter((ev) => guard.canSee(ev));
+        const rows = filterActivities(visible, {
+          type,
+          from,
+          to,
+          search: String(query.search || ''),
+          outcome: String(query.outcome || ''),
+          mineOf: query.mine === '1' && guard.actor ? { email: guard.actor.email, name: guard.actor.name } : null,
+        });
+        const limit = Math.min(Math.max(Number(query.limit) || 50, 1), 1000);
+        const offset = Math.max(Number(query.offset) || 0, 0);
+        const contacts = new Map(this.repo.listContacts().map((c) => [c.id, c]));
+        const companies = new Map(this.repo.listCompanies().map((c) => [c.id, c.name]));
+        const deals = new Map(this.repo.listDeals().map((d) => [d.id, d.title]));
+        const page = rows.slice(offset, offset + limit).map((e) => {
+          const c = e.contactId ? contacts.get(e.contactId) : null;
+          const m = (e.metadata || {}) as Record<string, unknown>;
+          return {
+            id: e.id,
+            type: e.type,
+            title: e.title,
+            body: e.body ? String(e.body).slice(0, 400) : '',
+            when: e.when,
+            endAt: typeof m.endAt === 'string' ? m.endAt.slice(0, 19) : null,
+            outcome: activityOutcome(e),
+            durationMin: activityDurationMin(e),
+            location: typeof m.location === 'string' ? m.location : '',
+            source: typeof m.source === 'string' ? m.source : '',
+            actor: e.actor,
+            hostName: typeof m.hostName === 'string' ? m.hostName : '',
+            contactId: e.contactId,
+            contactName: c ? `${c.firstName || ''} ${c.lastName || ''}`.trim() : '',
+            companyId: e.companyId,
+            companyName: e.companyId ? companies.get(e.companyId) || '' : '',
+            dealId: e.dealId,
+            dealName: e.dealId ? deals.get(e.dealId) || '' : '',
+          };
+        });
+        return {
+          status: 200,
+          body: { data: page, total: rows.length, outcomes: outcomeSummary(rows) },
+          headers: this.noStoreHeaders(),
+        };
       }
 
       // ======================================================================

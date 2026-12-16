@@ -22,6 +22,7 @@ import {
 
 import OverviewAiCopilotTab from './components/OverviewAiCopilotTab';
 import ForecastTab from './components/ForecastTab';
+import ActivitiesHub from './components/ActivitiesHub';
 import DealsKanbanTab, { EnrichedDeal, EnrichedPipeline } from './components/DealsKanbanTab';
 import { formatPipelineDisplayName } from './lib/pipeline-display';
 import ContactRecordPage from './components/contact-record/ContactRecordPage';
@@ -182,7 +183,7 @@ export default function HubSpotProCrmApp() {
   const [prefillProposalDeal, setPrefillProposalDeal] = useState<EnrichedDeal | null>(null);
   const [contactsInitialSubView, setContactsInitialSubView] = useState<'CONTACTS' | 'COMPANIES' | 'TASKS'>('CONTACTS');
   /** Paridade HubSpot (16/12): Início ou Previsão dentro do módulo OVERVIEW_AI. */
-  const [overviewSubView, setOverviewSubView] = useState<'HOME' | 'FORECAST'>('HOME');
+  const [overviewSubView, setOverviewSubView] = useState<'HOME' | 'FORECAST' | 'CALLS' | 'MEETINGS' | 'CALENDAR'>('HOME');
   const [marketingSubView, setMarketingSubView] = useState<MarketingHubSubView>('CAMPAIGNS_ROI');
   const [marketingEmailsCount, setMarketingEmailsCount] = useState<number>(0);
   const [dataHealthScope, setDataHealthScope] = useState<'CRM' | 'ERP'>('CRM');
@@ -1516,7 +1517,7 @@ export default function HubSpotProCrmApp() {
       setContactsInitialSubView(applied.contactsSub);
       setContactsNavTrigger((n) => n + 1);
     }
-    if (applied.module === 'OVERVIEW_AI') setOverviewSubView(applied.overviewSub === 'FORECAST' ? 'FORECAST' : 'HOME');
+    if (applied.module === 'OVERVIEW_AI') setOverviewSubView(applied.overviewSub || 'HOME');
     setContactRecordId(applied.contactRecordId || null);
     setCompanyRecordId(applied.companyRecordId || null);
     if (applied.marketingSub) {
@@ -1706,7 +1707,7 @@ export default function HubSpotProCrmApp() {
         return;
       }
       if (target.type !== 'crm') return;
-      if (target.module === 'OVERVIEW_AI') setOverviewSubView(target.overviewSub === 'FORECAST' ? 'FORECAST' : 'HOME');
+      if (target.module === 'OVERVIEW_AI') setOverviewSubView(target.overviewSub || 'HOME');
       if (target.contactsSub) {
         setContactsInitialSubView(target.contactsSub);
         setContactsNavTrigger((n) => n + 1);
@@ -2952,7 +2953,15 @@ export default function HubSpotProCrmApp() {
                     onShowToast={showToast}
                   />
                 )}
-                {activeModule === 'OVERVIEW_AI' && overviewSubView !== 'FORECAST' && (
+                {activeModule === 'OVERVIEW_AI' && (overviewSubView === 'CALLS' || overviewSubView === 'MEETINGS' || overviewSubView === 'CALENDAR') && (
+                  <ActivitiesHub
+                    view={overviewSubView}
+                    onChangeView={(v) => setOverviewSubView(v)}
+                    onOpenContact={openContactRecord}
+                    onShowToast={showToast}
+                  />
+                )}
+                {activeModule === 'OVERVIEW_AI' && overviewSubView === 'HOME' && (
                   <OverviewAiCopilotTab
                     report={aiReport}
                     userName={activeRbacUser?.name || undefined}
