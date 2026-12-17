@@ -106,7 +106,8 @@ function toResendAttachments(list: ClientMailAttachment[] | undefined): Array<Re
       if (a.contentId) row.content_id = a.contentId;
       return row;
     })
-    .filter((a) => a.content && a.content.length <= 1_800_000);
+    // ~2,6 MB por arquivo (teto dos anexos do usuário é 2,5 MB); acima disso o Graph também recusaria.
+    .filter((a) => a.content && a.content.length <= 3_500_000);
   return out.length ? out : undefined;
 }
 

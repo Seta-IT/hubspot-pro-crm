@@ -549,6 +549,9 @@ import { presentContactEmail } from '../modules/data-health/invented-contact-ema
 import { isClosedDealCard, isClosedPipelineEntryBlocked, isSystemClosedDealCard } from '../modules/deals/unified-pipelines';
 import { canSeeRecordInScope, isMailboxScopeRestricted, isOwnedBy, getAccessToken, handleMailboxRoute, isMailboxRoute, newMailboxSendLimiter, userFacingClientSendFailure } from './mailbox-routes';
 import { deliverClientEmail, publicClientEmailRelay } from '../modules/email/deliver-client-email';
+import { parseMailboxAttachments } from '../modules/email/mailbox-attachments';
+import { getDefaultSentAttachmentStore, MemorySentAttachmentStore, type SentAttachmentMeta, type SentAttachmentStore } from '../modules/email/sent-attachments-store';
+import { handleSentAttachmentRoute, isSentAttachmentRoute, sentAttachmentSummary } from './sent-attachments-routes';
 import { presentContactCustomProperties, toCompanyCadastro } from '../modules/crm-access/carteira';
 import { buildServiceOrderFromProposal, normalizeServiceOrderItems, serviceOrderItemsTotal } from '../modules/erp/service-order-items';
 import {
@@ -1302,6 +1305,8 @@ export class CrmApiRouter {
 
   /** E-mail individual do CRM (caixa Outlook do usuario): tabelas proprias, fora do crm_state_v1. */
   private readonly mailboxStore: MailboxStore;
+  /** Arquivos que o usuário anexou nos e-mails enviados (tabela própria, ligada ao registro). */
+  private readonly sentAttachmentStore: SentAttachmentStore;
   private readonly hubspotActivityStore: HubSpotActivityStore;
   private readonly hubspotFetch: HubSpotFetch;
   private hubspotOwnerCache: Map<string, { name: string; email: string }> | null = null;
@@ -1316,7 +1321,7 @@ export class CrmApiRouter {
 
   constructor(
     repo?: CrmRepository,
-    options?: { certificateStore?: CertificateStore; companyEmitterStore?: CompanyEmitterStore; sefaz?: SefazRouterOptions; mailboxStore?: MailboxStore; mailboxFetch?: FetchLike; hubspotImport?: { store?: HubSpotActivityStore; fetch?: HubSpotFetch }; marketing?: MarketingRouterOptions; workflows?: WorkflowsRouterOptions; signalStore?: SignalStore; enterprise?: { experiments?: ExperimentStore; ai?: AiSuggestionStore; llm?: LlmClient | null }; wonWorkflow?: { store?: WonWorkflowStore; notifier?: WonWorkflowNotifier } }
+    options?: { certificateStore?: CertificateStore; companyEmitterStore?: CompanyEmitterStore; sefaz?: SefazRouterOptions; mailboxStore?: MailboxStore; sentAttachmentStore?: SentAttachmentStore; mailboxFetch?: FetchLike; hubspotImport?: { store?: HubSpotActivityStore; fetch?: HubSpotFetch }; marketing?: MarketingRouterOptions; workflows?: WorkflowsRouterOptions; signalStore?: SignalStore; enterprise?: { experiments?: ExperimentStore; ai?: AiSuggestionStore; llm?: LlmClient | null }; wonWorkflow?: { store?: WonWorkflowStore; notifier?: WonWorkflowNotifier } }
   ) {
     this.isSingletonRepo = !repo;
     this.repo = repo || getRepository();
@@ -1328,6 +1333,8 @@ export class CrmApiRouter {
       options?.companyEmitterStore ||
       (!repo ? getDefaultCompanyEmitterStore() : isPostgresEnabled() ? new PostgresCompanyEmitterStore() : new MemoryCompanyEmitterStore());
     this.mailboxStore = options?.mailboxStore || (!repo ? getDefaultMailboxStore() : new MemoryMailboxStore());
+    this.sentAttachmentStore =
+      options?.sentAttachmentStore || (!repo ? getDefaultSentAttachmentStore() : new MemorySentAttachmentStore());
     this.mailboxFetch = options?.mailboxFetch || ((input, init) => fetch(input, init));
     this.hubspotActivityStore = options?.hubspotImport?.store || (!repo ? getDefaultHubSpotActivityStore() : new MemoryHubSpotActivityStore());
     this.hubspotFetch = options?.hubspotImport?.fetch || ((input, init) => fetch(input, init));
@@ -15183,6 +15190,40 @@ export class CrmApiRouter {
           attachedServiceOrder = { id: osDoc.serviceOrder.id, fileName: osDoc.fileName };
         }
 
+        // Arquivos escolhidos pelo usuário (17/12): mesma validação do e-mail do CRM (lista de tipos,
+        // conferência do conteúdo pelo cabeçalho, até 5 arquivos e 2,5 MB somados aos documentos
+        // que o servidor já anexa). Ficam gravados junto do registro só depois do envio aceito.
+        const serverAttachmentsToSend = serverInvoiceAttachments
+          .slice(0, 4)
+          .map((a) => ({
+            filename: String(a.filename || 'anexo').slice(0, 120),
+            contentBase64: String(a.content || ''),
+            contentType: String(a.content_type || 'text/html; charset=utf-8'),
+          }))
+          .filter((a) => a.contentBase64 && a.contentBase64.length <= 1_800_000);
+        const serverAttachmentBytes = serverAttachmentsToSend.reduce(
+          (n, a) => n + Math.floor(a.contentBase64.replace(/=+$/, '').length * 3 / 4),
+          0
+        );
+        const parsedUserAttachments = parseMailboxAttachments(rawMail.userAttachments ?? body.userAttachments, {
+          usedBytes: serverAttachmentBytes,
+        });
+        if (!parsedUserAttachments.ok) {
+          const tooLargeWithServerDocs =
+            parsedUserAttachments.code === 'MAILBOX_ATTACHMENT_TOO_LARGE' && serverAttachmentBytes > 0;
+          return {
+            status: 400,
+            body: {
+              error: tooLargeWithServerDocs
+                ? 'Os arquivos escolhidos, somados aos documentos que o sistema já anexa, passam de 2,5 MB. Tire um arquivo ou desmarque um documento.'
+                : parsedUserAttachments.error,
+              code: parsedUserAttachments.code,
+            },
+          };
+        }
+        const userAttachments = parsedUserAttachments.attachments;
+        const userAttachmentNames = userAttachments.map((a) => a.filename);
+
         const protocol = `STI-MAIL-${Date.now().toString(36).toUpperCase()}`;
         const nowIso = new Date().toISOString();
         const serverHtml = buildEmailHtmlFromText(rawEmailBody);
@@ -15229,14 +15270,14 @@ export class CrmApiRouter {
             subject: rawSubject,
             html: serverHtml,
             text: rawEmailBody,
-            attachments: serverInvoiceAttachments
-              .slice(0, 4)
-              .map((a) => ({
-                filename: String(a.filename || 'anexo').slice(0, 120),
-                contentBase64: String(a.content || ''),
-                contentType: String(a.content_type || 'text/html; charset=utf-8'),
-              }))
-              .filter((a) => a.contentBase64 && a.contentBase64.length <= 1_800_000),
+            attachments: [
+              ...serverAttachmentsToSend,
+              ...userAttachments.map((a) => ({
+                filename: a.filename,
+                contentBase64: a.contentBytes,
+                contentType: a.contentType,
+              })),
+            ],
           },
         });
         if (!delivered.ok) {
@@ -15309,7 +15350,9 @@ export class CrmApiRouter {
         const evt = this.repo.createTimelineEvent({
           type: 'EMAIL',
           title: `[${docType}] ${storedSubject}`,
-          body: `Para: ${to}${ccJoined ? ` | CC: ${ccJoined}` : ''} • Protocolo: ${protocol}\n\n${storedEmailBody.slice(0, 600)}`,
+          body: `Para: ${to}${ccJoined ? ` | CC: ${ccJoined}` : ''} • Protocolo: ${protocol}${
+            userAttachmentNames.length ? `\nAnexos: ${userAttachmentNames.join(', ')}` : ''
+          }\n\n${storedEmailBody.slice(0, 600)}`,
           contactId: emailLinks.contactId,
           companyId: emailLinks.companyId,
           dealId: emailLinks.dealId,
@@ -15323,6 +15366,7 @@ export class CrmApiRouter {
             publicPdfUrl: storedPublicPdfUrl,
             proposalLink: linkInfo ? { jti: linkInfo.jti, exp: linkInfo.exp } : null,
             externalRelay,
+            userAttachments: userAttachmentNames.length ? userAttachmentNames : undefined,
           },
         });
 
@@ -15350,7 +15394,9 @@ export class CrmApiRouter {
             author: `${this.sessionActorName(query)} (E-mail STI-hub)`, // Pacote G
             authorRole: 'AGENT',
             isInternal: !sePublic,
-            body: `E-mail enviado para ${to} (Protocolo ${protocol}):\n${storedEmailBody}`,
+            body: `E-mail enviado para ${to} (Protocolo ${protocol}):\n${storedEmailBody}${
+              userAttachmentNames.length ? `\n\nAnexos: ${userAttachmentNames.join(', ')}` : ''
+            }`,
           });
         }
 
@@ -15391,9 +15437,49 @@ export class CrmApiRouter {
           });
         }
 
-        const historyAttachments = Array.isArray(body.selectedAttachments)
-          ? (body.selectedAttachments as unknown[]).map((x) => String(x).slice(0, 200)).slice(0, 4)
-          : [];
+        const historyAttachments = [
+          ...(Array.isArray(body.selectedAttachments)
+            ? (body.selectedAttachments as unknown[]).map((x) => String(x).slice(0, 200)).slice(0, 4)
+            : []),
+          ...userAttachmentNames,
+        ];
+
+        // Guarda os arquivos do usuário ligados aos registros validados acima (o envio já saiu:
+        // uma falha aqui só gera aviso, nunca desfaz o envio).
+        let storedUserAttachments: SentAttachmentMeta[] = [];
+        if (userAttachments.length) {
+          const ticketRef = String(body.ticketId || rawMail.ticketId || '').trim();
+          const ticketForLink = ticketRef ? this.repo.getServiceTicketById(ticketRef) : undefined;
+          const erpLinked = Boolean(scopedProposalForHistory || invoiceId || requestedContract || attachedServiceOrder);
+          try {
+            storedUserAttachments = await this.sentAttachmentStore.save({
+              module: ticketForLink ? 'CHAMADOS' : erpLinked ? 'ERP' : 'CRM',
+              emailRef: protocol,
+              subject: storedSubject,
+              sentBy: ownerEmail || this.sessionActorName(query),
+              links: {
+                ticketId: ticketForLink ? ticketForLink.id : null,
+                contactId: emailLinks.contactId,
+                companyId: emailLinks.companyId,
+                dealId: emailLinks.dealId,
+                proposalId: scopedProposalForHistory?.id || null,
+                invoiceId: invoiceId || null,
+                contractId: requestedContract?.id || null,
+                serviceOrderId: attachedServiceOrder?.id || null,
+              },
+              files: userAttachments.map((a) => ({
+                filename: a.filename,
+                contentType: a.contentType,
+                contentBase64: a.contentBytes,
+              })),
+            });
+          } catch (e) {
+            console.warn('[STI-hub e-mail] send-email: anexos enviados, mas não foi possível guardá-los no registro.', {
+              protocol,
+              error: e instanceof Error ? e.message : String(e),
+            });
+          }
+        }
         const historyEntry = {
           sentAt: nowIso,
           to,
@@ -15468,6 +15554,8 @@ export class CrmApiRouter {
               timelineEventId: evt.id,
               followUpTask,
               emailHistoryEntry: historyEntry,
+              userAttachments: storedUserAttachments.map(sentAttachmentSummary),
+              userAttachmentsStored: userAttachments.length ? storedUserAttachments.length === userAttachments.length : undefined,
             },
           },
         };
@@ -15603,6 +15691,32 @@ export class CrmApiRouter {
         }
       }
 
+      // Arquivos anexados pelo usuario em e-mails enviados (chamados, CRM e ERP): lista e download.
+      if (isSentAttachmentRoute(cleanPath)) {
+        return handleSentAttachmentRoute(
+          {
+            store: this.sentAttachmentStore,
+            sessionEmail: () => {
+              const token = query._sessionToken;
+              if (!token || ctx.serviceAccount) return null;
+              const sess = this.repo.resolveSessionFromToken(token);
+              return sess.authenticated && sess.mfaVerified && sess.user?.email
+                ? String(sess.user.email).trim().toLowerCase()
+                : null;
+            },
+            canAccessLink: (key, id) => {
+              if (key === 'ticketId') return this.hasChamadosTicketAccess(query, { serviceAccount: ctx.serviceAccount });
+              if (key === 'contactId' || key === 'companyId' || key === 'dealId') {
+                return this.sessionHasCrmModule(query, { trustedInternal: false }) &&
+                  this.sessionCanSeeCrmRecord(query, { trustedInternal: false }, { [key]: id });
+              }
+              return this.hasErpSessionAccess(query, { serviceAccount: ctx.serviceAccount });
+            },
+          },
+          method, cleanPath, query
+        );
+      }
+
       // E-mail individual do CRM pela caixa Outlook do proprio usuario (sessao 2FA + modulo CRM).
       if (isMailboxRoute(cleanPath)) {
         const mailResendKey = resolveResendApiKey(this.repo.getRbacState().securityConfig?.resendApiKey);
@@ -15614,6 +15728,7 @@ export class CrmApiRouter {
             fetch: this.mailboxFetch,
             sendLimiter: this.mailboxSendLimiter,
             resend: mailResendKey ? { apiKey: mailResendKey, from: mailResendFrom } : null,
+            sentAttachments: this.sentAttachmentStore,
           },
           method, cleanPath, query, body, ctx
         );

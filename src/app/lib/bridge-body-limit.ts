@@ -17,6 +17,7 @@ export const BRIDGE_LARGE_BODY_BYTES = 4 * 1024 * 1024; // 4 MiB (abaixo dos ~4,
  * - /api/erp/financial/reconcile-ofx: extrato OFX (um ano de movimento pode passar de 1 MiB);
  * - /api/erp/financial/import-document: PDF (base64) ou XML de fatura/boleto/NF-e da conciliação (até 3 MB);
  * - /api/mailbox/send: anexos do e-mail do CRM (base64 no JSON). O teto maior só vale com sessão.
+ * - /api/communications/send-email: arquivos anexados no e-mail de chamados e do ERP (base64, até 2,5 MB).
  */
 export const BRIDGE_LARGE_BODY_ROUTES: ReadonlyArray<{ method: string; path: string }> = Object.freeze([
   { method: 'POST', path: '/api/bootstrap' },
@@ -25,6 +26,7 @@ export const BRIDGE_LARGE_BODY_ROUTES: ReadonlyArray<{ method: string; path: str
   { method: 'POST', path: '/api/erp/financial/reconcile-ofx' },
   { method: 'POST', path: '/api/erp/financial/import-document' },
   { method: 'POST', path: '/api/mailbox/send' },
+  { method: 'POST', path: '/api/communications/send-email' },
 ]);
 
 export function isLargeBodyRoute(method: string, path: string): boolean {
