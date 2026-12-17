@@ -31,6 +31,7 @@ import AssociationSidePanel from '../AssociationSidePanel';
 import AssociatedRecordsListPanel from '../AssociatedRecordsListPanel';
 import DealInlineProperty from '../DealInlineProperty';
 import CrmRecordAuditHistory from '../CrmRecordAuditHistory';
+import CompanyMergesPanel from './CompanyMergesPanel';
 import { HubSpotCardEmailComposer, HubSpotRecordTasksSection } from '../HubSpotEmailAndTasksPanel';
 import { CrmEmailComposerModal } from '../email/CrmEmailComposerModal';
 import { mailboxApi, type TimelineEmailView } from '../email/mailbox-client';
@@ -50,7 +51,7 @@ import RecordAskAiBar, { askAssistant } from '../record-page/RecordAskAiBar';
 import { agendaFromSources, type AgendaItem, type MoreOptionId } from '../../lib/activity-composer';
 import { buildDealAssociationPatch, type AssociationKind } from '../../lib/association-panel';
 import { companyDomainHref } from '../../lib/assoc-record-card';
-import { contactEmailList, enrichmentFeedbackMessage, toActivityItems, type ActivityItem } from '../../lib/contact-record';
+import { contactEmailList, enrichmentFeedbackMessage, toActivityItems, type ActivityItem, type HubSpotHistoryLike } from '../../lib/contact-record';
 import {
   buildCompanyContactAssociationPatch,
   companyAddress,
@@ -206,6 +207,19 @@ export default function CompanyRecordPage(props: CompanyRecordPageProps) {
     const r = await mailboxApi<TimelineEmailView[]>(`/timeline?companyId=${encodeURIComponent(companyId)}`);
     if (r.ok) setEmails(r.data || []);
   }, [companyId]);
+  const [hubspotHistory, setHubspotHistory] = useState<HubSpotHistoryLike[]>([]);
+  const loadHubspotHistory = useCallback(async () => {
+    try {
+      const r = await fetch(`/api/hubspot-history?companyId=${encodeURIComponent(companyId)}`, { cache: 'no-store' });
+      const j = r.ok ? await r.json() : null;
+      setHubspotHistory(Array.isArray(j?.data) ? j.data : []);
+    } catch {
+      setHubspotHistory([]);
+    }
+  }, [companyId]);
+  useEffect(() => {
+    void loadHubspotHistory();
+  }, [loadHubspotHistory]);
 
   useEffect(() => {
     if (initialData) return;
@@ -236,8 +250,8 @@ export default function CompanyRecordPage(props: CompanyRecordPageProps) {
 
   const data = load.state === 'ready' ? load.data : null;
   const activityItems: ActivityItem[] = useMemo(
-    () => (data ? toActivityItems({ timeline: data.timeline || [], tasks: data.tasks || [], emails, now }) : []),
-    [data, emails, now]
+    () => (data ? toActivityItems({ timeline: data.timeline || [], tasks: data.tasks || [], emails, history: hubspotHistory, now }) : []),
+    [data, emails, now, hubspotHistory]
   );
 
   if (load.state === 'loading') {
@@ -619,6 +633,7 @@ export default function CompanyRecordPage(props: CompanyRecordPageProps) {
               </div>
             ) : null}
           </div>
+          <CompanyMergesPanel companyId={data.id} fetcher={f} onShowToast={onShowToast} onChanged={() => void reload()} />
         </aside>
 
         {/* CENTRO */}

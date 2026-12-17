@@ -1,4 +1,5 @@
 import { proposalHasSale } from '../modules/erp/proposal-sale-lock';
+import { diffRecordFields } from '../modules/crm-audit/record-audit';
 import { mergeGcServiceOrders, type GcServiceOrderConflict } from './erp-service-orders-table';
 import {
   buildDefaultCrmItemPermissions,
@@ -176,6 +177,17 @@ import { cleanTrashReason, isTicketTrashed } from './setadesk-trash';
 import { assertUniquePipelineMailbox } from '../api/setadesk-pipeline-guards';
 import { omitMaskedTicketOverwrite } from '../app/lib/setadesk-ticket-search';
 import type { SetaDeskPipeline } from './types';
+import type { CrmCompanyAlias, CrmCompanyMergeSnapshot } from './types';
+import type { SalesGoal } from './types';
+import { mergePropertyDefinitions, type CrmPropertyDefinition } from '../modules/properties/property-definitions';
+import {
+  CRM_RECORD_AUDIT_MAX,
+  COMPANY_MERGE_SNAPSHOT_MAX,
+  auditCapacityStatus,
+  noteAuditCapacityAfterAppend,
+  trimMergeSnapshotsPreservingActive,
+  type AuditCapacityStatus,
+} from '../modules/crm-audit/audit-capacity';
 import {
   CLOSED_CARD_ID_PREFIX,
   applyUnifiedPipelinesMigration,
@@ -972,6 +984,29 @@ export function linkedProposalIdFromDeal(
 }
 
 
+/** CISO 15/12: contexto de auditoria da exclusão de contato feita pelo repositório. */
+export interface ContactDeletionAudit {
+  actorName?: string;
+  actorEmail?: string | null;
+  /** Rota HTTP (ex.: 'DELETE /api/contacts/:id'). */
+  route?: string | null;
+  origin?: 'API' | 'SCRIPT';
+  /** Mescla: não grava DELETE (a mescla grava MERGE e MERGED_INTO). */
+  skipAudit?: boolean;
+}
+
+/** CISO 15/12: ator e rota das exclusões de contato vindas do journal do navegador. */
+export interface JournalDeletionAudit {
+  actorName?: string;
+  actorEmail?: string | null;
+  route?: string | null;
+}
+
+function contactAuditLabel(c: { firstName?: string; lastName?: string; email?: string | null } | null | undefined): string {
+  if (!c) return '';
+  return ((c.firstName || '') + ' ' + (c.lastName || '')).trim() || c.email || '';
+}
+
 // Lote 1-b (anti-ressurreicao): tombstones de ids apagados, gravados DENTRO do estado
 // (crm_state_v1.recordTombstones) -- sem DDL. So bloqueiam a RECRIACAO pelo journal do navegador
 // (e o backfill de seed) de um id que nao existe mais no servidor; codigo do servidor nao e afetado.
@@ -1017,8 +1052,12 @@ function snapshotTombstoneIds(
   return out;
 }
 
-/** Teto do log de auditoria de registros do CRM (mais recentes primeiro). */
-export const CRM_RECORD_AUDIT_MAX = 5000;
+/**
+ * Teto do log de auditoria de registros do CRM (mais recentes primeiro). 15/12/2026: 5.000 -> 20.000
+ * (decisão do Marcéllo: "Aumentar o teto do histórico de auditoria."). O teto agora só gera aviso
+ * (>= 80% e no teto); nenhum registro de auditoria é apagado.
+ */
+export { CRM_RECORD_AUDIT_MAX, COMPANY_MERGE_SNAPSHOT_MAX };
 
 export class CrmRepository {
   private state: CrmDatabaseState;
@@ -1294,7 +1333,7 @@ export class CrmRepository {
           ? parsed.marketingCampaigns
           : seedFallback.marketingCampaigns || [],
       marketingSegments:
-        Array.isArray(parsed.marketingSegments) && parsed.marketingSegments.length > 0
+        Array.isArray(parsed.marketingSegments)
           ? parsed.marketingSegments
           : seedFallback.marketingSegments || [],
       marketingLandingPages:
@@ -1618,7 +1657,7 @@ export class CrmRepository {
 
   reconcileClientState(
     journal?: ClientDurableJournal | null,
-    options?: { canIssueFiscalDocuments?: boolean }
+    options?: { canIssueFiscalDocuments?: boolean; audit?: JournalDeletionAudit }
   ): {
     reconciled: boolean;
     appliedCount: number;
@@ -1641,8 +1680,10 @@ export class CrmRepository {
 
     // 1. Apply deletions first
     const deletedContacts = new Set(journal.deletedContactIds || []);
+    const journalDeletedContacts: Contact[] = [];
     if (deletedContacts.size > 0) {
       const before = this.state.contacts.length;
+      journalDeletedContacts.push(...this.state.contacts.filter((c) => deletedContacts.has(c.id)));
       this.state.contacts = this.state.contacts.filter((c) => !deletedContacts.has(c.id));
       appliedCount += before - this.state.contacts.length;
     }
@@ -1939,6 +1980,22 @@ export class CrmRepository {
 
     if (appliedCount > 0) {
       for (const [key, before] of tombBeforeReconcile) this.recordDeletedSince(key, before);
+      // CISO 15/12: exclusão de contato vinda do journal do navegador também gera audit DELETE
+      // (origem JOURNAL), com o ator e a rota informados pelo router.
+      for (const c of journalDeletedContacts) {
+        this.pushCrmRecordAudit({
+          actorName: options?.audit?.actorName || 'Sistema STI-hub',
+          actorEmail: options?.audit?.actorEmail ?? null,
+          action: 'DELETE',
+          entityType: 'CONTACT',
+          entityId: c.id,
+          entityLabel: contactAuditLabel(c),
+          changes: diffRecordFields(c as unknown as Record<string, unknown>, {}),
+          details: 'Contato excluído pelo journal do navegador.',
+          source: 'JOURNAL',
+          route: options?.audit?.route ?? null,
+        });
+      }
       this.save();
     }
     const result: { reconciled: boolean; appliedCount: number; fiscalDropped?: number; tombstoneBlocked?: number } = {
@@ -2189,7 +2246,8 @@ export class CrmRepository {
           : existing.jobTitle;
     const jobInfo = normalizeAndClassifyJobTitle(rawJobTitle || undefined);
 
-    const nextEmail = patch.email !== undefined ? String(patch.email) : existing.email;
+    // Auditoria 15/12: email null (API/integração) virava o texto "null"; null = limpar o e-mail.
+    const nextEmail = patch.email !== undefined ? (patch.email === null ? '' : String(patch.email)) : existing.email || '';
     const emailVal = validateEmail(nextEmail);
     const storedEmail =
       patch.email === undefined
@@ -2221,8 +2279,8 @@ export class CrmRepository {
       ...existing,
       ...patch,
       id: existing.id,
-      firstName: patch.firstName !== undefined ? String(patch.firstName).trim() : existing.firstName,
-      lastName: patch.lastName !== undefined ? String(patch.lastName).trim() : existing.lastName,
+      firstName: patch.firstName !== undefined ? String(patch.firstName ?? '').trim() : existing.firstName,
+      lastName: patch.lastName !== undefined ? String(patch.lastName ?? '').trim() : existing.lastName,
       email: storedEmail,
       phone:
         patch.phone !== undefined
@@ -2286,12 +2344,28 @@ export class CrmRepository {
     return updated;
   }
 
-  deleteContact(id: string): boolean {
+  deleteContact(id: string, audit?: ContactDeletionAudit): boolean {
     const tombBefore = this.tombstoneIdsOf('contacts');
+    const existing = this.state.contacts.find((c) => c.id === id);
     const before = this.state.contacts.length;
     this.state.contacts = this.state.contacts.filter((c) => c.id !== id);
     if (this.state.contacts.length < before) {
       this.recordDeletedSince('contacts', tombBefore);
+      // CISO 15/12: a exclusão fica auditada no repositório (ator, rota e origem), junto com a
+      // própria exclusão. A mescla passa skipAudit e grava MERGE + MERGED_INTO.
+      if (!audit?.skipAudit && existing) {
+        this.pushCrmRecordAudit({
+          actorName: audit?.actorName || 'Sistema STI-hub',
+          actorEmail: audit?.actorEmail ?? null,
+          action: 'DELETE',
+          entityType: 'CONTACT',
+          entityId: id,
+          entityLabel: contactAuditLabel(existing),
+          changes: diffRecordFields(existing as unknown as Record<string, unknown>, {}),
+          source: audit?.origin || 'API',
+          route: audit?.route ?? null,
+        });
+      }
       this.save();
       return true;
     }
@@ -2326,7 +2400,108 @@ export class CrmRepository {
   }
 
   getCompanyById(id: string): Company | undefined {
+    const direct = this.state.companies.find((c) => c.id === id);
+    if (direct) return direct;
+    // Base principal (15/12): empresa arquivada num merge => alias que aponta para a principal.
+    const primaryId = this.resolveCompanyAliasId(id);
+    return primaryId ? this.state.companies.find((c) => c.id === primaryId) : undefined;
+  }
+
+  /** Empresa só pelo id exato (sem resolver alias). */
+  getCompanyByExactId(id: string): Company | undefined {
     return this.state.companies.find((c) => c.id === id);
+  }
+
+  /** Id da principal para um alias de empresa arquivada (segue a cadeia; null se não for alias). */
+  resolveCompanyAliasId(id: string): string | null {
+    const aliases = this.state.companyAliases;
+    if (!id || !aliases || !aliases.length) return null;
+    let current = id;
+    let resolved: string | null = null;
+    for (let hop = 0; hop < 10; hop++) {
+      const a = aliases.find((x) => x.aliasId === current);
+      if (!a) break;
+      resolved = a.primaryId;
+      current = a.primaryId;
+    }
+    return resolved;
+  }
+
+  listCompanyAliases(): CrmCompanyAlias[] {
+    return [...(this.state.companyAliases || [])];
+  }
+
+  /**
+   * Arquiva a empresa duplicada de um merge como alias da principal (não apaga referências:
+   * o merge já reapontou tudo). Tombstone impede que o journal antigo do navegador a recrie.
+   */
+  archiveCompanyAsAlias(duplicateId: string, primaryId: string, mergeId: string): CrmCompanyAlias | null {
+    const dup = this.state.companies.find((c) => c.id === duplicateId);
+    if (!dup || duplicateId === primaryId) return null;
+    const tombBefore = this.tombstoneIdsOf('companies');
+    this.state.companies = this.state.companies.filter((c) => c.id !== duplicateId);
+    this.recordDeletedSince('companies', tombBefore);
+    const alias: CrmCompanyAlias = {
+      aliasId: dup.id,
+      primaryId,
+      mergeId,
+      archivedAt: new Date().toISOString(),
+      name: dup.name,
+      cnpj: dup.cnpj || null,
+    };
+    const list = (this.state.companyAliases ||= []);
+    const prev = list.findIndex((a) => a.aliasId === dup.id);
+    if (prev >= 0) list.splice(prev, 1);
+    list.push(alias);
+    this.save();
+    return alias;
+  }
+
+  /** Desfazer do merge: devolve a empresa arquivada para a lista e remove o alias/tombstone. */
+  restoreArchivedCompany(company: Company): Company {
+    if (this.state.companies.some((c) => c.id === company.id)) {
+      throw new Error(`Empresa ${company.id} já existe na base.`);
+    }
+    this.state.companyAliases = (this.state.companyAliases || []).filter((a) => a.aliasId !== company.id);
+    const bucket = this.state.recordTombstones?.companies;
+    if (bucket && Object.prototype.hasOwnProperty.call(bucket, company.id)) delete bucket[company.id];
+    const restored: Company = { ...company, updatedAt: new Date().toISOString() };
+    this.state.companies.unshift(restored);
+    this.save();
+    return restored;
+  }
+
+  /** Fotos de merge de empresas, mais recentes primeiro (filtro opcional por empresa). */
+  listCompanyMergeSnapshots(filter: { companyId?: string; status?: 'ACTIVE' | 'UNDONE' } = {}): CrmCompanyMergeSnapshot[] {
+    const all = this.state.companyMergeSnapshots || [];
+    return all.filter(
+      (s) =>
+        (!filter.companyId || s.keptId === filter.companyId || s.mergedId === filter.companyId) &&
+        (!filter.status || s.status === filter.status)
+    );
+  }
+
+  getCompanyMergeSnapshot(id: string): CrmCompanyMergeSnapshot | undefined {
+    return (this.state.companyMergeSnapshots || []).find((s) => s.id === id);
+  }
+
+  appendCompanyMergeSnapshot(snapshot: CrmCompanyMergeSnapshot): CrmCompanyMergeSnapshot {
+    const list = (this.state.companyMergeSnapshots ||= []);
+    list.unshift(snapshot);
+    // 15/12/2026 (Marcéllo): guardar todas as fotos que ainda podem ser desfeitas, mesmo acima do teto.
+    trimMergeSnapshotsPreservingActive(list, COMPANY_MERGE_SNAPSHOT_MAX);
+    this.save();
+    return snapshot;
+  }
+
+  markCompanyMergeUndone(id: string, by: string): CrmCompanyMergeSnapshot | undefined {
+    const s = (this.state.companyMergeSnapshots || []).find((x) => x.id === id);
+    if (!s) return undefined;
+    s.status = 'UNDONE';
+    s.undoneAt = new Date().toISOString();
+    s.undoneBy = by;
+    this.save();
+    return s;
   }
 
   createCompany(input: Partial<Company> & { name: string }): Company {
@@ -3619,9 +3794,40 @@ export class CrmRepository {
     const enrollments = this.listSequenceEnrollments();
     const timeline = this.listTimelineEvents();
 
+    // Auditoria 15/12: índices de um passe (antes era empresas x contatos x linha do tempo, ~4 s
+    // com 4,4 mil empresas e 8 mil contatos, dentro da abertura do CRM). Mesmo resultado.
+    const contactsByCompany = new Map<string, Contact[]>();
+    for (const c of contacts) {
+      if (!c.companyId) continue;
+      const list = contactsByCompany.get(c.companyId);
+      if (list) list.push(c);
+      else contactsByCompany.set(c.companyId, [c]);
+    }
+    const timelineContactIds = new Set<string>();
+    const timelineCompanyIds = new Set<string>();
+    for (const e of timeline) {
+      if (e.contactId) timelineContactIds.add(e.contactId);
+      if (e.companyId) timelineCompanyIds.add(e.companyId);
+    }
+    const enrolledContactIds = new Set<string>();
+    const activeEnrollmentsByContact = new Map<string, number>();
+    for (const enr of enrollments) {
+      if (enr.contactId) enrolledContactIds.add(enr.contactId);
+      if (enr.status === 'ACTIVE' && enr.contactId) {
+        activeEnrollmentsByContact.set(enr.contactId, (activeEnrollmentsByContact.get(enr.contactId) || 0) + 1);
+      }
+    }
+    const openDealsByCompany = new Map<string, Deal[]>();
+    for (const d of deals) {
+      if (!d.companyId || d.status !== 'OPEN') continue;
+      const list = openDealsByCompany.get(d.companyId);
+      if (list) list.push(d);
+      else openDealsByCompany.set(d.companyId, [d]);
+    }
+
     return companies
       .map((comp) => {
-        const companyContacts = contacts.filter((c) => c.companyId === comp.id);
+        const companyContacts = contactsByCompany.get(comp.id) || [];
         const additionalFromProps = Array.isArray(
           (comp.customProperties as { additionalContacts?: Array<{ id?: string; name?: string; email?: string; role?: string }> })?.additionalContacts
         )
@@ -3629,8 +3835,8 @@ export class CrmRepository {
           : [];
 
         const engagedList = companyContacts.filter((c) => {
-          const hasTimeline = timeline.some((e) => e.contactId === c.id || e.companyId === comp.id);
-          const hasEnrollment = enrollments.some((enr) => enr.contactId === c.id);
+          const hasTimeline = timelineContactIds.has(c.id) || timelineCompanyIds.has(comp.id);
+          const hasEnrollment = enrolledContactIds.has(c.id);
           return c.leadScore >= 50 || hasTimeline || hasEnrollment;
         });
 
@@ -3654,15 +3860,10 @@ export class CrmRepository {
         ];
 
         // Deduplicate by email or name in case Marina & Marina S. Costa are both on comp-nubank, or keep distinct professionals
-        const activeCadencesCount = enrollments.filter(
-          (enr) =>
-            enr.status === 'ACTIVE' &&
-            companyContacts.some((c) => c.id === enr.contactId)
-        ).length;
+        let activeCadencesCount = 0;
+        for (const id of new Set(companyContacts.map((c) => c.id))) activeCadencesCount += activeEnrollmentsByContact.get(id) || 0;
 
-        const companyOpenDeals = deals.filter(
-          (d) => d.companyId === comp.id && d.status === 'OPEN'
-        );
+        const companyOpenDeals = openDealsByCompany.get(comp.id) || [];
         const openPipelineValueBrl = companyOpenDeals.reduce((s, d) => s + d.value, 0);
         const engagedContactsCount = engagedContactsFormatted.length;
         const totalContactsCount = Math.max(
@@ -3704,13 +3905,27 @@ export class CrmRepository {
       this.getAccountBasedEngagementSummary().map((a) => [a.companyId, a])
     );
 
+    const suppressions = this.listSuppressionEntries();
+    // Mesmo contato que canSendMarketingEmailToContact(c.id) encontraria: o primeiro com esse id.
+    const firstById = new Map<string, Contact>();
+    for (const c of this.state.contacts) if (!firstById.has(c.id)) firstById.set(c.id, c);
+    const eligible = new Map<string, boolean>();
+    const canSend = (c: Contact): boolean => {
+      let ok = eligible.get(c.id);
+      if (ok === undefined) {
+        ok = this.marketingEligibility(firstById.get(c.id) || null, String(c.id || '').trim().toLowerCase(), suppressions).allowed;
+        eligible.set(c.id, ok);
+      }
+      return ok;
+    };
+
     return this.state.marketingSegments.map((seg) => {
       if (seg.type === 'STATIC') {
-        return { ...seg };
+        return { ...seg, count: (seg.matchedContactIds || []).length };
       }
       const crit = seg.criteria || {};
       const matched = contacts.filter((c) => {
-        if (crit.onlySubscribedEligible !== false && !this.canSendMarketingEmailToContact(c.id).allowed) {
+        if (crit.onlySubscribedEligible !== false && !canSend(c)) {
           return false;
         }
         const comp = c.companyId ? companiesMap.get(c.companyId) : null;
@@ -3765,9 +3980,74 @@ export class CrmRepository {
       createdAt: now,
       updatedAt: now,
     };
+    if (seg.type === 'STATIC') {
+      const known = new Set(this.state.contacts.map((c) => c.id));
+      const ids = Array.from(new Set((input.matchedContactIds || []).map(String))).filter((id) => known.has(id));
+      seg.matchedContactIds = ids;
+      seg.count = ids.length;
+      seg.description = input.description || '';
+      seg.filterExpression = input.filterExpression || '';
+      seg.criteria = input.criteria || {};
+    }
+    if (input.createdBy) seg.createdBy = input.createdBy;
+    if (input.hubspotListId) seg.hubspotListId = input.hubspotListId;
     this.state.marketingSegments.unshift(seg);
     this.save();
     return this.listMarketingSegments().find((s) => s.id === seg.id) || seg;
+  }
+
+  /** Lista (segmento) pelo id, sem recalcular os dinâmicos. */
+  getMarketingSegmentRaw(id: string): MarketingSegment | null {
+    return (this.state.marketingSegments || []).find((s) => s.id === id) || null;
+  }
+
+  updateMarketingSegment(id: string, patch: { name?: string; description?: string }): MarketingSegment | null {
+    const seg = this.getMarketingSegmentRaw(id);
+    if (!seg) return null;
+    if (patch.name !== undefined) seg.name = patch.name.trim();
+    if (patch.description !== undefined) seg.description = patch.description;
+    seg.updatedAt = new Date().toISOString();
+    this.save();
+    return { ...seg };
+  }
+
+  deleteMarketingSegment(id: string): boolean {
+    const list = this.state.marketingSegments || [];
+    const idx = list.findIndex((s) => s.id === id);
+    if (idx < 0) return false;
+    list.splice(idx, 1);
+    this.save();
+    return true;
+  }
+
+  /** Inclui/retira contatos de uma lista estática. Ignora ids de contatos que não existem. */
+  updateStaticListMembers(
+    id: string,
+    add: string[],
+    remove: string[]
+  ): { list: MarketingSegment; added: number; removed: number } | null {
+    const seg = this.getMarketingSegmentRaw(id);
+    if (!seg || seg.type !== 'STATIC') return null;
+    const members = new Set(seg.matchedContactIds || []);
+    const known = new Set(this.state.contacts.map((c) => c.id));
+    let added = 0;
+    let removed = 0;
+    for (const cid of add) {
+      if (known.has(cid) && !members.has(cid)) {
+        members.add(cid);
+        added++;
+      }
+    }
+    for (const cid of remove) {
+      if (members.delete(cid)) removed++;
+    }
+    if (added || removed) {
+      seg.matchedContactIds = Array.from(members);
+      seg.count = members.size;
+      seg.updatedAt = new Date().toISOString();
+      this.save();
+    }
+    return { list: { ...seg }, added, removed };
   }
 
   listMarketingLandingPages(): MarketingLandingPage[] {
@@ -3832,9 +4112,22 @@ export class CrmRepository {
     const clean = (contactIdOrEmail || '').trim().toLowerCase();
     const contact =
       this.state.contacts.find(
-        (c) => c.id === contactIdOrEmail || c.email.toLowerCase() === clean
+        (c) => c.id === contactIdOrEmail || (c.email || "").toLowerCase() === clean
       ) || null;
-    const emailToCheck = contact ? contact.email.toLowerCase() : clean;
+    return this.marketingEligibility(contact, clean, this.listSuppressionEntries());
+  }
+
+  /**
+   * Regra de canSendMarketingEmailToContact para um contato já encontrado. Os segmentos dinâmicos
+   * chamam direto (com a lista de supressão lida uma vez), em vez de procurar cada contato de novo
+   * na base (auditoria 15/12: ~2 s por segmento com 8 mil contatos).
+   */
+  private marketingEligibility(
+    contact: Contact | null,
+    clean: string,
+    suppressions: SuppressionEntry[]
+  ): { allowed: boolean; reason: string; contact: Contact | null } {
+    const emailToCheck = contact ? (contact.email || "").toLowerCase() : clean;
 
     if (!emailToCheck || isInventedContactEmail(emailToCheck)) {
       return {
@@ -3844,7 +4137,7 @@ export class CrmRepository {
       };
     }
 
-    const suppressed = this.listSuppressionEntries().find(
+    const suppressed = suppressions.find(
       (s) => s.email.toLowerCase() === emailToCheck || (contact && s.contactId === contact.id)
     );
     if (suppressed) {
@@ -3919,7 +4212,7 @@ export class CrmRepository {
       this.state.contacts.find(
         (c) =>
           (input.contactId && c.id === input.contactId) ||
-          (cleanEmail && c.email.toLowerCase() === cleanEmail)
+          (cleanEmail && (c.email || "").toLowerCase() === cleanEmail)
       ) || null;
 
     let suppressionEntry: SuppressionEntry | null = null;
@@ -3968,7 +4261,7 @@ export class CrmRepository {
     }
 
     if (input.action === 'UNSUBSCRIBE_MARKETING') {
-      const targetEmail = contact ? contact.email.toLowerCase() : cleanEmail;
+      const targetEmail = contact ? (contact.email || "").toLowerCase() : cleanEmail;
       if (contact) {
         contact.subscriptionStatus = 'UNSUBSCRIBED_MARKETING';
         contact.lgpdConsent = false;
@@ -4041,7 +4334,7 @@ export class CrmRepository {
 
     // Fase 3: reclamacao de spam => supressao permanente e global (nunca reenviar).
     if (input.action === 'RECORD_SPAM_COMPLAINT') {
-      const targetEmail = contact ? contact.email.toLowerCase() : cleanEmail;
+      const targetEmail = contact ? (contact.email || "").toLowerCase() : cleanEmail;
       if (contact) {
         contact.subscriptionStatus = 'SUPPRESSED_SPAM';
         contact.lgpdConsent = false;
@@ -4074,7 +4367,7 @@ export class CrmRepository {
     }
 
     if (input.action === 'RECORD_HARD_BOUNCE') {
-      const targetEmail = contact ? contact.email.toLowerCase() : cleanEmail;
+      const targetEmail = contact ? (contact.email || "").toLowerCase() : cleanEmail;
       if (contact) {
         contact.subscriptionStatus = 'SUPPRESSED_BOUNCE';
         contact.isValidEmail = false;
@@ -4123,7 +4416,7 @@ export class CrmRepository {
     }
 
     if (input.action === 'RESUBSCRIBE_WITH_CONSENT') {
-      const targetEmail = contact ? contact.email.toLowerCase() : cleanEmail;
+      const targetEmail = contact ? (contact.email || "").toLowerCase() : cleanEmail;
       if (contact) {
         contact.subscriptionStatus = 'SUBSCRIBED';
         contact.lgpdConsent = true;
@@ -8299,7 +8592,7 @@ export class CrmRepository {
 
     // 2. Merge real GestãoClick Contacts (append after user-created contacts)
     const existingContactByEmail = new Set(
-      this.state.contacts.map((c) => c.email.toLowerCase())
+      this.state.contacts.map((c) => (c.email || "").toLowerCase())
     );
     for (const gcCont of snapshot.mappedContacts) {
       if (!existingContactByEmail.has(gcCont.email.toLowerCase())) {
@@ -8731,6 +9024,61 @@ export class CrmRepository {
     return true;
   }
 
+  /** Propriedades do CRM (de fábrica + criadas/editadas pelo administrador). */
+  listPropertyDefinitions(): CrmPropertyDefinition[] {
+    return mergePropertyDefinitions(this.state.crmPropertyDefinitions);
+  }
+
+  /** Grava (cria ou substitui por objeto+nome) uma definição de propriedade. */
+  savePropertyDefinition(def: CrmPropertyDefinition): CrmPropertyDefinition {
+    if (!Array.isArray(this.state.crmPropertyDefinitions)) this.state.crmPropertyDefinitions = [];
+    const list = this.state.crmPropertyDefinitions;
+    const idx = list.findIndex((d) => d.objectType === def.objectType && d.name === def.name);
+    if (idx >= 0) list[idx] = def;
+    else list.push(def);
+    this.save();
+    return mergePropertyDefinitions(list).find((d) => d.objectType === def.objectType && d.name === def.name)!;
+  }
+
+  /** Metas de vendas (Previsão). */
+  listSalesGoals(): SalesGoal[] {
+    return [...(this.state.salesGoals || [])];
+  }
+
+  /**
+   * Grava metas por vendedor e mês. value <= 0 (ou null) remove a meta daquele mês.
+   * Retorna as metas resultantes.
+   */
+  upsertSalesGoals(
+    goals: Array<{ ownerId: string; ownerName?: string; month: string; value: number | null }>,
+    updatedBy?: string
+  ): SalesGoal[] {
+    if (!Array.isArray(this.state.salesGoals)) this.state.salesGoals = [];
+    const list = this.state.salesGoals;
+    const now = new Date().toISOString();
+    for (const g of goals) {
+      const idx = list.findIndex((x) => x.ownerId === g.ownerId && x.month === g.month);
+      const value = Number(g.value) || 0;
+      if (value <= 0) {
+        if (idx >= 0) list.splice(idx, 1);
+        continue;
+      }
+      const next: SalesGoal = {
+        id: idx >= 0 ? list[idx].id : `goal-${g.ownerId}-${g.month}`,
+        ownerId: g.ownerId,
+        ownerName: g.ownerName || (idx >= 0 ? list[idx].ownerName : undefined),
+        month: g.month,
+        value,
+        updatedAt: now,
+        updatedBy,
+      };
+      if (idx >= 0) list[idx] = next;
+      else list.push(next);
+    }
+    this.save();
+    return [...list];
+  }
+
   listSnippets(): CrmSnippet[] {
     this.ensureTasksAndTemplates();
     return [...(this.state.snippets || [])];
@@ -8827,7 +9175,7 @@ export class CrmRepository {
     let resolvedCompanyId = input.companyId ?? null;
     if (!resolvedContactId && toList.length > 0) {
       const matchedContact = this.state.contacts.find(
-        (c) => c.email.toLowerCase() === toList[0].toLowerCase()
+        (c) => (c.email || "").toLowerCase() === toList[0].toLowerCase()
       );
       if (matchedContact) {
         resolvedContactId = matchedContact.id;
@@ -8897,7 +9245,7 @@ export class CrmRepository {
     for (const contact of this.state.contacts) {
       if (
         contact.id !== resolvedContactId &&
-        allRecipientEmails.has(contact.email.toLowerCase())
+        allRecipientEmails.has((contact.email || "").toLowerCase())
       ) {
         contact.lastActivityAt = nowIso;
         contact.isUnworked = false;
@@ -9224,6 +9572,24 @@ export class CrmRepository {
     return entry;
   }
 
+  /** Acrescenta a entrada de auditoria sem gravar (o chamador salva junto com a alteração). */
+  private pushCrmRecordAudit(
+    input: Omit<CrmRecordAuditEntry, 'id' | 'timestamp'> & { timestamp?: string }
+  ): CrmRecordAuditEntry {
+    const logs = (this.state.crmRecordAuditLogs ||= []);
+    const entry: CrmRecordAuditEntry = {
+      ...input,
+      id: 'CRMAUD-' + Date.now().toString(36).toUpperCase() + '-' + Math.random().toString(36).slice(2, 7).toUpperCase(),
+      timestamp: input.timestamp || new Date().toISOString(),
+      actorName: input.actorName || 'Sistema STI-hub',
+      source: input.source || 'API',
+    };
+    logs.unshift(entry);
+    // 15/12/2026: o teto não apaga mais os registros antigos; só avisa a partir de 80% e no teto.
+    noteAuditCapacityAfterAppend(logs.length, CRM_RECORD_AUDIT_MAX);
+    return entry;
+  }
+
   /** Auditoria de registros do CRM (persistida no estado: arquivo local ou crm_state_v1). */
   appendCrmRecordAudit(
     input: Omit<CrmRecordAuditEntry, 'id' | 'timestamp'> & { timestamp?: string }
@@ -9237,9 +9603,15 @@ export class CrmRepository {
       source: input.source || 'API',
     };
     logs.unshift(entry);
-    if (logs.length > CRM_RECORD_AUDIT_MAX) logs.length = CRM_RECORD_AUDIT_MAX;
+    // 15/12/2026: o teto não apaga mais os registros antigos; só avisa a partir de 80% e no teto.
+    noteAuditCapacityAfterAppend(logs.length, CRM_RECORD_AUDIT_MAX);
     this.save();
     return entry;
+  }
+
+  /** Situação do teto do histórico de auditoria (aviso a partir de 80%). Só leitura. */
+  getCrmRecordAuditCapacity(): AuditCapacityStatus {
+    return auditCapacityStatus((this.state.crmRecordAuditLogs || []).length, CRM_RECORD_AUDIT_MAX);
   }
 
   listCrmRecordAudit(filter: {

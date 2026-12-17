@@ -52,7 +52,12 @@ export const COMPANY_LIST_COLUMNS: Array<{ id: CompanyColumnId; label: string; d
 
 const DEFAULT_COLUMNS = COMPANY_LIST_COLUMNS.filter((c) => c.defaultOn).map((c) => c.id as string);
 const ALLOWED_COLUMNS = COMPANY_LIST_COLUMNS.map((c) => c.id as string);
-const COMPANY_FILTERS = ['q', 'owner', 'created', 'activity', 'leadStatus', 'industry', 'state', 'icp'] as const;
+const COMPANY_FILTERS = ['q', 'owner', 'created', 'activity', 'leadStatus', 'industry', 'state', 'icp', 'base'] as const;
+/** Base principal (ligada ao ERP) x secundária (15/12/2026). Sem valor = Todas. */
+const BASE_OPTIONS = [
+  { value: 'PRINCIPAL', label: 'Principal (ligada ao ERP)' },
+  { value: 'SECUNDARIA', label: 'Secundária' },
+];
 const SORT_OPTIONS = [
   { value: 'name:asc', label: 'Nome (A-Z)' },
   { value: 'name:desc', label: 'Nome (Z-A)' },
@@ -124,6 +129,7 @@ export function companyQueryFromView(view: CrmListView, page: number): CompanyLi
     industry: f.industry,
     state: f.state,
     icp: f.icp,
+    base: f.base,
     sort,
     dir,
     page: String(page),
@@ -190,6 +196,7 @@ export default function CompaniesListView(props: CompaniesListViewProps) {
   const total = res?.total || 0;
 
   const quickFilters: CrmFilterDef[] = [
+    { id: 'base', label: 'Base', options: BASE_OPTIONS },
     { id: 'owner', label: 'Proprietário da empresa', options: facets.owners.map((o) => ({ value: o, label: o })) },
     { id: 'created', label: 'Data de criação', options: DATE_OPTIONS },
     { id: 'activity', label: 'Data da última atividade', options: [...DATE_OPTIONS, { value: 'NONE', label: 'Sem atividade' }] },

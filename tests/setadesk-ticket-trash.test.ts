@@ -441,9 +441,11 @@ describe('Lixeira de chamados - migracao 0007 e SQL', () => {
     throw new Error(`${rel} nao encontrado`);
   };
 
-  it('0007 e a ultima, em arquivo proprio, aditiva (colunas nullable) e idempotente', () => {
-    const last = SETADESK_MIGRATIONS[SETADESK_MIGRATIONS.length - 1];
-    assert.equal(last.id, '0007_ticket_trash');
+  it('0007 vem logo depois da 0006, em arquivo proprio, aditiva (colunas nullable) e idempotente', () => {
+    const idx = SETADESK_MIGRATIONS.findIndex((m) => m.id === '0007_ticket_trash');
+    assert.ok(idx > 0);
+    assert.equal(SETADESK_MIGRATIONS[idx - 1].id, '0006_email_intake');
+    const last = SETADESK_MIGRATIONS[idx];
     assert.equal(last.sql, SETADESK_MIGRATION_0007_TICKET_TRASH_SQL);
     const stripped = sqlFile.split('\n').filter((l) => !l.startsWith('--')).join('\n').trim();
     assert.equal(stripped, SETADESK_MIGRATION_0007_TICKET_TRASH_SQL.trim(), 'arquivo .sql e constante do app nao divergem');

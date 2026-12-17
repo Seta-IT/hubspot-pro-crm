@@ -119,6 +119,8 @@ export type DealFieldKey =
   | 'owner'
   | 'wonReason'
   | 'lostReason'
+  | 'wonReasonOption'
+  | 'lostReasonOption'
   | 'description'
   | 'proposalNumber'
   | 'proposalLink';
@@ -159,6 +161,19 @@ function pickCustomKey(
   return fallback;
 }
 
+/** Grava `canonical` e remove as chaves antigas (aliases) do mesmo dado. */
+export function setCanonicalCustom(
+  existing: Record<string, unknown> | undefined,
+  canonical: string,
+  aliases: string[],
+  value: string
+): Record<string, unknown> {
+  const out: Record<string, unknown> = { ...(existing || {}) };
+  for (const k of aliases) if (k !== canonical) delete out[k];
+  out[canonical] = value || null;
+  return out;
+}
+
 export function mergeCustomProperties(
   existing: Record<string, unknown> | undefined,
   key: string,
@@ -191,14 +206,15 @@ export function buildDealFieldPatch(
       if (value === null) throw new Error('Informe um valor total válido.');
       return { value, mrr: Math.round(value / months) };
     }
-    case 'solution': {
-      const key = pickCustomKey(deal.customProperties, SOLUTION_KEYS, 'solutionTag');
-      return { customProperties: mergeCustomProperties(deal.customProperties, key, raw.trim()) };
-    }
-    case 'acquisition': {
-      const key = pickCustomKey(deal.customProperties, ACQUISITION_KEYS, 'acquisitionChannel');
-      return { customProperties: mergeCustomProperties(deal.customProperties, key, raw.trim()) };
-    }
+    case 'solution':
+      // Paridade HubSpot (16/12): grava no nome interno do HubSpot e limpa as grafias antigas.
+      return { customProperties: setCanonicalCustom(deal.customProperties, 'solucao', SOLUTION_KEYS, raw.trim()) };
+    case 'acquisition':
+      return { customProperties: setCanonicalCustom(deal.customProperties, 'canal_de_aquisicao', ACQUISITION_KEYS, raw.trim()) };
+    case 'wonReasonOption':
+      return { customProperties: mergeCustomProperties(deal.customProperties, 'deal_won_reason', raw.trim() || null) };
+    case 'lostReasonOption':
+      return { customProperties: mergeCustomProperties(deal.customProperties, 'deal_lost_reason', raw.trim() || null) };
     case 'description': {
       const key = pickCustomKey(deal.customProperties, DESCRIPTION_KEYS, 'description');
       return { customProperties: mergeCustomProperties(deal.customProperties, key, raw.trim()) };

@@ -17,6 +17,8 @@ import ErpGeneralSettingsPage from './ErpGeneralSettingsPage';
 import { useErpConfigAccess } from './useErpConfigAccess';
 import { canOpenAdminCentral, gestaoClickDeniedMessage, type ErpConfigAccess } from '../lib/erp-config-access';
 import ContactFieldListsSettings from './ContactFieldListsSettings';
+import CrmPropertiesSettings from './CrmPropertiesSettings';
+import McpIntegrationsPanel from './McpIntegrationsPanel';
 import ContactFieldSelect from './ContactFieldSelect';
 import { CONTACT_DEPARTMENT_KIND, CONTACT_POSITION_KIND } from '../lib/contact-field-lists';
 import {
@@ -56,6 +58,7 @@ import {
   KeyRound,
   Mail,
   Globe,
+  Plug,
   Database,
   Sliders,
   CheckCircle2,
@@ -119,7 +122,8 @@ export type AdminSubView =
   | 'DAILY_SYNC_LOGS'
   | 'MIGRATION_CHECKLIST'
   | 'SUBDOMAIN_SECURITY'
-  | 'CONTACT_FIELD_LISTS';
+  | 'CONTACT_FIELD_LISTS'
+  | 'MCP_INTEGRATIONS';
 
 interface StiHubAdminRbacPanelProps {
   rbacState: StiHubRbacState | null;
@@ -1102,6 +1106,11 @@ export default function StiHubAdminRbacPanel({
             label: 'Segurança',
             icon: Globe,
           },
+          {
+            id: 'MCP_INTEGRATIONS' as const,
+            label: 'MCP e chaves de API',
+            icon: Plug,
+          },
         ].map((tab) => {
           const Icon = tab.icon;
           const active = subView === tab.id;
@@ -1572,59 +1581,15 @@ export default function StiHubAdminRbacPanel({
         <ContactFieldListsSettings onShowToast={onShowToast} />
       )}
 
-      {subView === 'CUSTOM_PROPERTIES' && (
-        <div className="bg-white rounded-xl border border-slate-200 p-5 shadow-xs space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div>
-              <span className="text-[10px] font-semibold uppercase text-[#1e3a6e] block">
-                CAMPOS CUSTOMIZÁVEIS
-              </span>
-              <h3 className="text-base font-semibold text-slate-900">
-                Dicionário de Propriedades Customizadas Sincronizadas (Contatos, Empresas, Deals &amp; Tickets)
-              </h3>
-            </div>
-            <span className="px-3 py-1 rounded-full bg-emerald-100 text-emerald-800 text-xs font-semibold">
-              100% Sincronizado com STI HUB CRM + STI HUB ERP
-            </span>
-          </div>
-
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
-            {(securityConfig?.customProperties || []).map((prop) => (
-              <div
-                key={prop.id}
-                className="p-4 rounded-xl border border-slate-200 bg-slate-50/60 space-y-2"
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <span className="px-2 py-0.5 rounded bg-[#0d2b4e] text-white text-[10px] font-semibold">
-                    {prop.objectType}
-                  </span>
-                  <code className="px-2 py-0.5 rounded bg-slate-200 text-slate-800 font-mono text-[11px] font-semibold">
-                    {prop.internalName}
-                  </code>
-                </div>
-                <div className="text-sm font-semibold text-slate-900">{prop.label}</div>
-                <p className="text-slate-600 text-[11px]">{prop.description}</p>
-                {prop.options && prop.options.length > 0 && (
-                  <div className="flex flex-wrap gap-1 pt-1">
-                    {prop.options.map((opt) => (
-                      <span
-                        key={opt}
-                        className="px-2 py-0.5 rounded bg-white border border-slate-200 text-[10px] font-semibold text-slate-700"
-                      >
-                        {opt}
-                      </span>
-                    ))}
-                  </div>
-                )}
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
+      {subView === 'CUSTOM_PROPERTIES' && <CrmPropertiesSettings onShowToast={onShowToast} />}
 
       {/* ====================================================================
           SUB-VIEW 4: CORPORATE SECURITY MFA, ROUTE PROTECTION & SUBDOMAIN
       ==================================================================== */}
+      {subView === 'MCP_INTEGRATIONS' && (
+        <McpIntegrationsPanel users={rbacState?.users || []} activeUser={activeUser} onShowToast={onShowToast} />
+      )}
+
       {subView === 'SUBDOMAIN_SECURITY' && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 text-xs">
           <div className="lg:col-span-7 bg-white rounded-xl border border-slate-200 p-5 shadow-xs space-y-4">

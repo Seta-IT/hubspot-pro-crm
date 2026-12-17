@@ -141,7 +141,7 @@ export interface DuplicateCandidatePair<T> {
   mergeBlockedReason?: string;
 }
 
-function choosePrimaryRecord<T extends { completenessScore: number; updatedAt: string; createdAt: string }>(
+export function choosePrimaryRecord<T extends { completenessScore: number; updatedAt: string; createdAt: string }>(
   a: T,
   b: T
 ): { primary: T; duplicate: T } {
@@ -431,6 +431,18 @@ export function buildMergePlanCounts(
   };
 }
 
+/**
+ * Item 3 da auditoria (15/12): tamanho máximo de um grupo de contatos para gerar pares.
+ * Um e-mail ou telefone repetido em mais de 100 contatos é endereço genérico ou central
+ * telefônica (não é duplicidade); empresa, domínio ou prefixo com mais de 1.000 contatos geraria
+ * mais de meio milhão de comparações. O par continua avaliado por qualquer outro grupo em comum.
+ */
+export const CONTACT_EXACT_GROUP_MAX = 100;
+export const CONTACT_GROUP_MAX = 1000;
+export function contactGroupMaxSize(key: string): number {
+  return key.startsWith('e:') || key.startsWith('p:') ? CONTACT_EXACT_GROUP_MAX : CONTACT_GROUP_MAX;
+}
+
 class PairBuckets {
   private buckets = new Map<string, number[]>();
   add(key: string | null | undefined, idx: number): void {
@@ -453,6 +465,35 @@ class PairBuckets {
       }
     }
     return out;
+  }
+  /**
+   * Pares (i<j) que dividem ao menos um grupo, cada um uma vez só (no grupo de menor chave em
+   * comum), sem guardar todos os pares em memória. Ordem não definida.
+   */
+  *uniquePairs(maxSize: (key: string) => number = () => Infinity): Generator<[number, number]> {
+    const keysOf = new Map<number, string[]>();
+    for (const [key, b] of this.buckets) {
+      if (b.length > maxSize(key)) continue;
+      for (const idx of b) {
+        const ks = keysOf.get(idx);
+        if (ks) ks.push(key);
+        else keysOf.set(idx, [key]);
+      }
+    }
+    for (const [key, b] of this.buckets) {
+      if (b.length < 2 || b.length > maxSize(key)) continue;
+      for (let x = 0; x < b.length; x++) {
+        const kx = keysOf.get(b[x])!;
+        for (let y = x + 1; y < b.length; y++) {
+          if (b[x] === b[y]) continue;
+          const ky = keysOf.get(b[y])!;
+          let first = key;
+          for (const k of kx) if (k < first && ky.includes(k)) first = k;
+          if (first !== key) continue;
+          yield b[x] < b[y] ? [b[x], b[y]] : [b[y], b[x]];
+        }
+      }
+    }
   }
   groups(): number[][] {
     return [...this.buckets.values()];
@@ -495,7 +536,12 @@ export function detectDuplicateContacts(
     if (localPrefix[i]) buckets.add(`l:${localPrefix[i]}`, i);
   }
 
-  for (const [i, j] of sortedPairKeys(buckets.pairs(n), n)) {
+  // Auditoria 15/12 (item 3): os pares não vão mais todos para um Set (com ~5,8 mil contatos no
+  // mesmo grupo, como a central telefônica de uma empresa, o Set estourava "Set maximum size
+  // exceeded" e derrubava o bootstrap). Cada par é visto uma vez só, no menor grupo em comum, e
+  // os resultados são ordenados pela mesma chave de par de antes: saída idêntica.
+  const resultKeys: number[] = [];
+  for (const [i, j] of buckets.uniquePairs(contactGroupMaxSize)) {
     const c1 = contacts[i];
     const c2 = contacts[j];
 
@@ -564,6 +610,7 @@ export function detectDuplicateContacts(
         counts
       );
 
+      resultKeys.push(i * n + j);
       results.push({
         entityType: 'CONTACT',
         primary,
@@ -575,7 +622,8 @@ export function detectDuplicateContacts(
     }
   }
 
-  return results.sort((a, b) => b.confidenceScore - a.confidenceScore);
+  const order = results.map((_, x) => x).sort((a, b) => resultKeys[a] - resultKeys[b]);
+  return order.map((x) => results[x]).sort((a, b) => b.confidenceScore - a.confidenceScore);
 }
 
 export function normalizeCnpjDigits(cnpj: string | null | undefined): string {
@@ -834,7 +882,249 @@ export function detectProtectedBranchCompaniesNaive(companies: Company[]): Prote
   return pairs;
 }
 
+// ----------------------------------------------------------------------------
+// Similaridade de nomes de empresa já normalizados (normalizeTextForComparison aplicado).
+// Mesma regra de max(jaroWinklerSimilarity, levenshteinSimilarity), sem renormalizar a cada par.
+// ----------------------------------------------------------------------------
+const NAME_SIM_THRESHOLD = 0.85;
+
+const NAME_HIST_SLOTS = 37; // a-z, 0-9 e espaço (o texto normalizado só tem esses caracteres)
+
+function nameCharHistogram(names: string[]): Int16Array {
+  const hist = new Int16Array(names.length * NAME_HIST_SLOTS);
+  for (let i = 0; i < names.length; i++) {
+    const t = names[i];
+    for (let x = 0; x < t.length; x++) {
+      const ch = t.charCodeAt(x);
+      const slot = ch >= 97 && ch <= 122 ? ch - 97 : ch >= 48 && ch <= 57 ? 26 + ch - 48 : 36;
+      hist[i * NAME_HIST_SLOTS + slot]++;
+    }
+  }
+  return hist;
+}
+
+/** Caracteres em comum (multiconjunto) entre os nomes i e j: teto para os "matches" do Jaro. */
+function commonCharCount(hist: Int16Array, i: number, j: number): number {
+  let total = 0;
+  const oi = i * NAME_HIST_SLOTS;
+  const oj = j * NAME_HIST_SLOTS;
+  for (let x = 0; x < NAME_HIST_SLOTS; x++) total += Math.min(hist[oi + x], hist[oj + x]);
+  return total;
+}
+
+// Levenshtein com teto: distância exata quando <= maxDist; senão devolve maxDist + 1.
+// Uma linha só de memória e corte quando o mínimo da linha já passa do teto (limite inferior).
+let levPrev = new Int32Array(64);
+let levCur = new Int32Array(64);
+function levenshteinWithin(a: string, b: string, maxDist: number): number {
+  const m = a.length;
+  const k = b.length;
+  if (Math.abs(m - k) > maxDist) return maxDist + 1;
+  if (levPrev.length <= k) {
+    levPrev = new Int32Array((k + 1) * 2);
+    levCur = new Int32Array((k + 1) * 2);
+  }
+  let prev = levPrev;
+  let cur = levCur;
+  for (let j = 0; j <= k; j++) prev[j] = j;
+  for (let i = 1; i <= m; i++) {
+    cur[0] = i;
+    let rowMin = i;
+    const ca = a.charCodeAt(i - 1);
+    for (let j = 1; j <= k; j++) {
+      const cost = ca === b.charCodeAt(j - 1) ? 0 : 1;
+      let v = prev[j - 1] + cost;
+      if (prev[j] + 1 < v) v = prev[j] + 1;
+      if (cur[j - 1] + 1 < v) v = cur[j - 1] + 1;
+      cur[j] = v;
+      if (v < rowMin) rowMin = v;
+    }
+    if (rowMin > maxDist) return maxDist + 1;
+    const t = prev;
+    prev = cur;
+    cur = t;
+  }
+  return prev[k] <= maxDist ? prev[k] : maxDist + 1;
+}
+
+/**
+ * max(Jaro-Winkler, Levenshtein) de dois nomes já normalizados, como as funções públicas.
+ * O valor é exato sempre que o resultado for >= 0,85 (o único caso em que a nota é usada);
+ * abaixo disso garante só que fica abaixo de 0,85.
+ */
+export function normalizedNameSimilarity(a: string, b: string): number {
+  let jw = 0;
+  if (a && b) {
+    const jaro = jaroSimilarity(a, b);
+    let prefix = 0;
+    const maxPrefix = Math.min(4, a.length, b.length);
+    for (let k = 0; k < maxPrefix; k++) {
+      if (a[k] === b[k]) prefix++;
+      else break;
+    }
+    jw = jaro + prefix * 0.1 * (1 - jaro);
+  }
+  if (!a && !b) return Math.max(jw, 1);
+  if (!a || !b) return jw;
+  const maxLen = Math.max(a.length, b.length);
+  // Levenshtein só importa se puder superar o Jaro-Winkler e chegar a 0,85.
+  const floor = Math.max(jw, NAME_SIM_THRESHOLD);
+  const maxDist = Math.floor((1 - floor) * maxLen + 1e-9) + 1;
+  const d = levenshteinWithin(a, b, maxDist);
+  if (d > maxDist) return jw;
+  return Math.max(jw, 1 - d / maxLen);
+}
+
 export function detectDuplicateCompanies(
+  companies: Company[],
+  contacts: Contact[] = [],
+  deals: Deal[] = [],
+  timelineEvents: TimelineEvent[] = []
+): DuplicateCandidatePair<Company>[] {
+  const results: DuplicateCandidatePair<Company>[] = [];
+  const n = companies.length;
+  if (n < 2) return results;
+  const counts = buildMergePlanCounts(contacts, deals, timelineEvents);
+
+  const cnpjs = companies.map((c) => validateCnpj(c.cnpj));
+  const domains = companies.map((c) => normalizeCorporateDomain(c.domain));
+  // Mesma normalização usada por jaroWinklerSimilarity/levenshteinSimilarity sobre o nome sem sufixos.
+  const names = companies.map((c) => normalizeTextForComparison(normalizeCompanyNameForComparison(c.name)));
+
+  const exact = new PairBuckets();
+  const emptyNames: number[] = [];
+  // Nomes agrupados por tamanho; para cada nome, só tamanhos compatíveis com Lev >= 0.85 são vistos,
+  // e o trigrama filtra dentro disso. Jaro-Winkler alto com tamanhos muito diferentes é raro, por isso
+  // a janela de tamanho é larga e, quando o Jaro poderia passar sem Levenshtein, o par é incluído.
+  for (let i = 0; i < n; i++) {
+    if (cnpjs[i].digits) exact.add(`cnpj:${cnpjs[i].digits}`, i);
+    if (domains[i].isValid && domains[i].domain) exact.add(`dom:${domains[i].domain}`, i);
+    if (!names[i]) emptyNames.push(i);
+  }
+  const candidates = exact.pairs(n);
+  // Nomes vazios: levenshteinSimilarity('', '') = 1 => duplicados entre si.
+  for (let x = 0; x < emptyNames.length; x++) {
+    for (let y = x + 1; y < emptyNames.length; y++) {
+      candidates.add(emptyNames[x] * n + emptyNames[y]);
+    }
+  }
+
+  // Comparação de nomes: todos os pares de nomes não vazios, com filtro barato de tamanho antes da
+  // similaridade. Para manter equivalência com a varredura completa, o filtro só descarta quando
+  // nem Levenshtein nem Jaro-Winkler podem chegar a 0.85.
+  // Jaro <= (1/3) * (1 + min/max + 1) quando matches <= min => se min/max <= 0.55, jaro <= 0.85;
+  // Winkler soma no máximo prefix*0.1*(1-jaro) <= 0.4*(1-jaro)... então limite conservador.
+  // Desempenho (auditoria 15/12): com 4,4 mil empresas são ~9,7 milhões de pares de nomes. Antes,
+  // todo par entrava no Set e cada um normalizava os dois nomes 6 vezes e rodava Jaro-Winkler e
+  // Levenshtein (~2 min por chamada; o bootstrap chamava 2 vezes). Agora:
+  //  1) os nomes já normalizados são usados direto (mesmo texto que jaro/levenshtein normalizariam);
+  //  2) um teto barato por contagem de caracteres em comum (m) descarta o par quando nem
+  //     Jaro-Winkler nem Levenshtein podem chegar a 0,85: jaro <= (m/l1 + m/l2 + 1)/3 e
+  //     levenshtein <= m/maxLen (a distância é >= maxLen - m);
+  //  3) só pares com nome similar (>= 0,85) entram nos candidatos, e a nota fica guardada.
+  // O resultado é idêntico ao da varredura completa (ver tests/dedup-empresas-desempenho.test.ts).
+  const nameSimCache = new Map<number, number>();
+  const hist = nameCharHistogram(names);
+  const idxByLen: number[] = [];
+  for (let i = 0; i < n; i++) if (names[i]) idxByLen.push(i);
+  for (let x = 0; x < idxByLen.length; x++) {
+    const i = idxByLen[x];
+    const a = names[i];
+    for (let y = x + 1; y < idxByLen.length; y++) {
+      const j = idxByLen[y];
+      const b = names[j];
+      const maxLen = Math.max(a.length, b.length);
+      const minLen = Math.min(a.length, b.length);
+      if (minLen / maxLen < 0.85) {
+        const jaroUpper = (minLen / a.length + minLen / b.length + 1) / 3;
+        const jwUpper = jaroUpper + Math.min(4, minLen) * 0.1 * (1 - jaroUpper);
+        if (jwUpper < 0.85) continue;
+      }
+      if (a !== b) {
+        const m = commonCharCount(hist, i, j);
+        const jaroCap = m === 0 ? 0 : (m / a.length + m / b.length + 1) / 3;
+        const jwCap = jaroCap + Math.min(4, minLen) * 0.1 * (1 - jaroCap);
+        if (jwCap < NAME_SIM_THRESHOLD - 1e-9 && m / maxLen < NAME_SIM_THRESHOLD - 1e-9) continue;
+      }
+      const sim = normalizedNameSimilarity(a, b);
+      if (sim < NAME_SIM_THRESHOLD) continue;
+      const key = i * n + j;
+      nameSimCache.set(key, sim);
+      candidates.add(key);
+    }
+  }
+
+  for (const [i, j] of sortedPairKeys(candidates, n)) {
+    const comp1 = companies[i];
+    const comp2 = companies[j];
+
+    // REGRA FISCAL ESTRITA: Empresas com CNPJs preenchidos e diferentes NUNCA são duplicadas (ex: Matriz e Filial)
+    if (haveConflictingCnpjs(comp1.cnpj, comp2.cnpj)) {
+      continue;
+    }
+
+    const matchReasons: string[] = [];
+    let maxConfidence = 0;
+
+    // 1. Exact CNPJ match
+    const cnpj1 = cnpjs[i];
+    const cnpj2 = cnpjs[j];
+    if (cnpj1.digits && cnpj2.digits && cnpj1.digits === cnpj2.digits) {
+      matchReasons.push(`CNPJ idêntico (${cnpj1.formatted || cnpj1.digits})`);
+      maxConfidence = Math.max(maxConfidence, 100);
+    }
+
+    // 2. Exact Corporate Domain match
+    const dom1 = domains[i];
+    const dom2 = domains[j];
+    if (dom1.isValid && dom2.isValid && dom1.domain && dom1.domain === dom2.domain) {
+      matchReasons.push(`Domínio corporativo idêntico (${dom1.domain})`);
+      maxConfidence = Math.max(maxConfidence, 97);
+    }
+
+    // 3. Fuzzy Company Name similarity
+    const cached = nameSimCache.get(i * n + j);
+    const bestSim = cached !== undefined ? cached : normalizedNameSimilarity(names[i], names[j]);
+
+    if (bestSim >= 0.85) {
+      const fuzzyScore = Math.min(92, Math.round(bestSim * 94));
+      matchReasons.push(`Razão social / nome similar (${Math.round(bestSim * 100)}%)`);
+      maxConfidence = Math.max(maxConfidence, fuzzyScore);
+    }
+
+    if (matchReasons.length > 0 && maxConfidence >= 75) {
+      const { primary, duplicate } = choosePrimaryRecord(comp1, comp2);
+      const suggestedMerge = buildCompanyMergePlan(
+        primary,
+        duplicate,
+        matchReasons,
+        maxConfidence,
+        contacts,
+        deals,
+        timelineEvents,
+        counts
+      );
+
+      const mergeBlock = getCompanyMergeBlock(primary.cnpj, duplicate.cnpj);
+      results.push({
+        entityType: 'COMPANY',
+        primary,
+        duplicate,
+        confidenceScore: maxConfidence,
+        matchReasons,
+        suggestedMerge,
+        ...(mergeBlock
+          ? { mergeBlocked: true, mergeBlockedCode: mergeBlock.code, mergeBlockedReason: mergeBlock.reason }
+          : {}),
+      });
+    }
+  }
+
+  return results.sort((a, b) => b.confidenceScore - a.confidenceScore);
+}
+
+/** Implementação anterior (todos os pares no Set, renormalizando por par). Mantida só como referência dos testes. */
+export function detectDuplicateCompaniesNaive(
   companies: Company[],
   contacts: Contact[] = [],
   deals: Deal[] = [],

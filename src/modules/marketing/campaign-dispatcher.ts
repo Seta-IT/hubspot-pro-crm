@@ -321,7 +321,7 @@ export async function enqueueCampaign(
     rows.push({
       campaignId: campaign.id,
       contactId: c.id,
-      email: c.email.trim().toLowerCase(),
+      email: (c.email || "").trim().toLowerCase(),
       templateId: template.id,
       templateVersion: version.version,
       purpose: template.purpose,
@@ -501,7 +501,7 @@ async function runQueue(
       await skip(!contact ? 'Contato removido.' : 'Campanha removida.');
       continue;
     }
-    if (contact.email.trim().toLowerCase() !== send.email) {
+    if ((contact.email || "").trim().toLowerCase() !== send.email) {
       await skip('E-mail do contato mudou desde o enfileiramento.');
       continue;
     }

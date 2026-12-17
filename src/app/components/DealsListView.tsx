@@ -9,6 +9,7 @@
 // o servidor revalida cada PATCH/DELETE.
 // ============================================================================
 import React, { useMemo, useState } from 'react';
+import { findProperty, propertyDisplay, propertyRawValue, useCrmProperties } from '../lib/crm-properties-client';
 import {
   bulkDeleteGate,
   bulkResultMessage,
@@ -120,6 +121,7 @@ export interface DealsListViewProps {
 }
 
 export default function DealsListView(props: DealsListViewProps) {
+  const dealPropDefs = useCrmProperties('DEAL');
   const { deals, pipelines, onOpenDeal, onShowToast } = props;
   const canEdit = props.canEditDeal === true;
   const canDelete = props.canDeleteDeal === true;
@@ -173,6 +175,14 @@ export default function DealsListView(props: DealsListViewProps) {
     const s = stageMap.get(d.stageId);
     return s ? s.name + ' (' + s.pipelineName + ')' : d.stageName || '';
   };
+  // Paridade HubSpot (16/12): listas mostram o rótulo; o motivo (lista) vem antes da descrição.
+  const solucaoDef = findProperty(dealPropDefs, 'solucao');
+  const wonDef = findProperty(dealPropDefs, 'deal_won_reason');
+  const lostDef = findProperty(dealPropDefs, 'deal_lost_reason');
+  const solutionText = (d: EnrichedDeal) =>
+    propertyDisplay(solucaoDef, propertyRawValue(solucaoDef, 'solucao', d.customProperties) ?? firstDefinedProperty(d.customProperties, SOLUTION_KEYS));
+  const reasonText = (def: typeof wonDef, name: string, cp: Record<string, unknown> | undefined, desc: string | null | undefined) =>
+    [propertyDisplay(def, propertyRawValue(def, name, cp)), (desc || '').trim()].filter(Boolean).join(' • ');
   const columns: CrmColumnDef<EnrichedDeal>[] = [
     {
       id: 'contacts',
@@ -211,7 +221,7 @@ export default function DealsListView(props: DealsListViewProps) {
         ),
       csv: (d) => d.company?.name || '',
     },
-    { id: 'wonReason', label: 'Motivo do ganho', defaultOn: true, render: (d) => txt(d.wonReason), csv: (d) => d.wonReason || '' },
+    { id: 'wonReason', label: 'Motivo do ganho', defaultOn: true, render: (d) => txt(reasonText(wonDef, 'deal_won_reason', d.customProperties, d.wonReason)), csv: (d) => reasonText(wonDef, 'deal_won_reason', d.customProperties, d.wonReason) },
     {
       id: 'proposalLink',
       label: 'Link da proposta',
@@ -229,14 +239,14 @@ export default function DealsListView(props: DealsListViewProps) {
       csv: (d) => String(firstDefinedProperty(d.customProperties, PROPOSAL_LINK_KEYS) ?? ''),
     },
     { id: 'pipeline', label: 'Pipeline', defaultOn: true, render: (d) => txt(formatPipelineDisplayName(pipelineMap.get(d.pipelineId)?.name)), csv: (d) => formatPipelineDisplayName(pipelineMap.get(d.pipelineId)?.name) },
-    { id: 'solution', label: 'Solução', defaultOn: true, render: (d) => txt(firstDefinedProperty(d.customProperties, SOLUTION_KEYS)), csv: (d) => String(firstDefinedProperty(d.customProperties, SOLUTION_KEYS) ?? '') },
+    { id: 'solution', label: 'Solução', defaultOn: true, render: (d) => txt(solutionText(d)), csv: (d) => solutionText(d) },
     { id: 'number', label: 'Número', defaultOn: true, width: 110, render: (d) => txt(firstDefinedProperty(d.customProperties, PROPOSAL_NUMBER_KEYS)), csv: (d) => String(firstDefinedProperty(d.customProperties, PROPOSAL_NUMBER_KEYS) ?? '') },
     { id: 'owner', label: 'Proprietário do negócio', defaultOn: false, render: (d) => txt(d.ownerName), csv: (d) => d.ownerName || '' },
     { id: 'closeDate', label: 'Data de fechamento', defaultOn: false, render: (d) => txt(fmtDate(d.expectedCloseDate)), csv: (d) => fmtDate(d.expectedCloseDate) },
     { id: 'createdAt', label: 'Data de criação', defaultOn: false, render: (d) => txt(fmtDate(d.createdAt)), csv: (d) => fmtDate(d.createdAt) },
     { id: 'lastActivityAt', label: 'Data da última atividade', defaultOn: false, render: (d) => txt(fmtDate(d.lastActivityAt)), csv: (d) => fmtDate(d.lastActivityAt) },
     { id: 'mrr', label: 'Valor mensal', defaultOn: false, render: (d) => (props.renderMonthlyCell ? props.renderMonthlyCell(d) : d.mrr ? <span>{formatDealMoney(d.mrr, d.currency)}</span> : DASH), csv: (d) => String(d.mrr ?? '') },
-    { id: 'lostReason', label: 'Motivo da perda', defaultOn: false, render: (d) => txt(d.lostReason), csv: (d) => d.lostReason || '' },
+    { id: 'lostReason', label: 'Motivo da perda', defaultOn: false, render: (d) => txt(reasonText(lostDef, 'deal_lost_reason', d.customProperties, d.lostReason)), csv: (d) => reasonText(lostDef, 'deal_lost_reason', d.customProperties, d.lostReason) },
   ];
 
   const exportView = (visible: CrmColumnDef<EnrichedDeal>[]) => {
