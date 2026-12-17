@@ -49,6 +49,9 @@ CREATE TABLE IF NOT EXISTS erp_lpu_items (
   ultimo_preco NUMERIC(16,2) NOT NULL,
   ultima_data DATE NOT NULL,
   preco_referencia NUMERIC(16,2) NOT NULL,
+  preco_observado NUMERIC(16,2) NOT NULL,
+  preco_spare NUMERIC(16,2),
+  regra TEXT,
   poucas_amostras BOOLEAN NOT NULL DEFAULT FALSE,
   fontes JSONB NOT NULL DEFAULT '[]'::jsonb,
   run_id INTEGER NOT NULL,
@@ -120,7 +123,7 @@ export async function recalcularLpu(
     const runId = Number(run.rows[0].id);
     // Troca o conteúdo da tabela derivada (só ela) dentro da mesma transação.
     await client.query('TRUNCATE erp_lpu_items');
-    const COLS = 20;
+    const COLS = 23;
     for (let i = 0; i < res.itens.length; i += 200) {
       const lote = res.itens.slice(i, i + 200);
       const params: unknown[] = [];
@@ -128,14 +131,14 @@ export async function recalcularLpu(
         params.push(
           it.modalidade, it.chave, it.nome, it.partNumber, it.ocorrencias, it.media, it.mediana, it.minimo, it.maximo,
           it.mediaSemOutliers, it.outliers, it.ocorrencias12m, it.mediana12m, it.ultimoPreco, it.ultimaData,
-          it.precoReferencia, it.poucasAmostras, JSON.stringify(it.fontes), runId, `${it.nome} ${it.partNumber}`.toLowerCase()
+          it.precoReferencia, it.precoObservado, it.precoSpare, it.regra, it.poucasAmostras, JSON.stringify(it.fontes), runId, `${it.nome} ${it.partNumber}`.toLowerCase()
         );
         return `(${Array.from({ length: COLS }, (_, k) => `$${j * COLS + k + 1}`).join(', ')})`;
       });
       await client.query(
         `INSERT INTO erp_lpu_items (modalidade, chave, nome, part_number, ocorrencias, media, mediana, minimo, maximo,
            media_sem_outliers, outliers, ocorrencias_12m, mediana_12m, ultimo_preco, ultima_data, preco_referencia,
-           poucas_amostras, fontes, run_id, search_text) VALUES ${tuplas.join(', ')}`,
+           preco_observado, preco_spare, regra, poucas_amostras, fontes, run_id, search_text) VALUES ${tuplas.join(', ')}`,
         params
       );
     }
@@ -237,6 +240,9 @@ export async function listarLpu(db: PgQ, f: LpuFiltro): Promise<{ total: number;
       ultimoPreco: Number(x.ultimo_preco),
       ultimaData: x.ultima_data instanceof Date ? x.ultima_data.toISOString().slice(0, 10) : String(x.ultima_data),
       precoReferencia: Number(x.preco_referencia),
+      precoObservado: Number(x.preco_observado),
+      precoSpare: num(x.preco_spare),
+      regra: x.regra || null,
       poucasAmostras: Boolean(x.poucas_amostras),
       fontes: Array.isArray(x.fontes) ? x.fontes : [],
     })),

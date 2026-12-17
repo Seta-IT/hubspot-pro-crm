@@ -127,6 +127,38 @@ describe('LPU: cálculo completo', () => {
   });
 });
 
+describe('LPU: Spare Parts = Locação - 45%', () => {
+  const propostas: LpuPropostaIn[] = [
+    prop('5001', '2026-11-01', 'LOCACAO', [{ sku: 'N9K-C9372PX-E', description: 'Nexus 9372', quantity: 1, unitPrice: 1000 }]),
+    prop('5002', '2026-10-01', 'LOCACAO', [{ sku: 'N9K-C9372PX-E', description: 'Nexus 9372', quantity: 1, unitPrice: 1200 }]),
+    prop('5003', '2026-09-01', 'LOCACAO', [{ sku: 'N9K-C9372PX-E', description: 'Nexus 9372', quantity: 1, unitPrice: 1100 }]),
+    prop('5004', '2026-11-05', 'SPARE_PARTS', [{ sku: 'N9K-C9372PX-E', description: 'Nexus 9372', quantity: 1, unitPrice: 700 }]),
+    prop('5005', '2026-11-05', 'SPARE_PARTS', [{ sku: 'GLC-T', description: 'GLC-T', quantity: 1, unitPrice: 40 }]),
+  ];
+  const r = calcularLpu(propostas, [], AGORA);
+  const loc = r.itens.find((i) => i.modalidade === 'LOCACAO_MENSAL' && i.chave === 'pn:N9K-C9372PX-E');
+  const spare = r.itens.find((i) => i.modalidade === 'SPARE_PARTS' && i.chave === 'pn:N9K-C9372PX-E');
+  const semLoc = r.itens.find((i) => i.modalidade === 'SPARE_PARTS' && i.chave === 'pn:GLC-T');
+
+  it('locação ganha o preço de spare (55% da referência)', () => {
+    assert.equal(loc?.precoReferencia, 1100);
+    assert.equal(loc?.precoSpare, 605);
+    assert.equal(loc?.regra, null);
+  });
+
+  it('spare com locação correspondente usa a regra e guarda a mediana observada', () => {
+    assert.equal(spare?.precoReferencia, 605);
+    assert.equal(spare?.precoObservado, 700);
+    assert.equal(spare?.regra, 'SPARE_45_LOCACAO');
+    assert.equal(spare?.precoSpare, null);
+  });
+
+  it('spare sem locação fica com a mediana observada', () => {
+    assert.equal(semLoc?.precoReferencia, 40);
+    assert.equal(semLoc?.regra, null);
+  });
+});
+
 describe('LPU: banco', () => {
   it('filtro SQL parametrizado e limites', () => {
     const f = montarFiltroSql({ q: "50%_'x", modalidade: 'VENDA', somenteConfiaveis: true, limit: 99999, offset: -5 });

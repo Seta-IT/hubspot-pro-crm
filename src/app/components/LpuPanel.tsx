@@ -22,6 +22,9 @@ interface Item {
   ultimoPreco: number;
   ultimaData: string;
   precoReferencia: number;
+  precoObservado: number;
+  precoSpare: number | null;
+  regra: string | null;
   poucasAmostras: boolean;
   fontes: string[];
 }
@@ -107,7 +110,7 @@ export default function LpuPanel() {
         <div>
           <h2 className="text-lg font-semibold text-slate-900">LPU: preços médios dos orçamentos</h2>
           <p className="text-sm text-slate-500">
-            Preço de referência = mediana dos últimos 12 meses (com 3 ou mais orçamentos); senão, mediana dos últimos 24 meses.
+            Preço de referência = mediana dos últimos 12 meses (com 3 ou mais orçamentos); senão, mediana dos últimos 24 meses. Spare Parts = locação mensal do mesmo item com 45% de desconto.
             {c ? ` Calculada em ${new Date(c.calculadoEm).toLocaleString('pt-BR')} com ${c.linhasUsadas.toLocaleString('pt-BR')} linhas de propostas e contratos desde ${dataBr(c.janelaInicio)}. Recalcula sozinha toda semana.` : ''}
           </p>
         </div>
@@ -160,7 +163,11 @@ export default function LpuPanel() {
                       {it.partNumber && <div className="text-xs text-slate-500">{it.partNumber}</div>}
                     </td>
                     <td className="px-3 py-2 text-slate-600">{ROTULO[it.modalidade]}</td>
-                    <td className="px-3 py-2 text-right font-semibold text-slate-900">{brl(it.precoReferencia)}</td>
+                    <td className="px-3 py-2 text-right font-semibold text-slate-900">
+                      {brl(it.precoReferencia)}
+                      {it.precoSpare !== null && <div className="text-xs font-normal text-slate-500" title="Spare Parts = locação com 45% de desconto">spare: {brl(it.precoSpare)}</div>}
+                      {it.regra === 'SPARE_45_LOCACAO' && <div className="text-xs font-normal text-slate-500" title="45% abaixo da referência de locação do mesmo item">regra: locação − 45%</div>}
+                    </td>
                     <td className="px-3 py-2 text-right">{brl(it.mediana)}</td>
                     <td className="px-3 py-2 text-right">{brl(it.media)}</td>
                     <td className="px-3 py-2 text-right text-slate-600">{brl(it.minimo)} – {brl(it.maximo)}</td>
@@ -174,7 +181,7 @@ export default function LpuPanel() {
                   {aberto === id && (
                     <tr className="bg-slate-50 text-xs text-slate-600">
                       <td colSpan={8} className="px-3 py-2">
-                        Últimos 12 meses: {it.ocorrencias12m} orçamento(s), mediana {brl(it.mediana12m)}. Média sem os fora da curva: {brl(it.mediaSemOutliers)}. Origens mais recentes: {it.fontes.join(', ') || '—'}.
+                        Últimos 12 meses: {it.ocorrencias12m} orçamento(s), mediana {brl(it.mediana12m)}. Média sem os fora da curva: {brl(it.mediaSemOutliers)}.{it.regra ? ` Mediana dos orçamentos de spare: ${brl(it.precoObservado)}.` : ''} Origens mais recentes: {it.fontes.join(', ') || '—'}.
                       </td>
                     </tr>
                   )}

@@ -12,7 +12,10 @@
 //    média sem outliers vai à parte;
 //  - equipamento com preço mensal em proposta/contrato de serviço vai para Locação mensal;
 //  - Spare Parts é modalidade própria;
-//  - preço de referência = mediana dos últimos 12 meses (com 3+ amostras), senão a de 24 meses.
+//  - preço de referência = mediana dos últimos 12 meses (com 3+ amostras), senão a de 24 meses;
+//  - Spare Parts vale 45% menos que a Locação mensal do mesmo item (decisão de 17/12/2026):
+//    o item de Locação ganha o preço de spare (55% da referência) e o item de Spare Parts com
+//    Locação correspondente passa a ter essa referência; sem Locação, fica a mediana observada.
 // ============================================================================
 
 export type LpuModalidade = 'VENDA' | 'LOCACAO_MENSAL' | 'SERVICO' | 'SPARE_PARTS';
@@ -22,6 +25,8 @@ export const LPU_MODALIDADES: LpuModalidade[] = ['VENDA', 'LOCACAO_MENSAL', 'SER
 export const LPU_JANELA_MESES = 24;
 export const LPU_RECORTE_MESES = 12;
 export const LPU_MIN_AMOSTRAS = 3;
+/** Spare Parts = Locação mensal com 45% de desconto (Marcéllo, 17/12/2026). */
+export const LPU_SPARE_DESCONTO = 0.45;
 
 export interface LpuPropostaItemIn {
   sku?: string | null;
@@ -86,6 +91,12 @@ export interface LpuItem {
   ultimoPreco: number;
   ultimaData: string;
   precoReferencia: number;
+  /** Mediana observada (12m com 3+, senão 24m), antes de qualquer regra. */
+  precoObservado: number;
+  /** Só em Locação mensal: preço de spare = referência x (1 - 45%). */
+  precoSpare: number | null;
+  /** 'SPARE_45_LOCACAO' quando a referência veio da regra do spare. */
+  regra: string | null;
   poucasAmostras: boolean;
   /** Até 5 origens mais recentes (ex.: "proposta 4715", "contrato GC-3544"). */
   fontes: string[];
@@ -351,12 +362,33 @@ export function agregar(linhas: LpuLinha[], recorteInicio: Date): LpuItem[] {
       ultimoPreco: g[0].preco,
       ultimaData: g[0].data,
       precoReferencia: round2(med12 !== null && p12.length >= LPU_MIN_AMOSTRAS ? med12 : med),
+      precoObservado: round2(med12 !== null && p12.length >= LPU_MIN_AMOSTRAS ? med12 : med),
+      precoSpare: null,
+      regra: null,
       poucasAmostras: g.length < LPU_MIN_AMOSTRAS,
       fontes: [...new Set(g.map((l) => l.ref))].slice(0, 5),
     });
   }
+  aplicarRegraSpare(itens);
   itens.sort((a, b) => a.modalidade.localeCompare(b.modalidade) || a.nome.localeCompare(b.nome, 'pt-BR'));
   return itens;
+}
+
+/** Spare Parts = Locação mensal do mesmo item com 45% de desconto. Altera os itens no lugar. */
+export function aplicarRegraSpare(itens: LpuItem[]): void {
+  const locacao = new Map<string, LpuItem>();
+  for (const it of itens) {
+    if (it.modalidade !== 'LOCACAO_MENSAL') continue;
+    it.precoSpare = round2(it.precoReferencia * (1 - LPU_SPARE_DESCONTO));
+    locacao.set(it.chave, it);
+  }
+  for (const it of itens) {
+    if (it.modalidade !== 'SPARE_PARTS') continue;
+    const loc = locacao.get(it.chave);
+    if (!loc || loc.precoSpare === null) continue;
+    it.precoReferencia = loc.precoSpare;
+    it.regra = 'SPARE_45_LOCACAO';
+  }
 }
 
 export function calcularLpu(propostas: LpuPropostaIn[], contratos: LpuContratoIn[], agora: Date = new Date()): LpuResultado {
