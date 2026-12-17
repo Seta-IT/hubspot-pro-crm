@@ -103,6 +103,8 @@ export interface HubSpotEmailImportResult {
   read: number;
   imported: number;
   duplicates: number;
+  /** Já estavam no STI-hub (ex.: vindos do Outlook): não duplicados, só completados os vínculos. */
+  complemented: number;
   skippedNeverLog: number;
   skippedUnlinked: number;
   invalid: number;
@@ -119,7 +121,7 @@ export async function importHubSpotEmailHistory(opts: {
   maxPages?: number;
   dryRun?: boolean;
 }): Promise<HubSpotEmailImportResult> {
-  const res: HubSpotEmailImportResult = { pages: 0, read: 0, imported: 0, duplicates: 0, skippedNeverLog: 0, skippedUnlinked: 0, invalid: 0 };
+  const res: HubSpotEmailImportResult = { pages: 0, read: 0, imported: 0, duplicates: 0, complemented: 0, skippedNeverLog: 0, skippedUnlinked: 0, invalid: 0 };
   const patterns = (await opts.store.listNeverLog()).map((e) => e.pattern);
   let after: string | null = null;
   const maxPages = opts.maxPages ?? 10_000;
@@ -139,6 +141,13 @@ export async function importHubSpotEmailHistory(opts: {
       }
       if (!m.contactId && !m.companyId && !m.dealId) {
         res.skippedUnlinked++;
+        continue;
+      }
+      // Regra 17/12: o mesmo e-mail que já chegou por outra origem (Outlook) não é gravado de novo.
+      const same = m.internetMessageId ? await opts.store.findByInternetMessageId(m.internetMessageId) : null;
+      if (same && same.externalId !== m.externalId) {
+        res.complemented++;
+        if (!opts.dryRun) await opts.store.complementMessageLinks(same.id, { contactId: m.contactId, companyId: m.companyId, dealId: m.dealId });
         continue;
       }
       if (opts.dryRun) {

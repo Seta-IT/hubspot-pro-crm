@@ -88,7 +88,8 @@ describe('Navegação única no padrão HubSpot', () => {
           assert.ok(
             mapped.has(`erp:${group.id}:${sub.id}`) ||
               SETTINGS_NAV_ITEMS.some((item) => item.erpConfigSubId === sub.id) ||
-              ['CFG_MARCA', 'CFG_LOJAS', 'CFG_AVISOS'].includes(sub.id),
+              // CFG_MCP/CFG_APPS: mesmas telas de account-mcp/account-connected-apps (gate isAdmin, sem erpConfigSubId).
+              ['CFG_MARCA', 'CFG_LOJAS', 'CFG_AVISOS', 'CFG_MCP', 'CFG_APPS'].includes(sub.id),
             `config ${sub.id} deve ir para as configurações unificadas`
           );
         }

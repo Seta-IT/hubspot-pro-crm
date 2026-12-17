@@ -469,7 +469,7 @@ export default function ErpGestaoClickTab({
   );
   const [activeSubId, setActiveSubId] = useState<string>("INICIO");
   // Telas dedicadas de Configurações (padrão GestãoClick): sem o cabeçalho genérico, o banner e as abas da Central.
-  const isDedicatedCfgScreen = activeSection === 'CONFIGURACOES' && (activeSubId === 'CFG_CERTIFICADO' || activeSubId === 'CFG_GERAIS' || activeSubId === 'CFG_ORCAMENTO_OBS');
+  const isDedicatedCfgScreen = activeSection === 'CONFIGURACOES' && (activeSubId === 'CFG_CERTIFICADO' || activeSubId === 'CFG_GERAIS' || activeSubId === 'CFG_ORCAMENTO_OBS' || activeSubId === 'CFG_MCP' || activeSubId === 'CFG_APPS');
   // B2: Configurações por permissão (sessão do servidor + matriz rbac.ts). null = carregando (fail closed).
   const erpConfigAccess = useErpConfigAccess(activeUser?.id ?? null);
   // Sync GestãoClick e regime/parâmetros fiscais: mesma regra do gestaoClickPrivilege do servidor (2FA + admin ou ERP FULL).
@@ -7963,7 +7963,11 @@ export default function ErpGestaoClickTab({
                               ? 'MIGRATION_CHECKLIST'
                               : activeSubId === 'CFG_LOGS'
                                 ? 'DAILY_SYNC_LOGS'
-                                : 'USERS_RBAC'
+                                : activeSubId === 'CFG_MCP'
+                                  ? 'MCP_INTEGRATIONS'
+                                  : activeSubId === 'CFG_APPS'
+                                    ? 'CONNECTED_APPS'
+                                    : 'USERS_RBAC'
                     }
                     activeUser={activeUser}
                     onSelectActiveUser={onSelectActiveUser}

@@ -26,6 +26,8 @@ import {
   moduleAccessForScopes,
 } from '../src/app/components/McpIntegrationsPanel';
 import { SETTINGS_NAV_ITEMS } from '../src/app/lib/hubspot-nav';
+import { appLabel } from '../src/app/components/ConnectedAppsPanel';
+import type { TestOnlyMemoryIntegrationStore as MemStore } from '../src/modules/integration/store-memory';
 
 const ADMIN = { uid: 'usr-mcp-admin', email: 'admin.mcp@seta.test', name: 'Admin MCP' };
 const ROOT = join(__dirname, '..', '..');
@@ -178,5 +180,106 @@ describe('Configuracoes > MCP e chaves de API', () => {
     const panel = readFileSync(join(ROOT, 'src/app/components/StiHubAdminRbacPanel.tsx'), 'utf8');
     assert.match(panel, /subView === 'MCP_INTEGRATIONS'/);
     assert.match(panel, /<McpIntegrationsPanel/);
+  });
+});
+
+describe('MCP e chaves de API tambem no menu Configuracoes do ERP', () => {
+  it('item CFG_MCP no menu do ERP abre a aba MCP_INTEGRATIONS', () => {
+    const sidebar = readFileSync(join(ROOT, 'src/app/components/GestaoClickSidebar.tsx'), 'utf8');
+    assert.match(sidebar, /\{ id: 'CFG_MCP', label: 'API e MCP' \}/);
+    assert.match(sidebar, /\{ id: 'CFG_APPS', label: 'Aplicativos conectados' \}/);
+    const tab = readFileSync(join(ROOT, 'src/app/components/ErpGestaoClickTab.tsx'), 'utf8');
+    assert.match(tab, /activeSubId === 'CFG_MCP'\s*\?\s*'MCP_INTEGRATIONS'/);
+    assert.match(tab, /activeSubId === 'CFG_APPS'\s*\?\s*'CONNECTED_APPS'/);
+  });
+});
+
+describe('Configuracoes > Aplicativos conectados', () => {
+  const tok = (id: string, clientId: string, userId: string, createdAt: string, extra: Record<string, unknown> = {}) => ({
+    id,
+    accessTokenHash: `a-${id}`,
+    refreshTokenHash: `r-${id}`,
+    clientId,
+    userId,
+    scope: 'crm:contacts:read crm:deals:write',
+    portfolioScope: 'PROPRIOS' as const,
+    moduleAccess: { crm: true, chamados: false, erp: false },
+    teamMemberIds: [],
+    expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+    refreshExpiresAt: new Date(Date.now() + 30 * 86_400_000).toISOString(),
+    revokedAt: null,
+    createdAt,
+    ...extra,
+  });
+
+  it('lista uma linha por app e usuario, so com tokens ativos, e desconecta revogando todos', async () => {
+    const { deps } = makeEnv();
+    const store = deps.store as MemStore;
+    await store.insertOAuthClient({
+      clientId: 'stihub_oc_claude',
+      clientSecretHash: null,
+      clientName: 'Claude',
+      redirectUris: ['https://claude.ai/api/mcp/auth_callback'],
+      grantTypes: ['authorization_code', 'refresh_token'],
+      responseTypes: ['code'],
+      scope: 'crm:contacts:read',
+      tokenEndpointAuthMethod: 'none',
+      createdByIp: null,
+      createdAt: '2026-12-01T00:00:00.000Z',
+      revokedAt: null,
+    });
+    await store.insertToken(tok('t1', 'stihub_oc_claude', ADMIN.uid, '2026-12-10T10:00:00.000Z'));
+    await store.insertToken(tok('t2', 'stihub_oc_claude', ADMIN.uid, '2026-12-17T10:00:00.000Z'));
+    await store.insertToken(tok('t3', 'stihub_oc_claude', ADMIN.uid, '2026-12-05T10:00:00.000Z', { revokedAt: '2026-12-06T00:00:00.000Z' }));
+    await store.insertToken(
+      tok('t4', 'stihub_oc_claude', 'usr-outro', '2026-12-01T10:00:00.000Z', {
+        expiresAt: '2026-12-01T11:00:00.000Z',
+        refreshExpiresAt: '2026-12-02T10:00:00.000Z',
+      })
+    );
+
+    const list = await handleIamIntegrationKeys(req('GET', '/api/iam/integration-keys/connected-apps', { session: session() }), deps);
+    assert.equal(list.status, 200, JSON.stringify(list.body));
+    const rows = body(list).data;
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0].clientName, 'Claude');
+    assert.deepEqual(rows[0].redirectHosts, ['claude.ai']);
+    assert.equal(rows[0].activeTokens, 2);
+    assert.equal(rows[0].connectedAt, '2026-12-10T10:00:00.000Z');
+    assert.equal(rows[0].lastActivityAt, '2026-12-17T10:00:00.000Z');
+    assert.deepEqual(rows[0].scopes, ['crm:contacts:read', 'crm:deals:write']);
+    assert.equal(JSON.stringify(rows).includes('Hash'), false);
+    assert.equal(appLabel(rows[0]), 'Claude');
+
+    const rev = await handleIamIntegrationKeys(
+      req('POST', `/api/iam/integration-keys/connected-apps/stihub_oc_claude/${ADMIN.uid}/revoke`, { session: session() }),
+      deps
+    );
+    assert.equal(rev.status, 200, JSON.stringify(rev.body));
+    assert.equal(body(rev).data.revokedTokens, 2);
+    const after = await handleIamIntegrationKeys(req('GET', '/api/iam/integration-keys/connected-apps', { session: session() }), deps);
+    assert.equal(body(after).data.length, 0);
+    const again = await handleIamIntegrationKeys(
+      req('POST', `/api/iam/integration-keys/connected-apps/stihub_oc_claude/${ADMIN.uid}/revoke`, { session: session() }),
+      deps
+    );
+    assert.equal(again.status, 404);
+  });
+
+  it('sem sessao de admin nao lista nem desconecta', async () => {
+    const { deps } = makeEnv();
+    const list = await handleIamIntegrationKeys(req('GET', '/api/iam/integration-keys/connected-apps'), deps);
+    assert.equal(list.status, 401);
+    const rev = await handleIamIntegrationKeys(req('POST', '/api/iam/integration-keys/connected-apps/x/y/revoke'), deps);
+    assert.equal(rev.status, 401);
+  });
+
+  it('item Aplicativos conectados no menu, so admin, ao lado de API e MCP', () => {
+    const apps = SETTINGS_NAV_ITEMS.find((i) => i.id === 'account-connected-apps');
+    const mcp = SETTINGS_NAV_ITEMS.find((i) => i.id === 'account-mcp');
+    assert.ok(apps && mcp);
+    assert.equal(apps!.adminSubView, 'CONNECTED_APPS');
+    assert.equal(apps!.requiresAdmin, true);
+    assert.equal(mcp!.label, 'API e MCP');
   });
 });
