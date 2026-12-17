@@ -90,7 +90,7 @@ describe('Telas: controles escondidos pela mesma regra', () => {
   it('403 do sync e do daily-sync mostram aviso (não passam em silêncio)', () => {
     const h = tab.slice(tab.indexOf('const handleSyncGestaoClick'), tab.indexOf('const handleChangeTaxRegime'));
     assert.match(h, /gestaoClickDeniedMessage\(res\.status, 'sync'\)/);
-    const d = panel.slice(panel.indexOf('const handleRunDailySyncNow'), panel.indexOf('const handleUpdateChecklistItem'));
+    const d = panel.slice(panel.indexOf('const handleRunDailySyncNow'), panel.indexOf('useEffect(', panel.indexOf('const handleRunDailySyncNow')));
     assert.match(d, /gestaoClickDeniedMessage\(res\.status, 'sync'\)/);
   });
 });

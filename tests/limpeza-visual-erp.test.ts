@@ -66,7 +66,7 @@ describe('Moldura, sidebar e barra mobile do ERP', () => {
     assert.doesNotMatch(tab, /moduleCounts=\{\{/);
     const labels = GESTAO_CLICK_MENU_TREE.flatMap((g) => (g.subItems || []).map((x) => x.label));
     assert.ok(labels.includes('NF-e de importação'));
-    assert.ok(labels.includes('Homologação'));
+    assert.ok(!labels.includes('Homologação')); // tela fictícia removida em 17/12/2026
     assert.ok(!labels.some((l) => /Sebrae 4\.0|11 Módulos/.test(l)));
   });
   it('item ativo com fundo neutro e texto na cor de destaque; chips mobile neutros', () => {
@@ -83,7 +83,7 @@ describe('Abas de Configurações e Data Health', () => {
     assert.doesNotMatch(panel, /DIRETÓRIO DE CONTAS SETA TELECOM|STI-HUB MAILER|6\.414 Registros Reais|Ficha Fiscal e Bancária|CFG_EMPRESA \/ LOJA MATRIZ/);
     assert.doesNotMatch(panel, /\(`https:\/\/sti-hub\.vercel\.app\/proposta\/prop-seta-001`\)/); // texto de ajuda com link fixo
     assert.match(panel, />Dados da empresa</);
-    assert.match(panel, />Homologação da migração</);
+    assert.doesNotMatch(panel, /Homologação da migração|MIGRATION_CHECKLIST/);
   });
   it('SMTP/DKIM em seção recolhida; status da homologação em pílula clara', () => {
     assert.match(panel, /<details data-testid="smtp-detalhes"/);

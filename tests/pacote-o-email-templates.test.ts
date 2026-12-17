@@ -211,7 +211,6 @@ describe('Pacote O: botoes da Central de Administracao para quem nao e admin', (
         ['PATCH', '/api/admin/roles/VENDEDOR_SALES', { actionGuards: { canManageUsersRbac: true } }],
         ['PUT', '/api/admin/security', {}],
         ['PUT', '/api/admin/settings', { certificateSettings: { sefazEnvironment: 'HOMOLOGACAO' } }],
-        ['POST', '/api/admin/migration-checklist', { moduleNumber: 1, validationStatus: 'PASSOU' }],
         ['PATCH', '/api/erp/gestaoclick/config', { companyLegalName: 'X LTDA' }],
         ['PATCH', '/api/erp/gestaoclick/config', { taxRegime: 'SIMPLES_NACIONAL' }],
         ['POST', '/api/erp/gestaoclick/sync', {}],
