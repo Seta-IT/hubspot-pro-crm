@@ -10,6 +10,7 @@ import {
   sidebarQueueLabel,
   sidebarQueuesForPipeline,
   ticketMatchesQueue,
+  ticketEffectiveQueue,
   ticketQueueLabel,
   visibleQueuesForPipeline,
 } from '../lib/setadesk-queues';
@@ -2109,7 +2110,7 @@ export default function ServiceDeskTab({
                     Fila / Especialista
                   </label>
                   <select
-                    value={activeTicket.assignee}
+                    value={ticketEffectiveQueue(activeTicket)}
                     onChange={(e) =>
                       onUpdateTicket(activeTicket.id, { assignee: e.target.value })
                     }

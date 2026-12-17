@@ -1247,7 +1247,7 @@ describe('11. Pacotes NOC Telecom Seta: Filas N1/N2/N3, Conversão em O.S. ERP, 
     const createdFull = repo.getServiceTicketById(createdKey)!;
     assert.equal(createdFull.priority, 'CRITICAL');
     assert.equal(createdFull.equipmentSerial, 'SN-SETA-PABX-BM01');
-    assert.ok(createdFull.assignee.includes('NOC N2'));
+    assert.ok(createdFull.assignee === 'Suporte N2');
 
     // 3. Cliente responde em chamado que estava WAITING_CUSTOMER (JSM-103) -> volta para IN_PROGRESS
     const replyRes = await router.dispatch({

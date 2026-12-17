@@ -4679,11 +4679,12 @@ export class CrmRepository {
       new Date(now.getTime() + slaSpec.resolveHours * 60 * 60 * 1000).toISOString();
 
     const defaultAssigneeMap: Record<string, string> = {
-      INCIDENT: 'NOC N2 - Voz SIP, PABX IP & SD-WAN',
-      BUG: 'NOC N3 - Engenharia Core & Entroncamento E1',
-      BILLING: 'Financeiro & Faturamento Telecom',
-      FEATURE_REQUEST: 'Field Service - RMA & Substituição de Locação',
-      SUPPORT: 'NOC N1 - Triagem & Monitoramento Zabbix',
+      // Filas de 17/12 (pedido do Marcelo).
+      INCIDENT: 'Suporte N2',
+      BUG: 'Suporte N2',
+      BILLING: 'Financeiro Geral',
+      FEATURE_REQUEST: 'Instalação e Configuração',
+      SUPPORT: 'Suporte N1 - RMA',
     };
 
     const category = input.category || 'SUPPORT';
@@ -4700,7 +4701,7 @@ export class CrmRepository {
       contactId: input.contactId ?? null,
       companyId: input.companyId ?? null,
       dealId: input.dealId ?? null,
-      assignee: input.assignee || defaultAssigneeMap[category] || 'NOC N1 - Triagem & Monitoramento Zabbix',
+      assignee: input.assignee || defaultAssigneeMap[category] || 'Suporte N1 - RMA',
       contractId: input.contractId ?? null,
       serviceOrderId: input.serviceOrderId ?? null,
       equipmentSerial: input.equipmentSerial ?? null,

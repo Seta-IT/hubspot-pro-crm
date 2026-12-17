@@ -2706,7 +2706,7 @@ export default function StiHubAdminRbacPanel({
                         {
                           id: 'CHAMADOS' as const,
                           title: 'Módulo 3: Desk Service',
-                          desc: 'Desk Service: NOC N1/N2/N3, SLA Dinâmico & Atendimento',
+                          desc: 'Desk Service: filas de suporte e financeiro, SLA e atendimento',
                         },
                       ]
                     ).map((m) => {
