@@ -5,7 +5,7 @@
 // o contato/empresa do STI-hub, liga a empresa, pede o rascunho de proposta à IA e envia o
 // link do cliente na conversa. Tudo com a sessão do STI-hub (mesmo site que o Chatwoot).
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Bot, Building2, CheckCircle2, ExternalLink, Loader2, RefreshCw, Send, User } from 'lucide-react';
+import { Bot, Building2, CheckCircle2, ExternalLink, LifeBuoy, Loader2, RefreshCw, Send, User } from 'lucide-react';
 import AssistenteIaPanel from './AssistenteIaPanel';
 import { ASSISTENTE_PERGUNTAR_EVENT } from '../lib/assistente-chat-texto';
 import { conversaDoAppContext } from '../../modules/chatwoot/core';
@@ -76,6 +76,118 @@ async function chamar(method: 'GET' | 'POST', url: string, body?: unknown) {
   return { status: r.status, data };
 }
 
+interface ChamadoInfo {
+  id: string;
+  key: string;
+  assunto: string;
+  statusTexto: string;
+  fila: string | null;
+  pipeline: 'TEC' | 'FIN';
+  noLixo: boolean;
+  url: string;
+}
+interface ChamadoCtx {
+  chamado: ChamadoInfo | null;
+  sugestao: { pipeline: 'TEC' | 'FIN'; fila: string } | null;
+  filas: { TEC: string[]; FIN: string[] };
+}
+
+// Desk Service (17/12): chamado ligado à conversa, ou abrir um na fila escolhida.
+function ChamadoDaConversa({ conversa, versao }: { conversa: number; versao: number }) {
+  const [info, setInfo] = useState<ChamadoCtx | null>(null);
+  const [erro, setErro] = useState('');
+  const [pipeline, setPipeline] = useState<'TEC' | 'FIN'>('TEC');
+  const [fila, setFila] = useState('');
+  const [ocupado, setOcupado] = useState(false);
+
+  useEffect(() => {
+    let vivo = true;
+    setInfo(null);
+    setErro('');
+    void chamar('GET', `/api/chatwoot/chamado?conversa=${conversa}`).then((r) => {
+      if (!vivo) return;
+      if (r.status !== 200 || !r.data?.data) {
+        // Sem o módulo Chamados ou sem banco: o bloco some (o resto do painel continua).
+        if (r.status === 403 && r.data?.code === 'MODULO_CHAMADOS') return;
+        return setErro(r.data?.error || 'Não consegui ver o chamado desta conversa.');
+      }
+      const d = r.data.data as ChamadoCtx;
+      setInfo(d);
+      const p = d.sugestao?.pipeline || 'TEC';
+      setPipeline(p);
+      setFila(d.sugestao?.fila || d.filas[p][0] || '');
+    });
+    return () => {
+      vivo = false;
+    };
+  }, [conversa, versao]);
+
+  const abrir = async () => {
+    setOcupado(true);
+    const r = await chamar('POST', '/api/chatwoot/abrir-chamado', { conversationId: conversa, pipeline, fila });
+    setOcupado(false);
+    if (r.status !== 200 && r.status !== 201) return setErro(r.data?.error || 'Não consegui abrir o chamado.');
+    setInfo((i) => (i ? { ...i, chamado: r.data.data.chamado } : i));
+  };
+
+  const card = 'rounded border border-slate-200 bg-white p-3 space-y-2';
+  if (!info && !erro) return null;
+  return (
+    <section className={card} aria-label="Chamado">
+      <p className="flex items-center gap-1.5 font-semibold">
+        <LifeBuoy className="w-4 h-4" /> Chamado (Desk Service)
+      </p>
+      {erro && <p className="text-red-700">{erro}</p>}
+      {info?.chamado && !info.chamado.noLixo && info.chamado.statusTexto !== 'Fechado' ? (
+        <div>
+          <p className="font-medium">
+            {info.chamado.key} · {info.chamado.assunto}
+          </p>
+          <p className="text-slate-500">{[info.chamado.statusTexto, info.chamado.fila].filter(Boolean).join(' · ')}</p>
+          <a className="mt-1 inline-flex items-center gap-1 text-[#0b3d91] underline" href={info.chamado.url} target="_blank" rel="noopener noreferrer">
+            <ExternalLink className="w-3.5 h-3.5" /> Abrir no Desk Service
+          </a>
+          <p className="text-[11px] text-slate-500">As mensagens desta conversa entram no chamado, e a resposta pública do chamado vem para cá.</p>
+        </div>
+      ) : info ? (
+        <div className="space-y-1.5">
+          <p>{info.chamado ? `O chamado ${info.chamado.key} já foi fechado. Abrir um novo?` : 'Esta conversa ainda não tem chamado.'}</p>
+          <div className="flex gap-2">
+            <select
+              value={pipeline}
+              aria-label="Área"
+              className="rounded border border-slate-300 px-2 py-1"
+              onChange={(e) => {
+                const p = e.target.value === 'FIN' ? 'FIN' : 'TEC';
+                setPipeline(p);
+                setFila(info.filas[p][0] || '');
+              }}
+            >
+              <option value="TEC">Suporte</option>
+              <option value="FIN">Financeiro</option>
+            </select>
+            <select value={fila} aria-label="Fila" className="flex-1 rounded border border-slate-300 px-2 py-1" onChange={(e) => setFila(e.target.value)}>
+              {info.filas[pipeline].map((f) => (
+                <option key={f} value={f}>
+                  {f}
+                </option>
+              ))}
+            </select>
+          </div>
+          <button
+            type="button"
+            className="inline-flex items-center gap-1 rounded px-2.5 py-1.5 text-[12px] font-semibold cursor-pointer disabled:opacity-50 bg-[#0b3d91] text-white hover:bg-[#0a3480]"
+            disabled={ocupado}
+            onClick={abrir}
+          >
+            {ocupado ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <LifeBuoy className="w-3.5 h-3.5" />} Abrir chamado
+          </button>
+        </div>
+      ) : null}
+    </section>
+  );
+}
+
 export default function ChatwootPanel({ chatwootOrigin }: { chatwootOrigin: string | null }) {
   const [conversa, setConversa] = useState<number | null>(null);
   const [estado, setEstado] = useState<Estado>({ tipo: 'esperando' });
@@ -84,6 +196,7 @@ export default function ChatwootPanel({ chatwootOrigin }: { chatwootOrigin: stri
   const [confirmarEnvio, setConfirmarEnvio] = useState<Proposta | null>(null);
   const [nomeEmpresa, setNomeEmpresa] = useState('');
   const ultima = useRef<number | null>(null);
+  const [versao, setVersao] = useState(0);
 
   // Conversa: ?conversa= (abrir à mão) ou o appContext do Chatwoot.
   useEffect(() => {
@@ -118,7 +231,11 @@ export default function ChatwootPanel({ chatwootOrigin }: { chatwootOrigin: stri
     }
   }, [conversa, carregar]);
 
-  const recarregar = () => conversa && void carregar(conversa);
+  const recarregar = () => {
+    if (!conversa) return;
+    setVersao((v) => v + 1);
+    void carregar(conversa);
+  };
 
   const vincular = async (companyId: string) => {
     if (estado.tipo !== 'ok' || !estado.ctx.contato) return;
@@ -209,6 +326,7 @@ export default function ChatwootPanel({ chatwootOrigin }: { chatwootOrigin: stri
           </div>
         )}
         {aviso && <p className="rounded bg-amber-50 border border-amber-200 px-3 py-2 text-amber-900">{aviso}</p>}
+        {conversa && estado.tipo !== 'login' && estado.tipo !== 'esperando' && <ChamadoDaConversa conversa={conversa} versao={versao} />}
 
         {ctx && (
           <>

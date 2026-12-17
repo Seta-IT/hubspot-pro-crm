@@ -107,6 +107,10 @@ import { runSetaDeskEmailIntake } from '../modules/setadesk-email/intake';
 import { markSetaDeskTicketViewed } from '../modules/setadesk-email/first-view';
 import { enqueueAgentReplyEmail, type AgentReplyEmailInput } from '../modules/setadesk-email/agent-reply';
 import { resolveRequesterLink } from '../modules/setadesk-email/parse';
+import { readChatwootConfig } from '../modules/chatwoot/config';
+import { createChatwootClient } from '../modules/chatwoot/client';
+import { createPostgresChatwootDeskStore } from '../modules/chatwoot/desk-store';
+import { pushAgentReplyToChatwoot, resolveChatwootConversation } from '../modules/chatwoot/desk-sync';
 import { computeRealtimeTicketSla, computeRealtimeTicketsAndKpis } from '../modules/setadesk/sla';
 import { presentTicketEmailMessages } from '../modules/setadesk/ticket-thread';
 import { ensureSetaDeskSchema } from '../db/setadesk-store';
@@ -1252,6 +1256,16 @@ function withAgentReplyEmail<T extends object>(resp: T, ticket: ServiceTicket, b
     };
   }
   void body;
+  return resp;
+}
+
+/** 17/12 (Chatwoot): chamado que passou para Resolvido/Fechado resolve a conversa ligada. */
+const TICKET_STATUS_CHANGE = Symbol('ticketStatusChange');
+type StatusChangeMarked = { [TICKET_STATUS_CHANGE]?: { ticketId: string; status: string } };
+function withTicketStatusChange<T extends object>(resp: T, ticket: ServiceTicket, before: string | null | undefined): T {
+  if (ticket && ticket.status !== before && (ticket.status === 'RESOLVED' || ticket.status === 'CLOSED')) {
+    (resp as StatusChangeMarked)[TICKET_STATUS_CHANGE] = { ticketId: ticket.id, status: ticket.status };
+  }
   return resp;
 }
 
@@ -2578,8 +2592,31 @@ export class CrmApiRouter {
           await syncSetaDeskTickets(this.repo.getState().serviceTickets || [], setaDeskBaseline, actor);
           // 16/12: resposta publica do atendente tambem por e-mail, so depois de gravada.
           const pendingReply = (response as AgentReplyMarked)[AGENT_REPLY_EMAIL];
-          const pool = pendingReply ? getPostgresPool() : null;
-          if (pendingReply && pool) {
+          const statusChange = (response as StatusChangeMarked)[TICKET_STATUS_CHANGE];
+          const pool = pendingReply || statusChange ? getPostgresPool() : null;
+          // 17/12: chamado ligado a conversa do Chatwoot responde e resolve na conversa (não por e-mail).
+          let viaChatwoot = false;
+          const cwCfg = pool ? readChatwootConfig() : null;
+          if (pool && cwCfg) {
+            const cwDeps = { cw: createChatwootClient(cwCfg), store: createPostgresChatwootDeskStore(pool) };
+            if (pendingReply) {
+              try {
+                const r = await pushAgentReplyToChatwoot(pendingReply, cwDeps);
+                viaChatwoot = r.sent || r.reason !== 'NOT_LINKED';
+                if (!r.sent && r.reason === 'FAILED') console.error('[Desk Service] Falha ao enviar a resposta ao Chatwoot');
+              } catch (err) {
+                console.error('[Desk Service] Falha ao enviar a resposta ao Chatwoot:', (err as Error)?.name || 'erro');
+              }
+            }
+            if (statusChange) {
+              try {
+                await resolveChatwootConversation(statusChange.ticketId, statusChange.status, cwDeps);
+              } catch (err) {
+                console.error('[Desk Service] Falha ao resolver a conversa no Chatwoot:', (err as Error)?.name || 'erro');
+              }
+            }
+          }
+          if (pendingReply && pool && !viaChatwoot) {
             try {
               await enqueueAgentReplyEmail(
                 createPostgresSetaDeskEmailStore(pool, { contactEmailOf: (id) => this.repo.getContactById(id)?.email || null }),
@@ -11882,13 +11919,14 @@ export class CrmApiRouter {
             body: { error: 'Status do comentário inválido: use OPEN, IN_PROGRESS, WAITING_CUSTOMER, RESOLVED ou CLOSED.', code: 'TICKET_COMMENT_STATUS_INVALID' },
           };
         }
+        const statusBefore = this.repo.getServiceTicketById(idOrKey)?.status ?? null;
         const updated = this.addTeamTicketComment(idOrKey, body as Record<string, unknown>, query, ctx); // Pacote H
         if (!updated) {
           return { status: 404, body: { error: 'Chamado não encontrado.' } };
         }
         const sla = computeRealtimeTicketSla(updated);
         updated.slaStatus = sla.slaStatus;
-        return withAgentReplyEmail({ status: 201, body: { data: maskTicketForResponse(updated) } }, updated, body);
+        return withTicketStatusChange(withAgentReplyEmail({ status: 201, body: { data: maskTicketForResponse(updated) } }, updated, body), updated, statusBefore);
       }
 
       const ticketCreateOsMatch = cleanPath.match(
@@ -12012,11 +12050,16 @@ export class CrmApiRouter {
                 body: { error: 'Status do comentário inválido: use OPEN, IN_PROGRESS, WAITING_CUSTOMER, RESOLVED ou CLOSED.', code: 'TICKET_COMMENT_STATUS_INVALID' },
               };
             }
+            const statusBefore = this.repo.getServiceTicketById(idOrKey)?.status ?? null;
             const withComment = this.addTeamTicketComment(idOrKey, body as Record<string, unknown>, query, ctx); // Pacote H
             if (!withComment) return { status: 404, body: { error: 'Chamado não encontrado.' } };
             const sla = computeRealtimeTicketSla(withComment);
             withComment.slaStatus = sla.slaStatus;
-            return withAgentReplyEmail({ status: 200, body: { data: maskTicketForResponse(withComment) } }, withComment, body);
+            return withTicketStatusChange(
+              withAgentReplyEmail({ status: 200, body: { data: maskTicketForResponse(withComment) } }, withComment, body),
+              withComment,
+              statusBefore
+            );
           }
 
           if (body.action === 'CREATE_OS') {
@@ -12058,13 +12101,14 @@ export class CrmApiRouter {
               },
             };
           }
+          const statusBefore = currentTicket.status;
           const updated = this.repo.updateServiceTicket(idOrKey, cleanedPatch as Partial<ServiceTicket>);
           if (!updated) {
             return { status: 404, body: { error: 'Chamado não encontrado.' } };
           }
           const sla = computeRealtimeTicketSla(updated);
           updated.slaStatus = sla.slaStatus;
-          return { status: 200, body: { data: maskTicketForResponse(updated) } };
+          return withTicketStatusChange({ status: 200, body: { data: maskTicketForResponse(updated) } }, updated, statusBefore);
         }
 
         if (method === 'DELETE') {

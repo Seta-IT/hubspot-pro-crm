@@ -441,8 +441,9 @@ describe('Lixeira de chamados - migracao 0007 e SQL', () => {
     throw new Error(`${rel} nao encontrado`);
   };
 
-  it('0007 e a ultima, em arquivo proprio, aditiva (colunas nullable) e idempotente', () => {
-    const last = SETADESK_MIGRATIONS[SETADESK_MIGRATIONS.length - 1];
+  it('0007 em arquivo proprio, aditiva (colunas nullable) e idempotente', () => {
+    // 17/12: a 0008 (Chatwoot) veio depois; a 0007 continua igual.
+    const last = SETADESK_MIGRATIONS.find((m) => m.id === '0007_ticket_trash')!;
     assert.equal(last.id, '0007_ticket_trash');
     assert.equal(last.sql, SETADESK_MIGRATION_0007_TICKET_TRASH_SQL);
     const stripped = sqlFile.split('\n').filter((l) => !l.startsWith('--')).join('\n').trim();

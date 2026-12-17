@@ -69,6 +69,9 @@ export function isPublicStiHubPath(pathname: string, method = 'GET'): boolean {
   // vem de /api/chatwoot/*, que exige sessão MFA. Sem isso o iframe cairia no /login (que não
   // pode ser emoldurado) em vez de mostrar o botão "Entrar no STI-hub".
   if (clean === '/chatwoot' && String(method || 'GET').toUpperCase() === 'GET') return true;
+  // Chatwoot + Desk Service (17/12): webhook do Chatwoot. Só POST e só o caminho exato; o token
+  // (CHATWOOT_WEBHOOK_TOKEN, tempo constante) é conferido na rota, que relê tudo na API do Chatwoot.
+  if (clean === '/api/chatwoot/webhook' && String(method || 'GET').toUpperCase() === 'POST') return true;
   // Parecer CISO 04/11: rastreio do e-mail do CRM. So GET e so o formato exato do caminho
   // assinado (o HMAC e conferido na rota; sem chave a rota nao toca o banco). Nada mais sob
   // /api/email-track e publico.

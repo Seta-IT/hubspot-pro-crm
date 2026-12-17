@@ -538,6 +538,35 @@ ALTER TABLE IF EXISTS setadesk_mail_sync_state
       'Lixeira de chamados (soft delete): deleted_at/deleted_by/delete_reason nullable em setadesk_tickets + indice parcial. Aditiva e idempotente; nao altera dados.',
     sql: SETADESK_MIGRATION_0007_TICKET_TRASH_SQL,
   },
+  {
+    id: '0008_chatwoot_links',
+    description:
+      'Chatwoot + Desk Service (17/12): conversa ligada ao chamado e mensagens trocadas (dedupe e eco). Aditiva; nao altera dados.',
+    sql: `
+CREATE TABLE IF NOT EXISTS setadesk_chatwoot_links (
+  conversation_id BIGINT PRIMARY KEY,
+  ticket_id TEXT NOT NULL REFERENCES setadesk_tickets(id) ON DELETE CASCADE,
+  inbox_id BIGINT,
+  linked_by TEXT NOT NULL DEFAULT 'AUTO',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS setadesk_chatwoot_links_ticket_idx ON setadesk_chatwoot_links (ticket_id);
+
+CREATE TABLE IF NOT EXISTS setadesk_chatwoot_outbound (
+  comment_id TEXT PRIMARY KEY,
+  ticket_id TEXT NOT NULL REFERENCES setadesk_tickets(id) ON DELETE CASCADE,
+  conversation_id BIGINT NOT NULL,
+  content_hash TEXT NOT NULL,
+  cw_message_id BIGINT,
+  status TEXT NOT NULL DEFAULT 'SENDING',
+  last_error TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE UNIQUE INDEX IF NOT EXISTS setadesk_chatwoot_outbound_msg_uidx ON setadesk_chatwoot_outbound (cw_message_id) WHERE cw_message_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS setadesk_chatwoot_outbound_conv_idx ON setadesk_chatwoot_outbound (conversation_id, created_at DESC);
+`,
+  },
 ];
 
 /**
