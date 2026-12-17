@@ -197,6 +197,7 @@ export default function SettingsHubPage({
               onSelectActiveUser={onSelectActiveUser}
               onRefresh={onRefresh}
               onShowToast={onShowToast}
+              onOpenSettingsItem={selectItem}
               singleView
             />
           )}

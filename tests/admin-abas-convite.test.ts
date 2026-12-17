@@ -5,15 +5,14 @@ import { readFileSync } from 'fs';
 const src = readFileSync('src/app/components/StiHubAdminRbacPanel.tsx', 'utf8');
 describe('Configurações: abas limpas e reenviar convite', () => {
   it('abas sem contagens nem detalhes técnicos', () => {
-    for (const l of ["'Usuários'", "'E-mail e Modelos'", "'Campos Customizáveis'", "'Homologação da Migração'", "'Sincronização Diária'", "'Segurança'"]) expect(src).toContain(`label: ${l}`);
+    for (const l of ["'Usuários'", "'E-mail e Modelos'", "'Campos Customizáveis'", "'Sincronização Diária'", "'Segurança'"]) expect(src).toContain(`label: ${l}`);
     expect(src).not.toContain('(#4369067)');
     expect(src).not.toContain('(11 Módulos)');
     expect(src).not.toContain('Rotas & Subdomínio');
   });
-  it('selo de aprovados cinza', () => {
-    const i = src.indexOf('data-testid="migracao-aprovados"');
-    expect(src.slice(i, i + 200)).toContain('bg-slate-100');
-    expect(src.slice(i, i + 200)).not.toContain('emerald');
+  it('homologação fictícia removida (17/12/2026)', () => {
+    expect(src).not.toContain('migracao-aprovados');
+    expect(src).not.toContain('Homologação da Migração');
   });
   it('botão Reenviar convite só para admin e com retorno de falha', () => {
     expect(src).toContain('Reenviar convite');

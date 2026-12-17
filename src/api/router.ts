@@ -506,9 +506,7 @@ import {
   type StiHubCompanyEmitterSettings,
   DEFAULT_GENERAL_PARAMETERS,
   ErpSyncRunLog,
-  INITIAL_MIGRATION_CHECKLIST_11_MODULES,
   INITIAL_SYNC_LOGS,
-  MigrationChecklistModuleItem,
 } from '../modules/erp/daily-sync-service';
 import { persistErpSyncRunLog } from '../modules/erp/erp-sync-run-log';
 import { StiHubRoleId, StiHubUserRecord } from '../db/types';
@@ -605,7 +603,11 @@ import {
   WON_WORKFLOW_DELAYS_CRON_PATH,
 } from '../modules/deals/won-workflow';
 
-import { isMailboxFeatureEnabled, type FetchLike } from '../modules/email/ms-graph';
+import { isMailboxFeatureEnabled, isCalendarSyncEnabled, resolveMsGraphConfig, type FetchLike } from '../modules/email/ms-graph';
+import { isMailboxEncKeyConfigured } from '../modules/email/mailbox-crypto';
+import { readChatwootConfig, chatwootDashboardOrigin } from '../modules/chatwoot/config';
+import { getEffectiveGestaoClickCredentials } from '../modules/erp/gestaoclick-client';
+import { buildConnectionsStatus } from '../modules/integration/connections-status';
 import { NEW_PASSWORD_MIN_LENGTH, NEW_PASSWORD_MIN_MESSAGE } from '../app/lib/password-policy';
 import {
   PORTAL_GENERIC_DENIED_MESSAGE,
@@ -1286,9 +1288,6 @@ export class CrmApiRouter {
   private sequenceService = new SequenceService();
   private aiInsightsService = new AiInsightsService();
   private syncLogs: ErpSyncRunLog[] = structuredClone(INITIAL_SYNC_LOGS);
-  private migrationChecklist: MigrationChecklistModuleItem[] = structuredClone(
-    INITIAL_MIGRATION_CHECKLIST_11_MODULES
-  );
   private companyEmitter = structuredClone(DEFAULT_COMPANY_EMITTER_SETTINGS);
   /** t143u: Dados da Empresa carregados do crm_kv_store (erp_company_emitter_v1) uma vez por instancia. */
   private companyEmitterHydrated = false;
@@ -17039,7 +17038,6 @@ export class CrmApiRouter {
               data: {
                 latestRun: newLog,
                 logs: this.syncLogs,
-                checklist: this.migrationChecklist,
               },
             },
           };
@@ -17051,14 +17049,13 @@ export class CrmApiRouter {
             data: {
               latestRun: this.syncLogs[0] || null,
               logs: this.syncLogs,
-              checklist: this.migrationChecklist,
             },
           },
         };
       }
 
       // ======================================================================
-      // UNIFIED ADMIN SETTINGS & 11-MODULE HOMOLOGATION CHECKLIST (/api/admin/settings)
+      // UNIFIED ADMIN SETTINGS (/api/admin/settings)
       // ======================================================================
       if (cleanPath === '/api/admin/settings') {
         if (method === 'GET') {
@@ -17069,7 +17066,6 @@ export class CrmApiRouter {
                 companyEmitter: this.companyEmitter,
                 certificateSettings: this.certificateSettings,
                 generalParameters: this.generalParameters,
-                migrationChecklist: this.migrationChecklist,
                 syncLogs: this.syncLogs,
                 // t198u: usuários e permissões ficam só em /api/admin/rbac e /api/admin/users.
               },
@@ -17184,9 +17180,6 @@ export class CrmApiRouter {
               ...(body.generalParameters as Record<string, unknown>),
             };
           }
-          if (Array.isArray(body.migrationChecklist)) {
-            this.migrationChecklist = body.migrationChecklist as MigrationChecklistModuleItem[];
-          }
           return {
             status: 200,
             body: {
@@ -17194,7 +17187,6 @@ export class CrmApiRouter {
                 companyEmitter: this.companyEmitter,
                 certificateSettings: this.certificateSettings,
                 generalParameters: this.generalParameters,
-                migrationChecklist: this.migrationChecklist,
                 syncLogs: this.syncLogs,
               },
             },
@@ -17202,25 +17194,62 @@ export class CrmApiRouter {
         }
       }
 
-      if (cleanPath === '/api/admin/migration-checklist') {
-        if (method === 'GET') {
-          return { status: 200, body: { data: this.migrationChecklist } };
+      // ======================================================================
+      // CONFIGURAÇÕES > INTEGRAÇÕES: status das conexões com outros apps (admin)
+      //   GET /api/admin/integrations -> lista de conexões (sem segredos)
+      // ======================================================================
+      if (cleanPath === '/api/admin/integrations') {
+        const actor = resolveAnalyticsActor(this.repo, query, ctx);
+        if ('status' in actor) return actor;
+        if (!actor.isAdmin) return { status: 403, body: { error: 'Só administradores veem as integrações.' } };
+        if (method !== 'GET') return { status: 405, body: { error: 'Método não permitido.' } };
+        const gcCfg = this.repo.getErpOverview().gestaoClickConfig;
+        let importedActivities: number | undefined;
+        try {
+          const counts = await this.hubspotActivityStore.countByKind();
+          importedActivities = Object.values(counts).reduce((a, b) => a + (Number(b) || 0), 0);
+        } catch {
+          importedActivities = undefined;
         }
-        if (method === 'POST' || method === 'PATCH' || method === 'PUT') {
-          const modNum = Number(body.moduleNumber || 0);
-          const idx = this.migrationChecklist.findIndex(
-            (m) => m.moduleNumber === modNum || m.moduleKey === body.moduleKey
-          );
-          if (idx >= 0) {
-            this.migrationChecklist[idx] = {
-              ...this.migrationChecklist[idx],
-              ...(body.validationStatus ? { validationStatus: body.validationStatus as 'PASSOU' | 'FALHOU' | 'EM_CONFERENCIA' } : {}),
-              ...(body.auditorNotes !== undefined ? { auditorNotes: String(body.auditorNotes) } : {}),
-              verifiedAt: new Date().toLocaleDateString('pt-BR'),
-            };
+        let mailboxesActive = 0;
+        let mailboxesReconnect = 0;
+        try {
+          for (const a of await this.mailboxStore.listAllAccounts()) {
+            if (a.status === 'ATIVADO') mailboxesActive++;
+            else mailboxesReconnect++;
           }
-          return { status: 200, body: { data: this.migrationChecklist } };
+        } catch {
+          /* sem banco de caixas: conta como zero */
         }
+        const secCfg = this.repo.getRbacState().securityConfig;
+        const smtpConfigured = Boolean(
+          (process.env.SMTP_HOST || secCfg?.smtpHost || '').trim() &&
+            (process.env.SMTP_USER || secCfg?.smtpUser || '').trim() &&
+            (process.env.SMTP_PASS || secCfg?.smtpPass || '').trim()
+        );
+        const data = buildConnectionsStatus({
+          gestaoClick: {
+            credentialsConfigured: Boolean(getEffectiveGestaoClickCredentials()),
+            storeName: gcCfg?.storeName,
+            lastSyncAt: gcCfg?.lastSyncAt,
+            proposalExportEnabled: gcProposalExportEnabled(),
+          },
+          hubspot: { tokenConfigured: Boolean(hubspotImportToken()), importedActivities },
+          chatwoot: { configured: Boolean(readChatwootConfig()), origin: chatwootDashboardOrigin() },
+          microsoft365: {
+            appConfigured: Boolean(resolveMsGraphConfig()),
+            encKeyConfigured: isMailboxEncKeyConfigured(),
+            calendarSync: isCalendarSyncEnabled(),
+            mailboxesActive,
+            mailboxesReconnect,
+          },
+          emailSending: {
+            resendConfigured: Boolean(resolveResendApiKey(secCfg?.resendApiKey)),
+            smtpConfigured,
+            fromEmail: resolveTransactionalEmailFrom(secCfg?.fromEmail),
+          },
+        });
+        return { status: 200, body: { data } };
       }
 
       // ======================================================================

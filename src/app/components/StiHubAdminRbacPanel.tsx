@@ -19,6 +19,7 @@ import { canOpenAdminCentral, gestaoClickDeniedMessage, type ErpConfigAccess } f
 import ContactFieldListsSettings from './ContactFieldListsSettings';
 import CrmPropertiesSettings from './CrmPropertiesSettings';
 import McpIntegrationsPanel from './McpIntegrationsPanel';
+import IntegrationsPanel from './IntegrationsPanel';
 import ConnectedAppsPanel from './ConnectedAppsPanel';
 import ContactFieldSelect from './ContactFieldSelect';
 import { CONTACT_DEPARTMENT_KIND, CONTACT_POSITION_KIND } from '../lib/contact-field-lists';
@@ -103,9 +104,7 @@ import {
   DEFAULT_COMPANY_EMITTER_SETTINGS,
   DEFAULT_GENERAL_PARAMETERS,
   ErpSyncRunLog,
-  INITIAL_MIGRATION_CHECKLIST_11_MODULES,
   INITIAL_SYNC_LOGS,
-  MigrationChecklistModuleItem,
   StiHubCertificateAndSeriesSettings,
   StiHubCompanyEmitterSettings,
   StiHubGeneralSystemParameters,
@@ -122,10 +121,10 @@ export type AdminSubView =
   | 'EMAIL_MAILBOXES'
   | 'CUSTOM_PROPERTIES'
   | 'DAILY_SYNC_LOGS'
-  | 'MIGRATION_CHECKLIST'
   | 'SUBDOMAIN_SECURITY'
   | 'CONTACT_FIELD_LISTS'
   | 'MCP_INTEGRATIONS'
+  | 'INTEGRATIONS'
   | 'CONNECTED_APPS';
 
 interface StiHubAdminRbacPanelProps {
@@ -142,6 +141,8 @@ interface StiHubAdminRbacPanelProps {
   numberingBase?: Record<string, number | null>;
   /** Navega para ERP > Configurações > Certificado digital (quando embutido no ERP). */
   onOpenErpCertificate?: () => void;
+  /** Abre outro item de Configurações (usado pelos cartões de Integrações). */
+  onOpenSettingsItem?: (itemId: string) => void;
   /**
    * Acesso calculado no servidor (resolveErpConfigAccess). Ausente => o painel busca
    * /api/auth/session sozinho. A Central só aparece para admin com 2FA.
@@ -201,6 +202,7 @@ export default function StiHubAdminRbacPanel({
   hideTopBanner = false,
   numberingBase,
   onOpenErpCertificate,
+  onOpenSettingsItem,
   access,
 }: StiHubAdminRbacPanelProps) {
   const fetchedAccess = useErpConfigAccess(activeUser?.id ?? null, access === undefined);
@@ -286,9 +288,6 @@ export default function StiHubAdminRbacPanel({
   const [generalParameters, setGeneralParameters] = useState<StiHubGeneralSystemParameters>(
     DEFAULT_GENERAL_PARAMETERS
   );
-  const [migrationChecklist, setMigrationChecklist] = useState<MigrationChecklistModuleItem[]>(
-    INITIAL_MIGRATION_CHECKLIST_11_MODULES
-  );
   const [syncLogs, setSyncLogs] = useState<ErpSyncRunLog[]>(INITIAL_SYNC_LOGS);
   const [runningSyncNow, setRunningSyncNow] = useState(false);
   const [savingSettings, setSavingSettings] = useState(false);
@@ -303,9 +302,6 @@ export default function StiHubAdminRbacPanel({
         if (d.companyEmitter) setCompanyEmitter(d.companyEmitter);
         if (d.certificateSettings) setCertificateSettings(d.certificateSettings);
         if (d.generalParameters) setGeneralParameters(d.generalParameters);
-        if (Array.isArray(d.migrationChecklist) && d.migrationChecklist.length > 0) {
-          setMigrationChecklist(d.migrationChecklist);
-        }
         if (Array.isArray(d.syncLogs) && d.syncLogs.length > 0) {
           setSyncLogs(d.syncLogs);
         }
@@ -403,25 +399,6 @@ export default function StiHubAdminRbacPanel({
       }
     } finally {
       setRunningSyncNow(false);
-    }
-  };
-
-  const handleUpdateChecklistItem = async (
-    moduleNumber: number,
-    validationStatus: 'PASSOU' | 'FALHOU' | 'EM_CONFERENCIA',
-    auditorNotes?: string
-  ) => {
-    const res = await fetch('/api/admin/migration-checklist', {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ moduleNumber, validationStatus, auditorNotes }),
-    });
-    if (res.ok) {
-      const json = await res.json();
-      if (Array.isArray(json?.data)) {
-        setMigrationChecklist(json.data);
-      }
-      onShowToast(`Módulo #${moduleNumber} marcado como ${validationStatus} no Checklist de Homologação!`);
     }
   };
 
@@ -1095,11 +1072,6 @@ export default function StiHubAdminRbacPanel({
             icon: Sliders,
           },
           {
-            id: 'MIGRATION_CHECKLIST' as const,
-            label: 'Homologação da Migração',
-            icon: CheckCircle2,
-          },
-          {
             id: 'DAILY_SYNC_LOGS' as const,
             label: 'Sincronização Diária',
             icon: RefreshCw,
@@ -1594,6 +1566,8 @@ export default function StiHubAdminRbacPanel({
       {/* ====================================================================
           SUB-VIEW 4: CORPORATE SECURITY MFA, ROUTE PROTECTION & SUBDOMAIN
       ==================================================================== */}
+      {subView === 'INTEGRATIONS' && <IntegrationsPanel onOpenSettingsItem={onOpenSettingsItem} />}
+
       {subView === 'CONNECTED_APPS' && (
         <ConnectedAppsPanel users={rbacState?.users || []} onShowToast={onShowToast} onOpenApiKeys={() => setSubView('MCP_INTEGRATIONS')} />
       )}
@@ -2196,126 +2170,6 @@ export default function StiHubAdminRbacPanel({
                 </p>
               </div>
             </div>
-          </div>
-        </div>
-      )}
-
-      {/* ====================================================================
-          SUB-VIEW: CHECKLIST INTERATIVO DE HOMOLOGAÇÃO DOS 11 MÓDULOS (CFG_CHECKLIST)
-      ==================================================================== */}
-      {subView === 'MIGRATION_CHECKLIST' && (
-        <div className="bg-white rounded-xl border border-slate-200 p-5 shadow-xs space-y-4 text-xs">
-          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 pb-3">
-            <div>
-              <h3 className="text-base font-semibold text-slate-900">Homologação da migração</h3>
-            </div>
-            <div className="flex items-center gap-2">
-              <span data-testid="migracao-aprovados" className="px-3 py-1 rounded-full bg-slate-100 text-slate-700 border border-slate-200 font-semibold">
-                Aprovados: {migrationChecklist.filter((m) => m.validationStatus === 'PASSOU').length} /{' '}
-                {migrationChecklist.length}
-              </span>
-            </div>
-          </div>
-
-          <div className="space-y-3">
-            {migrationChecklist.map((item) => (
-              <div
-                key={item.moduleKey}
-                className="p-4 rounded-xl border border-slate-200 bg-slate-50/70 space-y-2.5"
-              >
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div>
-                    <div className="flex items-center gap-2">
-                      <span className="px-2.5 py-0.5 rounded bg-[#0d2b4e] text-white font-semibold">
-                        {item.moduleName}
-                      </span>
-                      <span className="px-2.5 py-0.5 rounded bg-blue-100 text-[#1e3a6e] font-semibold">
-                        {item.totalCount.toLocaleString('pt-BR')} registros
-                      </span>
-                      <span className="text-[11px] text-slate-500 font-semibold">
-                        Destino: {item.targetDestination}
-                      </span>
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-1.5">
-                    {(['PASSOU', 'EM_CONFERENCIA', 'FALHOU'] as const).map((st) => {
-                      const active = item.validationStatus === st;
-                      const cls =
-                        st === 'PASSOU'
-                          ? active
-                            ? 'bg-emerald-50 text-emerald-800 border border-emerald-300'
-                            : 'bg-white text-slate-500 border border-slate-200'
-                          : st === 'FALHOU'
-                            ? active
-                              ? 'bg-rose-50 text-rose-800 border border-rose-300'
-                              : 'bg-white text-slate-500 border border-slate-200'
-                            : active
-                              ? 'bg-amber-50 text-amber-800 border border-amber-300'
-                              : 'bg-white text-slate-500 border border-slate-200';
-                      return (
-                        <button
-                          key={st}
-                          type="button"
-                          onClick={() => handleUpdateChecklistItem(item.moduleNumber, st, item.auditorNotes)}
-                          className={`px-2.5 py-1 rounded-full font-semibold text-[11px] cursor-pointer transition ${cls}`}
-                        >
-                          {st === 'PASSOU' ? '[x] PASSOU' : st === 'FALHOU' ? '[ ] FALHOU' : 'EM CONFERÊNCIA'}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-[11px]">
-                  <div className="p-2.5 rounded-lg bg-white border border-slate-200">
-                    <strong className="text-slate-800 block mb-1">Amostragem Real para Conferência:</strong>
-                    <ul className="list-disc list-inside text-slate-600 space-y-0.5">
-                      {item.sampleRecords.map((sr, i) => (
-                        <li key={i}>{sr}</li>
-                      ))}
-                    </ul>
-                  </div>
-                  <div className="p-2.5 rounded-lg bg-white border border-slate-200 space-y-1">
-                    <div>
-                      <strong className="text-slate-800">Campos Verificados:</strong>{' '}
-                      <span className="text-slate-600">{item.requiredFieldsVerified.join(' • ')}</span>
-                    </div>
-                    <div>
-                      <strong className="text-slate-800">Trava Fiscal / CNPJ:</strong>{' '}
-                      <span className="text-emerald-700 font-semibold">{item.cnpjFiscalLockCheck}</span>
-                    </div>
-                    <div>
-                      <strong className="text-slate-800">Vínculos entre Cadastros:</strong>{' '}
-                      <span className="text-slate-600">{item.relationalIntegrityCheck}</span>
-                    </div>
-                  </div>
-                </div>
-
-                <div className="flex items-center gap-2">
-                  <span className="font-semibold text-slate-700 shrink-0">Observações da Conferência:</span>
-                  <input
-                    type="text"
-                    value={item.auditorNotes}
-                    onChange={(e) => {
-                      const val = e.target.value;
-                      setMigrationChecklist((prev) =>
-                        prev.map((m) =>
-                          m.moduleNumber === item.moduleNumber ? { ...m, auditorNotes: val } : m
-                        )
-                      );
-                    }}
-                    onBlur={(e) =>
-                      handleUpdateChecklistItem(
-                        item.moduleNumber,
-                        item.validationStatus,
-                        e.target.value
-                      )
-                    }
-                    className="flex-1 px-2.5 py-1 rounded border border-slate-300 bg-white text-[11px]"
-                  />
-                </div>
-              </div>
-            ))}
           </div>
         </div>
       )}
