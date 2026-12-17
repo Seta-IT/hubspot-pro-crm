@@ -159,6 +159,48 @@ describe('LPU: Spare Parts = Locação - 45%', () => {
   });
 });
 
+describe('LPU: contrato genérico usa a proposta vinculada', () => {
+  const vinc = prop('3974', '2024-06-01', 'LOCACAO', [{ sku: 'WS-C3850-24S-S', description: 'Switch 3850', quantity: 2, unitPrice: 874 }], {
+    id: 'prop-gc-3974',
+    intro: 'Proposta de Spare Locação 12 Meses Valor Mensal de R$1748.00',
+  });
+  const naJanela = prop('4506', '2026-05-01', 'LOCACAO', [{ sku: 'AIR-CAP3702E', description: 'AP 3702', quantity: 1, unitPrice: 770 }], {
+    id: 'prop-gc-4506',
+    intro: 'SPARE PART 12 Meses',
+  });
+  const generico = (id: string, n: number, proposalId: string | null, valor: number): LpuContratoIn => ({
+    id,
+    code: `GC-${n}`,
+    modality: 'SERVICO',
+    startDate: '2026-10-01',
+    endDate: '2027-09-30',
+    proposalId,
+    equipments: [{ skuGestaoClick: `GC-SRV-${n}`, description: `Prestação de Serviço — Contrato de origem #${n}`, quantity: 1, unitMonthlyRent: valor }],
+  });
+  const r = calcularLpu([vinc, naJanela], [generico('c1', 3544, 'prop-gc-3974', 1748), generico('c2', 3553, '4506', 770), generico('c3', 1, null, 2400)], AGORA);
+
+  it('proposta fora da janela entra pelos itens, com a data do contrato, como Spare Parts', () => {
+    const it0 = r.itens.find((i) => i.chave === 'pn:WS-C3850-24S-S');
+    assert.equal(it0?.modalidade, 'SPARE_PARTS');
+    assert.equal(it0?.mediana, 874);
+    assert.equal(it0?.ultimaData, '2026-10-01');
+    assert.match(it0?.fontes[0] || '', /contrato GC-3544 \(proposta 3974\)/);
+  });
+
+  it('proposta já contada não conta de novo', () => {
+    const ap = r.itens.find((i) => i.chave === 'pn:AIR-CAP3702E');
+    assert.equal(ap?.ocorrencias, 1);
+  });
+
+  it('sem proposta vinculada fica o item genérico', () => {
+    const g = r.itens.filter((i) => i.nome === 'Prestação de Serviço');
+    assert.equal(g.length, 1);
+    assert.equal(g[0].ocorrencias, 1);
+    assert.equal(g[0].mediana, 2400);
+    assert.equal(r.linhasExcluidas['contrato genérico trocado pela proposta vinculada'], 2);
+  });
+});
+
 describe('LPU: banco', () => {
   it('filtro SQL parametrizado e limites', () => {
     const f = montarFiltroSql({ q: "50%_'x", modalidade: 'VENDA', somenteConfiaveis: true, limit: 99999, offset: -5 });

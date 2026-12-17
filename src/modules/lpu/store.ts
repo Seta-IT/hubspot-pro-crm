@@ -94,6 +94,7 @@ export async function lerFontes(db: PgQ): Promise<{ propostas: LpuPropostaIn[]; 
     modality: c?.modality || null,
     startDate: c?.startDate || null,
     endDate: c?.endDate || null,
+    proposalId: c?.proposalId || null,
     equipments: Array.isArray(c?.equipments) ? c.equipments : [],
   }));
   return { propostas, contratos };

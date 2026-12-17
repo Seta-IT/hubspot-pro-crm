@@ -60,6 +60,8 @@ export interface LpuContratoIn {
   modality?: string | null;
   startDate?: string | null;
   endDate?: string | null;
+  /** Proposta vinculada (id ou código), quando registrada no contrato. */
+  proposalId?: string | null;
   equipments: Array<{ skuGestaoClick?: string | null; description?: string | null; quantity?: number | null; unitMonthlyRent?: number | null }>;
 }
 
@@ -224,10 +226,7 @@ export function extrairLinhas(
     excluidas[m] = (excluidas[m] || 0) + 1;
   };
 
-  for (const p of propostas) {
-    if (String(p.status || '').toUpperCase() === 'RASCUNHO') continue;
-    const d = dataValida(p.data);
-    if (!d || d < janelaInicio || d > agora) continue;
+  const linhasDaProposta = (p: LpuPropostaIn, d: Date, origem: 'proposta' | 'contrato', ref: string) => {
     for (const it of p.items || []) {
       const desc = String(it.description || '').trim();
       const ruido = motivoRuido(desc);
@@ -253,10 +252,25 @@ export function extrairLinhas(
         partNumber: pn,
         preco: round2(preco),
         data: d.toISOString().slice(0, 10),
-        origem: 'proposta',
-        ref: `proposta ${p.code || p.id}`,
+        origem,
+        ref,
       });
     }
+  };
+
+  const porId = new Map<string, LpuPropostaIn>();
+  for (const p of propostas) {
+    porId.set(String(p.id).toLowerCase(), p);
+    if (p.code) porId.set(String(p.code).toLowerCase(), p);
+  }
+  const contadas = new Set<LpuPropostaIn>();
+
+  for (const p of propostas) {
+    if (String(p.status || '').toUpperCase() === 'RASCUNHO') continue;
+    const d = dataValida(p.data);
+    if (!d || d < janelaInicio || d > agora) continue;
+    contadas.add(p);
+    linhasDaProposta(p, d, 'proposta', `proposta ${p.code || p.id}`);
   }
 
   for (const c of contratos) {
@@ -265,7 +279,20 @@ export function extrairLinhas(
     const fim = dataValida(c.endDate);
     if (!ini || ini > agora) continue;
     if (fim && fim < janelaInicio) continue;
+    // Decisão de 17/12: o contrato com a linha genérica "Prestação de Serviço" usa a proposta
+    // vinculada como referência de valor de cada produto. Se essa proposta já entrou nas contas
+    // (está na janela), não conta de novo; se não entrou, os itens dela entram com a data do contrato.
+    const vinculada = c.proposalId ? porId.get(String(c.proposalId).toLowerCase()) : undefined;
+    const ehGenerica = (eq: { description?: string | null }) => /^presta[cç][aã]o de servi[cç]o\b/i.test(String(eq.description || '').trim());
+    if (vinculada && (vinculada.items || []).length && (c.equipments || []).some(ehGenerica)) {
+      if (!contadas.has(vinculada)) {
+        contadas.add(vinculada);
+        linhasDaProposta(vinculada, ini, 'contrato', `contrato ${c.code || c.id} (proposta ${vinculada.code || vinculada.id})`);
+      }
+      for (const eq of c.equipments || []) if (ehGenerica(eq)) excluir('contrato genérico trocado pela proposta vinculada');
+    }
     for (const eq of c.equipments || []) {
+      if (vinculada && (vinculada.items || []).length && ehGenerica(eq)) continue;
       // "Prestação de Serviço — Contrato de origem #N" vira um item só (item genérico, decisão pendente).
       const desc = String(eq.description || '').trim().replace(/\s*[—–-]\s*contrato de origem\s*#?\s*\d+\s*$/i, '');
       const ruido = motivoRuido(desc);
