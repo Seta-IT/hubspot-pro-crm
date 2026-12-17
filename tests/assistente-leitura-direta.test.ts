@@ -170,7 +170,7 @@ describe('assistente — gravação continua com "Confirmar"', () => {
   const GRAVACOES: Array<[string, { name: string; args: any }]> = [
     ['abra um chamado: impressora parada', { name: 'abrir_chamado', args: { assunto: 'Impressora parada' } }],
     ['abra uma OS para a Alfa trocar a fonte', { name: 'abrir_os', args: { cliente: 'Alfa Ltda', descricao: 'Trocar a fonte' } }],
-    ['crie uma proposta de locação para a Alfa', { name: 'criar_rascunho_proposta', args: { cliente: 'Alfa Ltda', prazo_meses: 12, itens: [{ descricao: 'Notebook', quantidade: 1 }], frete_incluso: true, prazo_entrega: '10 dias úteis' } }],
+    ['crie uma proposta de locação de 1 notebook para a Alfa', { name: 'criar_rascunho_proposta', args: { cliente: 'Alfa Ltda', prazo_meses: 12, itens: [{ descricao: 'Notebook', quantidade: 1, valor_unitario: 120 }], frete_incluso: true, prazo_entrega: '10 dias úteis' } }],
     ['adicione 2800 de despesas na proposta 4725', { name: 'editar_proposta', args: { proposta: '4725', adicionar_itens: [{ descricao: 'Despesas', valor_unitario: 2800, tipo: 'despesa', cobranca: 'unica' }] } }],
   ];
   for (const [texto, call] of GRAVACOES) {

@@ -90,6 +90,8 @@ const ANAFORA_RE = /\b(dela|dele|desse|dessa|deste|desta|nessa|nesse|essa|esse|e
 const ENVIO_EXTERNO_RE = /\b(e-?mail|email|whats\w*|zap|sms)\b/;
 /** Verbos de gravacao fortes: nunca tratar como pedido de link/ficha. */
 const ESCRITA_RE = /\b(adicion\w*|acrescent\w*|inclu[ai]\w*|alter[ae]\w*|mud[ae]\w*|atualiz\w*|edit[ae]\w*|corrij\w*|corrigir|cri[ae]r?|cadastr\w*|exclu[ai]\w*|delet\w*|remov\w*|apag\w*|aprov\w*|cancel\w*|convert\w*|duplic\w*|renov\w*|reajust\w*|troc\w*|coloqu\w*|coloca|tir[ae]|aument\w*|diminu\w*|ajust\w*)\b/;
+/** Abrir/criar chamado, ticket, OS ou ocorrência: pedido de gravação (o "link" é o assunto). */
+const ABRIR_NOVO_RE = /\b(abr[aei]\w*|abert\w*|registr\w*|nov[oa])\b.*\b(chamados?|tickets?|os|ordem de servico|ocorrencias?|incidentes?)\b|\b(chamados?|tickets?)\s+(?:para|pra|pro|de|do|da|sobre)\b/;
 /** Lista/relatorio ("propostas com link enviado este mes") continua nas rotas de lista. */
 const LISTA_RE = /\b(propostas|orcamentos|contratos|faturas|notas|chamados|liste|listar|lista|todas|todos|quantas|quantos|relatorio)\b/;
 
@@ -99,6 +101,8 @@ export function pedidoSobreRegistro(texto: string): PedidoRegistro | null {
   if (extrairIdentificadores(raw).length) return null;
   const t = foldTexto(raw).replace(/[?!.,;:()"“”]/g, ' ').replace(/\s+/g, ' ').trim();
   if (ESCRITA_RE.test(t) || ENVIO_EXTERNO_RE.test(t) || LISTA_RE.test(t)) return null;
+  // "abre um chamado para a Foxconn: link caiu" é chamado novo, não o link de um registro (17/12/2026).
+  if (ABRIR_NOVO_RE.test(t)) return null;
   if (VERSAO_RE.test(t)) return 'versao_contrato';
   if (PDF_RE.test(t)) return 'pdf';
   if (LINK_RE.test(t)) return 'link';

@@ -25,11 +25,12 @@ import { z } from 'zod';
 import { foldTexto, formatarCnpj } from './identificadores';
 import {
   FORMAS_PAGAMENTO, INDICES_REAJUSTE, PERGUNTA_TIPO_PROPOSTA, ROTULO_FORMA_PAGAMENTO, ROTULO_TIPO_PROPOSTA, TIPOS_PROPOSTA,
-  MENSAGEM_SEM_CARTAO, normalizarFormaPagamento, normalizarIndice, pedidoNovaProposta, perguntaEntrega, pontosDaPerguntaEntrega, tipoPropostaDaConversa, tipoPropostaNoTexto,
+  CABECALHO_PERGUNTA_VALORES, MENSAGEM_SEM_CARTAO, normalizarFormaPagamento, normalizarIndice, pedidoNovaProposta, perguntaEntrega, pontosDaPerguntaEntrega, tipoPropostaDaConversa, tipoPropostaNoTexto,
   type FormaPagamento, type IndiceReajuste, type TipoProposta,
 } from './proposta-tipo';
 import { formatBRL, parseNumeroBR, resolverEmpresa, type ApiCaller } from './tools';
 import type { CategoriaAcessorio, MemoriaAprendida, RegraAcessorio } from './conversas-store';
+import { chavePreco, descreverRef, type ConsultaPrecos, type RefPreco } from './precos';
 
 type Msg = { papel: 'usuario' | 'assistente'; texto: string };
 
@@ -38,7 +39,7 @@ type Msg = { papel: 'usuario' | 'assistente'; texto: string };
 // ---------------------------------------------------------------------------
 export const CAMPOS_FLUXO = ['tipo', 'cliente', 'produto', 'quantidade', 'valor', 'frete', 'prazo', 'forma', 'meses', 'setup', 'indice'] as const;
 export type CampoFluxo = (typeof CAMPOS_FLUXO)[number];
-export const ETAPAS_FLUXO = ['tipo', 'cliente', 'produto', 'modelo', 'acessorios', 'meses', 'entrega', 'pronto'] as const;
+export const ETAPAS_FLUXO = ['tipo', 'cliente', 'produto', 'modelo', 'acessorios', 'meses', 'valores', 'entrega', 'pronto'] as const;
 /** Pontos que o vendedor confirma antes do cartão (16/12/2026): frete e prazo de entrega. */
 export const CONFIRMAVEIS = ['frete', 'prazo'] as const;
 export type Confirmavel = (typeof CONFIRMAVEIS)[number];
@@ -76,6 +77,10 @@ export const fluxoSchema = z.object({
   pergunta: z.array(z.enum(CAMPOS_FLUXO)).max(8).optional(),
   /** Frete / prazo confirmados como "a definir" ou padrão (não pergunta de novo). */
   confirmados: z.array(z.enum(CONFIRMAVEIS)).max(2).optional(),
+  /** 17/12/2026: sugestões de preço (LPU) dos itens sem valor, na ordem da pergunta. */
+  sugestoes: z.array(z.object({ codigo: z.string().max(60), valor: z.number().min(0).max(100_000_000).optional(), origem: z.string().max(160).optional() })).max(30).optional(),
+  /** O vendedor disse "a definir" para os valores que faltavam (não pergunta de novo). */
+  valoresADefinir: z.boolean().optional(),
 });
 export type FluxoProposta = z.infer<typeof fluxoSchema>;
 export type ItemFluxo = z.infer<typeof itemFluxoSchema>;
@@ -209,10 +214,14 @@ export function buscarModelos(catalogo: ProdutoCatalogo[], termo: string, regras
   const tokens = foldTexto(termo).split(/\s+/).filter(Boolean).map(compactPn);
   if (!tokens.length) return [];
   const fortes = tokens.filter((w) => /\d/.test(w) && !MEDIDA_RE.test(w.toLowerCase()));
-  const casa = (p: ProdutoCatalogo, w: string) => (SINONIMOS_PRODUTO[w] || [w]).some((x) => p.busca.includes(x));
+  // Plural ("APS", "FONTES") usa o sinônimo do singular (17/12/2026).
+  const sinonimos = (w: string) => SINONIMOS_PRODUTO[w] || (w.length > 2 && w.endsWith('S') ? SINONIMOS_PRODUTO[w.slice(0, -1)] : undefined);
+  const casa = (p: ProdutoCatalogo, w: string) => (sinonimos(w) || [w]).some((x) => p.busca.includes(x));
   // 1) Todas as palavras (com sinônimos); 2) só os part numbers ditos (como antes).
   let achados = catalogo.filter((p) => tokens.every((w) => casa(p, w)));
   if (!achados.length && fortes.length) achados = catalogo.filter((p) => fortes.every((w) => p.busca.includes(w)));
+  // 3) Código exato dito no meio de outras palavras ("foxconn WS-C3850-48T-L 450"), 17/12/2026.
+  if (!achados.length) achados = catalogo.filter((p) => tokens.includes(p.pn));
   if (!achados.length) return [];
   const usar = fortes.length ? fortes : tokens;
   const ativas = regras.filter((r) => r.ativa);
@@ -442,8 +451,8 @@ export function lerLinha(linhaBruta: string, campo?: CampoFluxo, etapa?: FluxoPr
   const vm = t.match(/\b(?:valor(?: unitario)?|preco(?: unitario)?|unitario|mensalidade|r\$)\s*(?:de\s*|:\s*)?(?:r\$\s*)?(\d[\d.,]*)/);
   if (vm) { const v = num(vm[1]); if (v !== undefined) s.valor = v; consumir(/\b(?:no |pelo )?(?:valor(?: unitario)?|preco(?: unitario)?|unitario|mensalidade|r\$)\s*(?:de\s*|:\s*)?(?:r\$\s*)?\d[\d.,]*(?:\s*por mes)?/g); }
   else {
-    const vpm = t.match(/(?:^|\s)(\d[\d.,]*)\s*(?:reais\s*)?por mes\b/);
-    if (vpm) { const v = num(vpm[1]); if (v !== undefined) s.valor = v; consumir(/(?:^|\s)\d[\d.,]*\s*(?:reais\s*)?por mes\b/g); }
+    const vpm = t.match(/(?:^|\s)(\d[\d.,]*)\s*(?:reais\s*)?por mes\b/) || t.match(/(?:^|\s)(\d[\d.,]*)\s*(?:reais\s*)?cada\b/);
+    if (vpm) { const v = num(vpm[1]); if (v !== undefined) s.valor = v; consumir(/(?:^|\s)\d[\d.,]*\s*(?:reais\s*)?(?:por mes|cada)\b/g); }
   }
   consumir(/\b(?:no |pelo )?(?:valor\s*)?por mes\b/g);
   // Cliente (CNPJ, "cliente X", "para a X")
@@ -650,6 +659,8 @@ export interface CtxFluxo {
   regras: RegraAcessorio[];
   /** Grava aceite/recusa de sugestão (aprendizado). */
   aprender?(ev: { familia: string; item: string; aceito: boolean }): Promise<void>;
+  /** Preço de referência (LPU) dos itens sem valor no cadastro. Opcional. */
+  precos?: ConsultaPrecos;
 }
 
 export interface OpcaoModelo { codigo: string; descricao: string; preco: number | null; estoque: number }
@@ -763,13 +774,39 @@ export async function avancarFluxo(e: EntradaFluxo, ctx: CtxFluxo): Promise<Said
   const repetido = !!(f && sNova && mesmoPedido(f, sNova));
   if (novaProposta && sNova && !repetido) {
     const s = sNova;
+    if (SPARE_RE.test(foldTexto(texto))) return textoSaida(MENSAGEM_SPARE, null);
     if (s.tipo === 'servico' || s.tipo === 'servico_pontual' || s.tipo === 'servico_mensal') return { tipo: 'servico', tipoProposta: s.tipo };
     if (s.forma === 'cartao') return textoSaida(MENSAGEM_SEM_CARTAO, { ...novoFluxo(s.tipo ?? null), ...(s.cliente ? { cliente: s.cliente, clienteDito: s.cliente } : {}), ...(s.termo ? { termo: s.termo } : {}), ...(s.quantidade ? { quantidade: s.quantidade } : {}), pergunta: ['forma'] });
     if (s.tipo === 'locacao' || pedidoDetalhado(texto)) {
       // Pedido com valores/prazo ou de locação: guiado quando o item está no cadastro (o rascunho
       // fica no estado da conversa). Item livre (servidor sob medida, nuvem) segue com o modelo, como antes.
-      const catalogo = s.termo ? await carregarCatalogo(ctx.api) : null;
-      if (!s.termo || !catalogo || !buscarModelos(catalogo, s.termo, ctx.regras).length) return { tipo: 'legado' };
+      // 17/12/2026: locação sem item dito ("proposta de locação pra Foxconn") também é guiada
+      // (antes ia ao modelo sem estado e "2 switches 3850" virava busca pelo número 3850).
+      if (!s.termo) {
+        // Item sem número ("10 APs aironet"): tenta o cadastro com as palavras do item.
+        const termoLivre = itensDitosNoTexto(texto).some((w) => !PALAVRAS_RUIDO.has(w)) ? lerLinha(texto, undefined, 'produto', null).termo : undefined;
+        const catalogo = termoLivre ? await carregarCatalogo(ctx.api) : null;
+        if (termoLivre && catalogo && buscarModelos(catalogo, termoLivre, ctx.regras).length) s.termo = termoLivre;
+      }
+      if (!s.termo) {
+        // Sem item do cadastro: guiado só quando o pedido não traz item livre ("3 notebooks",
+        // "servidor sob medida") e já diz o cliente ou um item genérico ("2 switches").
+        const ditos = itensDitosNoTexto(texto);
+        if (!(ditos.every((w) => PALAVRAS_RUIDO.has(w)) && (s.cliente || ditos.length))) return { tipo: 'legado' };
+      } else {
+        const catalogo = await carregarCatalogo(ctx.api);
+        if (!catalogo || !buscarModelos(catalogo, s.termo, ctx.regras).length) return { tipo: 'legado' };
+        // "locação 5 meses foxconn 2x WS-C3850-48T-L": código exato + palavra solta = cliente.
+        if (!s.cliente) {
+          const toks = foldTexto(s.termo).split(/\s+/).filter(Boolean);
+          const codigo = toks.find((w) => catalogo.some((p) => p.pn === compactPn(w)));
+          const resto = toks.filter((w) => w !== codigo && !/\d/.test(w) && w.length >= 3 && !PALAVRAS_RUIDO.has(w) && !SINONIMOS_PRODUTO[compactPn(w)]);
+          if (codigo && resto.length && resto.length <= 4) {
+            s.cliente = resto.join(' ');
+            s.termo = codigo;
+          }
+        }
+      }
     }
     f = novoFluxo(s.tipo ?? null);
     anotado = aplicarSlots(f, { ...s, tipo: undefined });
@@ -789,6 +826,11 @@ export async function avancarFluxo(e: EntradaFluxo, ctx: CtxFluxo): Promise<Said
     const t = foldTexto(texto).replace(/[.!]+$/, '').trim();
     if (CANCELAR_RE.test(t)) return textoSaida('Ok, cancelei esse rascunho de proposta. Nada foi gravado.', null);
     if (pedidoNovoForaDoFluxo(texto)) return null;
+    // Resposta à pergunta dos valores ("1 450, 2 80", "450", "ok" = sugestões, "a definir").
+    if (f.etapa === 'valores') {
+      const lidos = lerValores(texto, f);
+      if (lidos) return continuar(f, ctx, lidos);
+    }
     const s = repetido && sNova ? { ...sNova, tipo: undefined } : lerResposta(texto, f);
     // Etapa com resposta livre: o texto todo é o dado pedido.
     if (VAZIO(s)) {
@@ -988,6 +1030,8 @@ async function continuar(f: FluxoProposta, ctx: CtxFluxo, anotado: string[]): Pr
     if (!catalogo) return textoSaida('Não consegui consultar o cadastro de produtos agora. Tente de novo.', f);
     const modelos = buscarModelos(catalogo, f.termo, ctx.regras);
     if (!modelos.length) {
+      // Locação de item livre (servidor sob medida etc.): o modelo monta, como no pedido completo.
+      if (f.tipo === 'locacao' && f.clienteOk) return { tipo: 'legado' };
       const termo = f.termo;
       delete f.termo;
       f.etapa = 'produto';
@@ -1023,6 +1067,18 @@ async function continuar(f: FluxoProposta, ctx: CtxFluxo, anotado: string[]): Pr
     f.pergunta = ['meses'];
     return textoSaida(`${anotacao(anotado)}Qual o prazo do contrato de locação em meses? (ex.: 12, 24, 36)`, f);
   }
+  // 5b) Valores (17/12/2026): item sem valor não vai mais calado ao cartão (a #4728 saiu com
+  //     mensalidade R$ 0,00). Lista os que faltam com a sugestão da LPU e pergunta.
+  if ((f.tipo === 'produtos' || f.tipo === 'locacao') && !f.valoresADefinir) {
+    const faltam = itensSemValor(f);
+    if (faltam.length) {
+      f.sugestoes = await sugestoesDePreco(faltam, f.tipo, ctx);
+      f.etapa = 'valores';
+      f.pergunta = ['valor'];
+      return textoSaida(`${anotacao(anotado)}${perguntaValores(f, faltam)}`, f);
+    }
+  }
+  delete f.sugestoes;
   // 6) Frete e prazo de entrega: confirma antes do cartão (pedido do Marcéllo, 16/12/2026).
   const pendentes = pendentesEntrega(f);
   if (pendentes.length) {
@@ -1041,6 +1097,7 @@ async function continuar(f: FluxoProposta, ctx: CtxFluxo, anotado: string[]): Pr
     ...(!f.frete && !f.freteIncluso && f.confirmados?.includes('frete') ? { frete_a_definir: true } : {}),
     ...(!f.prazoEntrega && f.confirmados?.includes('prazo') ? { prazo_entrega_padrao: true } : {}),
     ...(f.forma ? { forma_pagamento: f.forma } : {}),
+    ...(f.valoresADefinir && itensSemValor(f).length ? { valores_a_definir: true } : {}),
     ...(f.tipo === 'locacao' ? { prazo_meses: f.prazoMeses, ...(f.setup ? { setup: f.setup } : {}), ...(f.indice ? { indice_reajuste: f.indice } : {}) } : {}),
   };
   return {
@@ -1079,6 +1136,140 @@ export function completarEntregaDaConversa(a: any, mensagens: Msg[]): void {
       else if (s.prazoADefinir || conf.includes('prazo') || (ok && pergunta.includes('prazo'))) a.prazo_entrega_padrao = true;
     }
   }
+}
+
+// ---------------------------------------------------------------------------
+// Valores dos itens (17/12/2026)
+// ---------------------------------------------------------------------------
+export const SPARE_RE = /\bspare\b|\bhard ?parts?\b/;
+export const MENSAGEM_SPARE =
+  'Proposta de Spare Parts ainda não é montada pelo assistente (o formato de preço é diferente da Locação). ' +
+  'Crie em ERP > Orçamentos > Propostas de Spare Parts, ou peça como Locação (ex.: "proposta de locação de 2 fontes PWR-C1-715WAC para a Foxconn por 12 meses").';
+
+/** Palavras logo depois de uma quantidade ("2 switches" => switches), sem unidades de medida/tempo. */
+export function itensDitosNoTexto(texto: string): string[] {
+  return [...foldTexto(texto).matchAll(/(?:^|\s)\d{1,5}\s*(?:x\s*)?([a-z][a-z0-9-]*)/g)]
+    .map((m) => m[1])
+    .filter((w) => !/^(?:meses|mes|dias?|anos?|reais|m|cm|mm|w|g|gb|tb|por|cada|x)$/.test(w));
+}
+
+/** Itens sem valor (na ordem do rascunho). */
+export const itensSemValor = (f: Pick<FluxoProposta, 'itens'>) => f.itens.filter((i) => !(typeof i.valor === 'number' && i.valor > 0));
+
+async function sugestoesDePreco(faltam: ItemFluxo[], tipo: TipoProposta, ctx: CtxFluxo): Promise<NonNullable<FluxoProposta['sugestoes']>> {
+  let refs = new Map<string, RefPreco>();
+  if (ctx.precos) {
+    try {
+      refs = await ctx.precos(faltam.map((i) => i.codigo || '').filter(Boolean), tipo === 'locacao' ? 'LOCACAO_MENSAL' : 'VENDA');
+    } catch {
+      refs = new Map();
+    }
+  }
+  return faltam.map((i) => {
+    const r = i.codigo ? refs.get(chavePreco(i.codigo)) : undefined;
+    return { codigo: String(i.codigo || i.descricao).slice(0, 60), ...(r ? { valor: Math.round(r.valor * 100) / 100, origem: descreverRef(r).slice(0, 160) } : {}) };
+  });
+}
+
+export function perguntaValores(f: Pick<FluxoProposta, 'tipo' | 'sugestoes'>, faltam: ItemFluxo[]): string {
+  const loc = f.tipo === 'locacao';
+  const sufixo = loc ? '/mês' : '';
+  const algumaSugestao = (f.sugestoes || []).some((x) => typeof x.valor === 'number');
+  const linhas = faltam.map((i, k) => {
+    const sug = f.sugestoes?.[k];
+    const ref = sug?.valor !== undefined ? `sugestão ${formatBRL(sug.valor)}${sufixo} (${sug.origem || 'LPU'})` : 'sem preço no cadastro nem na LPU';
+    return `${k + 1}. ${i.quantidade} x ${i.codigo || i.descricao}: ${ref}`;
+  });
+  const exemplo = faltam.length > 1 ? '"1 450, 2 80" ou "450, 80"' : '"450"';
+  return [
+    `${faltam.length === 1 ? 'Falta o valor de 1 item' : `Faltam os valores de ${faltam.length} itens`} (${loc ? 'mensalidade por unidade' : 'preço unitário'}):`,
+    ...linhas,
+    `Responda com ${faltam.length > 1 ? 'os valores na ordem' : 'o valor'} (ex.: ${exemplo})${algumaSugestao ? ', "ok" para usar as sugestões' : ''} ou "a definir" para deixar em branco e preencher no ERP.`,
+  ].join('\n');
+}
+
+const A_DEFINIR_RE = /^(?:(?:deixa|deixe|fica|ficam|pode deixar|valores?|os valores?|tudo)\s+)*(?:a definir|a combinar|em branco|sem valor(?:es)?|depois|preencho (?:no erp|depois)|preencher (?:no erp|depois)|nao sei(?: ainda)?|ainda nao sei)$/;
+const USAR_SUGESTAO_RE = /^(?:(?:pode\s+)?usa[r]?|use|aceito|manter|mantem|fica com)\s+(?:as?\s+)?(?:sugest\w*|lpu|valores? sugeridos?|referencias?)$/;
+
+/**
+ * Lê a resposta à pergunta dos valores. Devolve o que foi anotado, ou null quando a mensagem
+ * não é sobre os valores (segue o fluxo normal e a pergunta volta depois).
+ */
+export function lerValores(texto: string, f: FluxoProposta): string[] | null {
+  const faltam = itensSemValor(f);
+  if (!faltam.length) return null;
+  const t = normalizarMensal(foldTexto(texto).replace(/\s+/g, ' ').trim()).replace(/[.!]+$/, '').trim();
+  if (!t) return null;
+  const loc = f.tipo === 'locacao';
+  const sufixo = loc ? '/mês' : '';
+  if (A_DEFINIR_RE.test(t)) {
+    f.valoresADefinir = true;
+    return [`${faltam.length === 1 ? 'valor' : 'valores'} a definir (preencher no ERP)`];
+  }
+  if (ACEITAR_RE.test(t) || USAR_SUGESTAO_RE.test(t)) {
+    const usados: string[] = [];
+    faltam.forEach((i, k) => {
+      const v = f.sugestoes?.[k]?.valor;
+      if (typeof v === 'number' && v > 0) {
+        i.valor = v;
+        usados.push(`${i.codigo || i.descricao} ${formatBRL(v)}${sufixo}`);
+      }
+    });
+    // "ok" sem nenhuma sugestão = manter a definir.
+    if (!usados.length) {
+      f.valoresADefinir = true;
+      return ['valores a definir (preencher no ERP)'];
+    }
+    return [`sugestões da LPU: ${usados.join(', ')}`];
+  }
+  const partes = t.split(/\n|;|,\s+|\s+e\s+|\s+\/\s+/).map((x) => x.replace(/\b(?:cada|por mes|a unidade|por unidade|unitario)\b/g, ' ').replace(/\s+/g, ' ').trim()).filter(Boolean);
+  const valores: Array<{ k: number; v: number }> = [];
+  let seq = 0;
+  for (const parte of partes) {
+    const ind = parte.match(/^(?:item\s*)?(\d{1,2})\s*(?:[).:=\-–]\s*|\s+)(?:valor\s*)?(?:r\$\s*)?(\d[\d.,]*)$/);
+    const solto = parte.match(/^(?:valor\s*(?:de\s*)?|mensalidade\s*(?:de\s*)?)?(?:r\$\s*)?(\d[\d.,]*)(?:\s*reais)?$/);
+    if (ind && Number(ind[1]) >= 1 && Number(ind[1]) <= faltam.length) {
+      const v = parseNumeroBR(ind[2]);
+      if (typeof v !== 'number' || !Number.isFinite(v)) return null;
+      valores.push({ k: Number(ind[1]) - 1, v });
+    } else if (solto) {
+      const v = parseNumeroBR(solto[1]);
+      if (typeof v !== 'number' || !Number.isFinite(v) || seq >= faltam.length) return null;
+      valores.push({ k: seq++, v });
+    } else {
+      return null;
+    }
+  }
+  if (!valores.length) return null;
+  const anot: string[] = [];
+  for (const { k, v } of valores) {
+    if (!(v > 0)) continue;
+    faltam[k].valor = v;
+    anot.push(`${faltam[k].codigo || faltam[k].descricao} ${formatBRL(v)}${sufixo}`);
+  }
+  return anot.length ? [`valor ${anot.join(', ')}`] : null;
+}
+
+/**
+ * Caminho do modelo: o usuário respondeu à pergunta dos valores ("450, 80", "a definir").
+ * Completa os argumentos para a pergunta não voltar mesmo que o modelo esqueça.
+ */
+export function completarValoresDaConversa(a: any, mensagens: Msg[]): void {
+  if (!a || typeof a !== 'object' || (a.tipo_proposta !== 'produtos' && a.tipo_proposta !== 'locacao') || !Array.isArray(a.itens)) return;
+  let k = mensagens.length - 1;
+  while (k >= 0 && !(mensagens[k].papel === 'assistente' && mensagens[k].texto.trim().startsWith(CABECALHO_PERGUNTA_VALORES))) k--;
+  if (k < 0) return;
+  const resposta = mensagens.slice(k + 1).find((m) => m.papel === 'usuario');
+  if (!resposta) return;
+  const f: FluxoProposta = {
+    ...novoFluxo(a.tipo_proposta),
+    itens: a.itens.map((i: any) => ({ codigo: i?.codigo, descricao: String(i?.descricao || 'item'), quantidade: Number(i?.quantidade) || 1, ...(Number(i?.valor_unitario) > 0 ? { valor: Number(i.valor_unitario) } : {}) })),
+  };
+  if (!lerValores(resposta.texto, f)) return;
+  if (f.valoresADefinir) a.valores_a_definir = true;
+  f.itens.forEach((i, idx) => {
+    if (typeof i.valor === 'number' && i.valor > 0 && a.itens[idx] && !(Number(a.itens[idx].valor_unitario) > 0)) a.itens[idx].valor_unitario = i.valor;
+  });
 }
 
 export const __test = { compactPn };

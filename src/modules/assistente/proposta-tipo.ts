@@ -95,13 +95,30 @@ export function perguntaCamposDoTipo(tipo: TipoProposta): string {
 /** Pedido de proposta/orcamento NOVO ("pode gerar uma proposta?", "quero fazer um orçamento"). */
 export function pedidoNovaProposta(texto: string): boolean {
   const t = foldTexto(texto);
-  if (!/\b(propostas?|orcamentos?|cotac(?:ao|oes))\b/.test(t)) return false;
+  if (!/\b(propostas?|orcamentos?|cotac(?:ao|oes))\b/.test(t)) return pedidoSemPalavraProposta(t);
   // Proposta existente (numero, codigo, link) e edicao/consulta, nao criacao.
   if (/\b(?:proposta|orcamento)\s*(?:n[o°º.]*\s*|#\s*)?\d{3,}\b|prop-[a-z0-9]|\/p\/|\/proposta\//.test(t)) return false;
   // Pedido sobre propostas que ja existem (PDF, link, listar, editar, aprovar...): nao e criacao.
   if (/\b(pdf|link|versao contrato|envi\w*|mand\w*|aprov\w*|convert\w*|edit\w*|alter\w*|adicion\w*|acrescent\w*|duplic\w*|exclu\w*|cancel\w*|recus\w*|list\w*|quais|quantas|quantos|consult\w*|mostr\w*|ver|veja|busc\w*|procur\w*|localiz\w*|relatorio|abertas|enviadas|aprovadas|vencidas|minhas|ultimas?|como|onde)\b/.test(t)) return false;
   if (/^(?:uma?\s+)?(?:proposta|orcamento)\s+(?:de|para|pra)\s/.test(t) && tipoPropostaNoTexto(t)) return true;
+  // 17/12/2026: "proposta locação 10 APs aironet para a Jacuzzi, 36 meses" e "proposta de spare parts
+  // de 2 fontes" (sem verbo) viravam consulta de propostas. Começa com proposta + tipo, spare ou item.
+  if (/^(?:uma?\s+)?(?:proposta|orcamento|cotacao)\b/.test(t) && (tipoPropostaNoTexto(t) || /\bspare\b|\bhard ?parts?\b/.test(t) || QTD_ITEM_RE.test(t))) return true;
   return /\b(ger(?:e|a|ar)|cri(?:e|a|ar)|mont(?:e|a|ar)|fa(?:ca|z|zer)|elabor(?:e|a|ar)|prepar(?:e|a|ar)|emit(?:a|e|ir)|nov[ao]|preciso de (?:uma|um)|quero (?:uma|um)|queria (?:uma|um)|gostaria de (?:uma|um))\b/.test(t);
+}
+
+/** Quantidade seguida de item ("2 switches", "2x WS-C3850", "10 aps"). */
+const QTD_ITEM_RE = /(?:^|\s)(?!(?:19|20)\d{2}\b)\d{1,5}\s*(?:x\s*|un\w*\s+|pecas?\s+)?(?=[a-z])(?!(?:meses|mes|dias?|anos?|m|cm|mm|w|g|gb|tb|reais|da|de|do|das|dos|para|pra|pro|a|o|e)\b)[a-z]/;
+
+/**
+ * Pedido de proposta sem a palavra proposta (17/12/2026): "aluguel de 2 switches por 5 meses pra
+ * Foxconn", "locação 5 meses Foxconn 2x WS-C3850-48T-L 450 cada", "vender 3 APs para a MK".
+ * Começa com locação/aluguel/venda e tem quantidade + item; nunca relatório ou consulta.
+ */
+export function pedidoSemPalavraProposta(t: string): boolean {
+  if (!/^(?:(?:quero|preciso|gostaria de|queria)\s+)?(?:fazer\s+)?(?:uma?\s+)?(?:locac(?:ao|oes)|locar|alug(?:uel|ar|ue)|vend(?:a|er|e)|comodato)\b/.test(t)) return false;
+  if (/\b(relatorio|quantas|quantos|quais|liste|listar|total|mes passado|este mes|esse mes|do mes|no mes|semana|ano passado|hoje|ontem|vencid\w*|contratos?|faturas?|notas?)\b/.test(t)) return false;
+  return QTD_ITEM_RE.test(t);
 }
 
 /**
@@ -210,6 +227,17 @@ export const MENSAGEM_SEM_CARTAO = `A Seta não aceita cartão. A forma de pagam
 /** Frete e prazo de entrega: confirmados antes do rascunho de Produtos e Locação (16/12/2026). */
 export type PontoEntrega = 'frete' | 'prazo';
 export const ABERTURA_PERGUNTA_ENTREGA = 'Antes de montar o rascunho, confirme';
+
+/** Pergunta dos valores no caminho do modelo (itens livres), 17/12/2026. */
+export const CABECALHO_PERGUNTA_VALORES = 'Antes do rascunho, informe o valor';
+export function perguntaValoresModelo(itens: Array<{ descricao: string; quantidade: number }>, tipo: string): string {
+  const loc = tipo === 'locacao';
+  return [
+    `${CABECALHO_PERGUNTA_VALORES} (${loc ? 'mensalidade por unidade' : 'preço unitário'}) de:`,
+    ...itens.map((i, k) => `${k + 1}. ${i.quantidade} x ${i.descricao}`),
+    `Responda com ${itens.length > 1 ? 'os valores na ordem (ex.: "450, 80")' : 'o valor (ex.: "450")'} ou "a definir" para deixar em branco e preencher no ERP.`,
+  ].join('\n');
+}
 
 export function perguntaEntrega(pendentes: readonly PontoEntrega[]): string {
   const linhas = pendentes.map((c, i) => {

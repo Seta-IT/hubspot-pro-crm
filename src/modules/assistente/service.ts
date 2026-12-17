@@ -16,6 +16,7 @@ import { z } from 'zod';
 import { ASSISTENTE_LIMITS } from './config';
 import { LlmError, type LlmClient, type LlmMessage } from './omniroute-client';
 import {
+  faltandoValoresProposta,
   getTool,
   parseNumeroBR,
   toolDefinitionsFor,
@@ -28,7 +29,8 @@ import { signActionToken, verifyActionToken } from './confirmation';
 import { rotearPergunta, hojeIso } from './roteador';
 import { resumoConhecimentoParaPrompt } from './conhecimento';
 import { exemplosDialogoParaPrompt } from './treinamento';
-import { avancarFluxo, completarEntregaDaConversa, fluxoSchema, respostaCurtaDeCampo, respostaDeEntrega, selecaoSchema, textoMemoriaSugestao, type SaidaFluxo } from './fluxo-proposta';
+import { ehPerguntaPreco, modalidadeDaPergunta, textoPrecos, chavePreco, type ConsultaPrecos, type LinhaPreco } from './precos';
+import { avancarFluxo, buscarModelos, carregarCatalogo, completarValoresDaConversa, termoProduto, completarEntregaDaConversa, fluxoSchema, respostaCurtaDeCampo, respostaDeEntrega, selecaoSchema, textoMemoriaSugestao, type SaidaFluxo } from './fluxo-proposta';
 import { RESPOSTA_LICAO_CNPJS, RESPOSTA_LICAO_SEGREDO, blocoMemoriasParaPrompt, detectarLicao, respostaLicaoGravada, selecionarMemorias } from './memoria';
 import type { MemoriaAprendida, RegraAcessorio, TipoMemoria } from './conversas-store';
 import { PERGUNTA_QUAL_REGISTRO, marcaContexto, registroEmContexto, rotaDoContexto, termoGenerico, type RegistroContexto } from './contexto';
@@ -63,6 +65,8 @@ export interface AssistenteDeps {
     criarMemoria(m: { tipo: TipoMemoria; texto: string; cnpj?: string | null; dados?: MemoriaAprendida['dados'] }): Promise<MemoriaAprendida | null>;
     listarRegras(): Promise<RegraAcessorio[]>;
   };
+  /** Preço de referência (LPU) por código. Opcional: sem ele, a IA só não sugere valores. */
+  precos?: ConsultaPrecos;
 }
 
 export interface ServiceResponse {
@@ -117,7 +121,9 @@ function systemPrompt(user: AssistenteUser, now: number, memorias = ''): string 
     'Proposta ou orçamento novo: o PRIMEIRO passo é o tipo. Se o usuário não disse o tipo, não chame ferramenta: pergunte "Qual é o tipo da proposta? 1. Produtos (venda) 2. Serviços — pontual (pagamento único) 3. Serviços — mensal 4. Locação". Se disse só "serviço", pergunte se é pontual ou mensal.',
     'Com o tipo definido, peça os campos certos dele (só os que faltam): Locação = equipamentos e quantidades, prazo em meses, mensalidade por item, setup/ativação à parte (valor único, nunca somado na mensalidade) e índice de reajuste (IPCA, IGP-M, IST Anatel ou fixo); Serviço mensal = serviços, prazo em meses, valor mensal, setup/implantação opcional e índice de reajuste; Serviço pontual = descrição e valor do serviço (pagamento único, sem prazo em meses); Produtos = itens, quantidades, valor unitário, frete e prazo de entrega. Em todos: cliente e forma de pagamento.',
     'Forma de pagamento: só Boleto, Pix ou Ted / Transferência (forma_pagamento boleto, pix ou ted). Nunca ofereça nem aceite cartão.',
-    'Quando tiver tipo, cliente e itens, chame criar_rascunho_proposta com tipo_proposta, sem consultar empresas antes (o sistema identifica a empresa e pergunta se houver mais de uma). Valor não dito: omita (fica a definir).',
+    'Quando tiver tipo, cliente e itens, chame criar_rascunho_proposta com tipo_proposta, sem consultar empresas antes (o sistema identifica a empresa e pergunta se houver mais de uma). Valor não dito: omita; o sistema pergunta o valor de cada item antes do cartão. Se o usuário responder "a definir", use valores_a_definir: true. Nunca invente preço.',
+    'Uma mensagem que pede uma proposta nunca é busca nem consulta, mesmo com números (quantidade, part number, valor, meses): "locação 5 meses Foxconn 2x WS-C3850-48T-L 450 cada" => criar_rascunho_proposta {cliente:"Foxconn", tipo_proposta:"locacao", prazo_meses:5, itens:[{descricao:"WS-C3850-48T-L", quantidade:2, valor_unitario:450}]}.',
+    'Abrir chamado ("abre um chamado para a X: link caiu") => abrir_chamado; o assunto é o texto depois dos dois pontos. Nunca trate "link" no assunto do chamado como pedido de link de proposta.',
     'Ex.: "proposta de locação de 36 meses para X de 3 servidores Dell R640 com 256 GB, mensalidade 1.500,00 cada, setup 800,00, IPCA, boleto" => criar_rascunho_proposta {cliente:"X", tipo_proposta:"locacao", prazo_meses:36, itens:[{descricao:"Servidor Dell R640, 256 GB RAM", quantidade:3, valor_unitario:1500}], setup:800, indice_reajuste:"IPCA", forma_pagamento:"boleto"}.',
     'Use o histórico: se o usuário já pediu uma proposta e agora escolheu ou confirmou a empresa (por nome, CNPJ ou número da lista), chame criar_rascunho_proposta com essa empresa, o tipo e os itens do pedido original.',
     'Link, PDF, Versão contrato ou dados completos "da proposta/dela/desse orçamento" sem número: use o "Registro em contexto" do histórico (consultar_propostas com esse número). Nunca use "link", "pdf", "proposta" ou "contrato" como termo de busca; sem registro no histórico, pergunte qual é o número. Os botões de link do cliente, Versão contrato e PDF aparecem junto do resultado.',
@@ -216,6 +222,12 @@ export async function handleChat(rawBody: unknown, deps: AssistenteDeps): Promis
     [memorias, regras] = await Promise.all([deps.aprendizado.listarMemorias().catch(() => []), deps.aprendizado.listarRegras().catch(() => [])]);
   }
 
+  // Pergunta de preço ("quanto custa a locação do 3850?"): cadastro + LPU, sem o modelo (17/12/2026).
+  if (!parsed.data.selecao && deps.user.moduleAccess.erp && ehPerguntaPreco(last.texto)) {
+    const texto = await responderPreco(last.texto, deps).catch(() => null);
+    if (texto) return { status: 200, body: { tipo: 'texto', texto, fluxo: parsed.data.fluxo ?? null } };
+  }
+
   // Rascunho de proposta guiado (tipo inferido, cadastro de produtos, acessórios, slot-filling).
   if (deps.user.moduleAccess.erp) {
     let saida: SaidaFluxo | null = null;
@@ -226,6 +238,7 @@ export async function handleChat(rawBody: unknown, deps: AssistenteDeps): Promis
           api: deps.api,
           memorias,
           regras,
+          precos: deps.precos,
           aprender: deps.aprendizado
             ? async ({ familia, item, aceito }) => {
                 const texto = textoMemoriaSugestao(familia, item);
@@ -313,6 +326,35 @@ export async function handleChat(rawBody: unknown, deps: AssistenteDeps): Promis
 
 type Msg = { papel: 'usuario' | 'assistente'; texto: string };
 
+/** Responde "quanto custa / preço médio de X" com o cadastro e a LPU. Null = não achou o item. */
+export async function responderPreco(texto: string, deps: Pick<AssistenteDeps, 'api' | 'precos'>): Promise<string | null> {
+  const limpo = texto
+    .replace(/\b(?:quanto custa|quanto (?:sai|fica|é|e|está|esta|cobramos|cobra)|qual (?:é )?(?:o )?(?:pre[cç]o|valor)|pre[cç]o|valor|m[eé]dio|m[eé]dia|de refer[eê]ncia|lpu|hoje|atual|mensal|mensalidade|por m[eê]s|ao m[eê]s|na|no|em|hoje)\b/gi, ' ')
+    .replace(/[?]/g, ' ');
+  const termo = termoProduto(limpo);
+  if (!termo) return null;
+  const catalogo = await carregarCatalogo(deps.api);
+  if (!catalogo) return null;
+  const modelos = buscarModelos(catalogo, termo, [], 20);
+  if (!modelos.length) return null;
+  const modalidade = modalidadeDaPergunta(texto);
+  const codigos = modelos.map((m) => m.codigo);
+  const vazio = new Map();
+  const [loc, venda] = await Promise.all([
+    modalidade !== 'VENDA' && deps.precos ? deps.precos(codigos, 'LOCACAO_MENSAL').catch(() => vazio) : vazio,
+    modalidade !== 'LOCACAO_MENSAL' && deps.precos ? deps.precos(codigos, 'VENDA').catch(() => vazio) : vazio,
+  ]);
+  const linhas: LinhaPreco[] = modelos.map((m) => ({
+    codigo: m.codigo,
+    descricao: m.descricao,
+    cadastroVenda: m.venda,
+    cadastroLocacao: m.locacao,
+    lpuLocacao: loc.get(chavePreco(m.codigo)),
+    lpuVenda: venda.get(chavePreco(m.codigo)),
+  }));
+  return textoPrecos(linhas, modalidade, termo, !!deps.precos && (loc.size > 0 || venda.size > 0));
+}
+
 /** Saída do fluxo guiado => corpo da resposta (cartão de confirmação só via proporAcao). */
 async function respostaFluxo(saida: Exclude<SaidaFluxo, { tipo: 'servico' } | { tipo: 'legado' }>, deps: AssistenteDeps, mensagens: Msg[]): Promise<ServiceResponse> {
   if (saida.tipo === 'cartao') {
@@ -382,7 +424,10 @@ async function proporAcao(nome: string, rawArgs: unknown, textoModelo: string, d
     const tipoConversa = tipoPropostaDaConversa(mensagens);
     if (tipoConversa) cleaned.tipo_proposta = tipoConversa;
   }
-  if (tool.name === 'criar_rascunho_proposta') completarEntregaDaConversa(cleaned, mensagens);
+  if (tool.name === 'criar_rascunho_proposta') {
+    completarEntregaDaConversa(cleaned, mensagens);
+    completarValoresDaConversa(cleaned, mensagens);
+  }
   const args = tool.coagir ? tool.coagir(cleaned) : cleaned;
   if (tool.faltando && tool.disponivel(deps.user)) {
     const pergunta = tool.faltando(args);
@@ -410,6 +455,10 @@ async function proporAcao(nome: string, rawArgs: unknown, textoModelo: string, d
     const again = tool.schema.safeParse(prep.args);
     if (!again.success) return { status: 200, body: { tipo: 'texto', texto: 'Não consegui preparar essa ação. Pode detalhar?' } };
     finalArgs = again.data;
+  }
+  if (tool.name === 'criar_rascunho_proposta') {
+    const pergunta = faltandoValoresProposta(finalArgs);
+    if (pergunta) return { status: 200, body: { tipo: 'texto', texto: pergunta } };
   }
   const resumo = tool.resumo(finalArgs);
   // Leitura (consultas, buscas, fichas, painel): executa direto, sem cartao (aprovado pelo
