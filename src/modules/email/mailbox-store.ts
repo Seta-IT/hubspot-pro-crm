@@ -126,6 +126,10 @@ export interface MailboxStore {
 
   /** Ignora duplicado (mesmo externalId). Retorna true se gravou. */
   insertMessage(m: CrmEmailMessage): Promise<boolean>;
+  /** Mesmo e-mail já gravado por outra origem (ex.: Outlook), pelo Message-ID da internet. */
+  findByInternetMessageId(internetMessageId: string): Promise<CrmEmailMessage | null>;
+  /** Completa os vínculos vazios (contato/empresa/negócio) de um e-mail existente; nunca troca um vínculo já feito. */
+  complementMessageLinks(id: string, links: { contactId?: string | null; companyId?: string | null; dealId?: string | null }): Promise<boolean>;
   findByConversation(conversationId: string): Promise<CrmEmailMessage | null>;
   listForRecord(ref: RecordRef, limit?: number): Promise<CrmEmailMessage[]>;
 
@@ -230,6 +234,22 @@ export class MemoryMailboxStore implements MailboxStore {
     this.messages.push({ ...m });
     return true;
   }
+  async findByInternetMessageId(internetMessageId: string) {
+    const m = this.messages.find((x) => x.internetMessageId === internetMessageId);
+    return m ? { ...m } : null;
+  }
+  async complementMessageLinks(id: string, links: { contactId?: string | null; companyId?: string | null; dealId?: string | null }) {
+    const m = this.messages.find((x) => x.id === id);
+    if (!m) return false;
+    let changed = false;
+    for (const k of ['contactId', 'companyId', 'dealId'] as const) {
+      if (!m[k] && links[k]) {
+        m[k] = links[k] as string;
+        changed = true;
+      }
+    }
+    return changed;
+  }
   async findByConversation(conversationId: string) {
     return this.messages.find((m) => m.conversationId === conversationId && (m.contactId || m.companyId || m.dealId)) || null;
   }
@@ -329,6 +349,7 @@ CREATE INDEX IF NOT EXISTS idx_crm_email_contact ON crm_email_messages (contact_
 CREATE INDEX IF NOT EXISTS idx_crm_email_company ON crm_email_messages (company_id, occurred_at DESC);
 CREATE INDEX IF NOT EXISTS idx_crm_email_deal ON crm_email_messages (deal_id, occurred_at DESC);
 CREATE INDEX IF NOT EXISTS idx_crm_email_conversation ON crm_email_messages (conversation_id);
+CREATE INDEX IF NOT EXISTS idx_crm_email_internet_message ON crm_email_messages (internet_message_id) WHERE internet_message_id IS NOT NULL;
 CREATE TABLE IF NOT EXISTS crm_email_tracking_events (
   id BIGSERIAL PRIMARY KEY,
   tracking_id TEXT NOT NULL,
@@ -517,6 +538,18 @@ export class PostgresMailboxStore implements MailboxStore {
       [m.id, m.accountId, m.ownerEmail, m.source, m.externalId, m.conversationId, m.internetMessageId, m.direction, m.fromAddress, m.fromName,
         JSON.stringify(m.to), JSON.stringify(m.cc), m.subject, m.bodyPreview, m.occurredAt, m.contactId, m.companyId, m.dealId, m.trackingId, JSON.stringify(m.links),
         JSON.stringify(Array.isArray(m.attachmentNames) ? m.attachmentNames.slice(0, 20) : [])]
+    );
+    return (r.rowCount || 0) > 0;
+  }
+  async findByInternetMessageId(internetMessageId: string) {
+    const r = await (await this.db()).query(`SELECT * FROM crm_email_messages WHERE internet_message_id = $1 ORDER BY occurred_at LIMIT 1`, [internetMessageId]);
+    return r.rows[0] ? rowToMessage(r.rows[0]) : null;
+  }
+  async complementMessageLinks(id: string, links: { contactId?: string | null; companyId?: string | null; dealId?: string | null }) {
+    const r = await (await this.db()).query(
+      `UPDATE crm_email_messages SET contact_id = COALESCE(contact_id, $2), company_id = COALESCE(company_id, $3), deal_id = COALESCE(deal_id, $4)
+       WHERE id = $1 AND ((contact_id IS NULL AND $2::text IS NOT NULL) OR (company_id IS NULL AND $3::text IS NOT NULL) OR (deal_id IS NULL AND $4::text IS NOT NULL))`,
+      [id, links.contactId || null, links.companyId || null, links.dealId || null]
     );
     return (r.rowCount || 0) > 0;
   }

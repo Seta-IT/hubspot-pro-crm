@@ -1183,13 +1183,23 @@ export const SETTINGS_NAV_ITEMS: SettingsNavItem[] = [
   },
   {
     id: 'account-mcp',
-    label: 'MCP e chaves de API',
+    label: 'API e MCP',
     group: 'CONTA',
     groupLabel: 'Gerenciamento de conta',
     adminSubView: 'MCP_INTEGRATIONS',
     requiresAdmin: true,
     screenKey: 'settings:MCP_INTEGRATIONS',
     keywords: ['mcp', 'api', 'chave', 'token', 'claude', 'chatgpt', 'conector', 'integração'],
+  },
+  {
+    id: 'account-connected-apps',
+    label: 'Aplicativos conectados',
+    group: 'CONTA',
+    groupLabel: 'Gerenciamento de conta',
+    adminSubView: 'CONNECTED_APPS',
+    requiresAdmin: true,
+    screenKey: 'settings:CONNECTED_APPS',
+    keywords: ['aplicativos', 'apps', 'conectados', 'oauth', 'claude', 'chatgpt', 'cursor', 'mcp', 'desconectar'],
   },
   {
     id: 'data-properties',
@@ -1279,6 +1289,8 @@ const CFG_SCREEN_KEYS: Record<string, string> = {
   CFG_EMAILS: 'settings:EMAIL_TEMPLATES',
   CFG_AVISOS: 'settings:EMAIL_TEMPLATES',
   CFG_LOGS: 'settings:DAILY_SYNC_LOGS',
+  CFG_MCP: 'settings:MCP_INTEGRATIONS',
+  CFG_APPS: 'settings:CONNECTED_APPS',
 };
 
 export function pinsStorageKey(userId: string | null | undefined): string {
@@ -1482,6 +1494,7 @@ export function existingScreenKeys(tree: MenuTreeGroup[]): string[] {
     'settings:INTEGRATIONS',
     'settings:SUBDOMAIN_SECURITY',
     'settings:MCP_INTEGRATIONS',
+    'settings:CONNECTED_APPS',
   ]);
   for (const group of tree) {
     if (group.id === 'CONFIGURACOES') {

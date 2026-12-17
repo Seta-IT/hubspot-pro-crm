@@ -19,6 +19,8 @@ const STATE_PILL: Record<ConnectionState, { label: string; cls: string; dot: str
 interface KeySummary {
   active: number;
   lastUsedAt: string | null;
+  /** Apps ligados por login OAuth (Claude, ChatGPT), de /api/iam/integration-keys/connected-apps. */
+  connectedApps?: number | null;
 }
 
 /** Aplica ao cartão do MCP as contagens reais de chaves. Sem acesso às chaves, mantém o cartão como veio. */
@@ -34,7 +36,14 @@ export function withMcpKeySummary(list: ConnectionStatus[], keys: KeySummary | n
         value: last && !Number.isNaN(last.getTime()) ? last.toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' }) : 'Nunca',
       },
     ];
-    return keys.active > 0
+    if (typeof keys.connectedApps === 'number') {
+      details.push({ label: 'Aplicativos conectados', value: String(keys.connectedApps) });
+    }
+    const inUse = keys.active > 0 || (keys.connectedApps ?? 0) > 0;
+    if (inUse && keys.active === 0) {
+      return { ...c, state: 'CONECTADO', summary: 'Aplicativos conectados por login', details };
+    }
+    return inUse
       ? { ...c, state: 'CONECTADO', summary: keys.active === 1 ? '1 chave ativa' : `${keys.active} chaves ativas`, details }
       : { ...c, state: 'PARCIAL', summary: 'Nenhuma chave ativa', details };
   });
@@ -49,9 +58,10 @@ export default function IntegrationsPanel({ onOpenSettingsItem }: { onOpenSettin
     setLoading(true);
     setError(null);
     try {
-      const [res, keysRes] = await Promise.all([
+      const [res, keysRes, appsRes] = await Promise.all([
         fetch('/api/admin/integrations', { cache: 'no-store' }),
         fetch('/api/iam/integration-keys', { cache: 'no-store' }).catch(() => null),
+        fetch('/api/iam/integration-keys/connected-apps', { cache: 'no-store' }).catch(() => null),
       ]);
       const json = await res.json().catch(() => null);
       if (!res.ok || !Array.isArray(json?.data)) {
@@ -70,7 +80,12 @@ export default function IntegrationsPanel({ onOpenSettingsItem }: { onOpenSettin
               .filter(Boolean)
               .sort()
               .pop() || null;
-          keys = { active: active.length, lastUsedAt };
+          let connectedApps: number | null = null;
+          if (appsRes && appsRes.ok) {
+            const aj = await appsRes.json().catch(() => null);
+            if (Array.isArray(aj?.data)) connectedApps = aj.data.length;
+          }
+          keys = { active: active.length, lastUsedAt, connectedApps };
         }
       }
       setItems(withMcpKeySummary(json.data as ConnectionStatus[], keys));

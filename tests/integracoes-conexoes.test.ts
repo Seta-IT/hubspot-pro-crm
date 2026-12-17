@@ -68,6 +68,9 @@ describe('buildConnectionsStatus', () => {
     const two = withMcpKeySummary(list, { active: 2, lastUsedAt: '2026-12-17T12:00:00.000Z' }).find((c) => c.id === 'MCP_API');
     assert.equal(two?.summary, '2 chaves ativas');
     assert.equal(withMcpKeySummary(list, null), list);
+    const apps = withMcpKeySummary(list, { active: 0, lastUsedAt: null, connectedApps: 1 }).find((c) => c.id === 'MCP_API');
+    assert.equal(apps?.state, 'CONECTADO');
+    assert.ok(apps?.details.some((d) => d.label === 'Aplicativos conectados' && d.value === '1'));
   });
 });
 

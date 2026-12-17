@@ -15,6 +15,7 @@ import {
   type HubSpotActivityStore,
   type HubSpotFetch,
 } from '../modules/hubspot-import/activity-history';
+import { buildExistingActivities, makeExistingMatcher } from '../modules/hubspot-import/existing-match';
 import { HUBSPOT_EMAIL_PROPERTIES, importHubSpotEmailHistory } from '../modules/email/hubspot-email-history';
 import { filterActivities, activityOutcome, activityDurationMin, outcomeSummary } from '../modules/activities/activity-index';
 import { DuplicatesIndex, type DuplicateLists } from '../modules/data-health/duplicates-index';
@@ -17320,9 +17321,24 @@ export class CrmApiRouter {
             return { status: 200, body: { data: { kind, ...r, done: !lastNext, dryRun } } };
           }
           const k = kind as HubSpotActivityKind;
+          const match = makeExistingMatcher(buildExistingActivities(this.repo.listTimelineEvents(), this.repo.listTasks()));
           const r = await importHubSpotActivityBatch({
             kind: k,
             store,
+            existing: {
+              match,
+              complement: (ex, row) => {
+                if (ex.source === 'TIMELINE') {
+                  this.repo.complementTimelineEvent(ex.id, {
+                    body: row.body,
+                    metadata: { hubspotId: row.hubspotId, hubspotOutcome: row.outcome || null, hubspotDurationMin: row.durationMin, hubspotOwnerEmail: row.ownerEmail || null },
+                  });
+                } else {
+                  const t = this.repo.listTasks().find((x) => x.id === ex.id);
+                  if (t && !String(t.notes || '').trim() && row.body) this.repo.updateTask(t.id, { notes: row.body });
+                }
+              },
+            },
             ids: resolver,
             owner: (id) => owners.get(id) || null,
             maxPages,

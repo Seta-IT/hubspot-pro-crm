@@ -46,7 +46,7 @@ import {
   type TimelinePayload,
 } from '../ActivityWindows';
 import { InlinePhoneField } from '../contact-record/ContactRecordSections';
-import RecordActivityFeed, { RecordRecentActivities } from '../record-page/RecordActivityFeed';
+import RecordActivityFeed, { RecordRecentActivities, requestTaskToggle } from '../record-page/RecordActivityFeed';
 import RecordAskAiBar, { askAssistant } from '../record-page/RecordAskAiBar';
 import { agendaFromSources, type AgendaItem, type MoreOptionId } from '../../lib/activity-composer';
 import { buildDealAssociationPatch, type AssociationKind } from '../../lib/association-panel';
@@ -334,6 +334,17 @@ export default function CompanyRecordPage(props: CompanyRecordPageProps) {
   const createTask = async (payload: TaskPayload) => {
     await postJson('/api/tasks', { ...payload, companyId: payload.companyId || data.id }, 'Não foi possível criar a tarefa.');
     onShowToast?.('Tarefa criada.');
+    await reload();
+  };
+
+  const toggleTask = async (taskId: string, done: boolean) => {
+    if (!f) return;
+    const r = await requestTaskToggle(f, taskId, done);
+    if (!r.ok) {
+      onShowToast?.(r.error);
+      throw new Error(r.error);
+    }
+    onShowToast?.(done ? 'Tarefa concluída.' : 'Tarefa reaberta.');
     await reload();
   };
 
@@ -688,7 +699,7 @@ export default function CompanyRecordPage(props: CompanyRecordPageProps) {
                       Ver todas
                     </button>
                   </div>
-                  <RecordRecentActivities items={activityItems} now={now} testIdPrefix="company" />
+                  <RecordRecentActivities items={activityItems} now={now} testIdPrefix="company" onToggleTask={toggleTask} />
                 </div>
                 <HubSpotRecordTasksSection
                   companyId={data.id}
@@ -700,7 +711,7 @@ export default function CompanyRecordPage(props: CompanyRecordPageProps) {
                 <CrmRecordAuditHistory entityType="COMPANY" entityId={data.id} refreshKey={data} />
               </div>
             ) : centerTab === 'ACTIVITIES' ? (
-              <RecordActivityFeed items={activityItems} now={now} testIdPrefix="company" />
+              <RecordActivityFeed items={activityItems} now={now} testIdPrefix="company" onToggleTask={toggleTask} />
             ) : (
               <div className="p-4 space-y-3 text-xs" data-testid="company-record-intelligence">
                 <p className="font-semibold text-slate-700">Inteligência da empresa</p>

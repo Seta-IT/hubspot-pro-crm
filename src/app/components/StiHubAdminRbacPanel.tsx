@@ -20,6 +20,7 @@ import ContactFieldListsSettings from './ContactFieldListsSettings';
 import CrmPropertiesSettings from './CrmPropertiesSettings';
 import McpIntegrationsPanel from './McpIntegrationsPanel';
 import IntegrationsPanel from './IntegrationsPanel';
+import ConnectedAppsPanel from './ConnectedAppsPanel';
 import ContactFieldSelect from './ContactFieldSelect';
 import { CONTACT_DEPARTMENT_KIND, CONTACT_POSITION_KIND } from '../lib/contact-field-lists';
 import {
@@ -60,6 +61,7 @@ import {
   Mail,
   Globe,
   Plug,
+  AppWindow,
   Database,
   Sliders,
   CheckCircle2,
@@ -122,7 +124,8 @@ export type AdminSubView =
   | 'SUBDOMAIN_SECURITY'
   | 'CONTACT_FIELD_LISTS'
   | 'MCP_INTEGRATIONS'
-  | 'INTEGRATIONS';
+  | 'INTEGRATIONS'
+  | 'CONNECTED_APPS';
 
 interface StiHubAdminRbacPanelProps {
   rbacState: StiHubRbacState | null;
@@ -1080,8 +1083,13 @@ export default function StiHubAdminRbacPanel({
           },
           {
             id: 'MCP_INTEGRATIONS' as const,
-            label: 'MCP e chaves de API',
+            label: 'API e MCP',
             icon: Plug,
+          },
+          {
+            id: 'CONNECTED_APPS' as const,
+            label: 'Aplicativos conectados',
+            icon: AppWindow,
           },
         ].map((tab) => {
           const Icon = tab.icon;
@@ -1559,6 +1567,10 @@ export default function StiHubAdminRbacPanel({
           SUB-VIEW 4: CORPORATE SECURITY MFA, ROUTE PROTECTION & SUBDOMAIN
       ==================================================================== */}
       {subView === 'INTEGRATIONS' && <IntegrationsPanel onOpenSettingsItem={onOpenSettingsItem} />}
+
+      {subView === 'CONNECTED_APPS' && (
+        <ConnectedAppsPanel users={rbacState?.users || []} onShowToast={onShowToast} onOpenApiKeys={() => setSubView('MCP_INTEGRATIONS')} />
+      )}
 
       {subView === 'MCP_INTEGRATIONS' && (
         <McpIntegrationsPanel users={rbacState?.users || []} activeUser={activeUser} onShowToast={onShowToast} />

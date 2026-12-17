@@ -249,6 +249,8 @@ export const GESTAO_CLICK_MENU_TREE: GestaoClickNavGroup[] = [
       { id: 'CFG_EMAILS', label: 'Modelos de e-mails' },
       { id: 'CFG_AVISOS', label: 'Avisos por e-mail' },
       { id: 'CFG_LOGS', label: 'Sincronização & Logs' },
+      { id: 'CFG_MCP', label: 'API e MCP' },
+      { id: 'CFG_APPS', label: 'Aplicativos conectados' },
     ],
   },
 ];

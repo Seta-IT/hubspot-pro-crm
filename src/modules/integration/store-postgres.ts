@@ -447,6 +447,14 @@ export class PostgresIntegrationStore implements IntegrationStore {
     const r = await this.q(`UPDATE oauth_tokens SET revoked_at = $2 WHERE id = $1 AND revoked_at IS NULL RETURNING id`, [id, at]);
     return (r.rowCount ?? r.rows.length) > 0;
   }
+  async listActiveOAuthTokens(now: string) {
+    const r = await this.q(
+      `SELECT * FROM oauth_tokens WHERE revoked_at IS NULL AND (expires_at > $1 OR refresh_expires_at > $1)
+       ORDER BY created_at DESC LIMIT 2000`,
+      [now]
+    );
+    return r.rows.map(rowToToken);
+  }
   async revokeTokensForGrant(clientId: string, userId: string, at: string) {
     const r = await this.q(
       `UPDATE oauth_tokens SET revoked_at = $3 WHERE client_id = $1 AND user_id = $2 AND revoked_at IS NULL RETURNING id`,

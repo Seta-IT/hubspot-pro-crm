@@ -173,6 +173,8 @@ export type TimelineEventLike = {
   body?: string | null;
   actor?: string | null;
   createdAt: string;
+  /** createTask/completeTask gravam metadata.taskId nos eventos TASK que espelham a tarefa. */
+  metadata?: Record<string, unknown> | null;
 };
 export type TaskLike = {
   id: string;
@@ -210,6 +212,10 @@ export type ActivityItem = {
   at: string;
   overdue: boolean;
   meta?: string;
+  /** Só em tarefas do STI-hub: id para marcar/desmarcar como concluída na linha do tempo. */
+  taskId?: string;
+  /** Tarefa concluída (círculo marcado). */
+  done?: boolean;
 };
 
 export type ActivityGroup = { key: string; label: string; items: ActivityItem[] };
@@ -309,6 +315,8 @@ export function toActivityItems(input: {
       actor: String(t.assignedTo || ''),
       at: due || t.createdAt,
       overdue,
+      taskId: t.id,
+      done,
       meta: `${done ? 'Concluída' : overdue ? 'Vencida' : 'Aberta'}${t.priority ? ` · Prioridade ${TASK_PRIORITY_LABEL[String(t.priority)] || t.priority}` : ''}`,
     });
   }
@@ -327,8 +335,13 @@ export function toActivityItems(input: {
       meta: bits.join(' · '),
     });
   }
+  const taskIds = new Set((input.tasks || []).map((t) => String(t.id)));
   for (const ev of input.timeline || []) {
     const kind = KIND_BY_TYPE[String(ev.type || '').toUpperCase()] || 'OTHER';
+    // "Tarefa agendada [...]" e "Tarefa concluída: ..." espelham uma tarefa que já aparece
+    // como card próprio (com o círculo de concluir): não repetir na linha do tempo.
+    const mirrorOf = ev.metadata && typeof ev.metadata === 'object' ? String((ev.metadata as Record<string, unknown>).taskId || '') : '';
+    if (kind === 'TASK' && mirrorOf && taskIds.has(mirrorOf)) continue;
     items.push({
       id: `tl:${ev.id}`,
       kind,
