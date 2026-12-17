@@ -108,3 +108,25 @@ export function buildMergeSelectedPayload(
     ...(differentCnpjs ? { confirmDifferentCnpj: true } : {}),
   };
 }
+
+/** CISO B2 (17/12): mesclar CNPJs diferentes exige a alçada de mesclar. */
+export const DIFFERENT_CNPJ_PERMISSION_MESSAGE_UI =
+  'Mesclar empresas com CNPJs diferentes exige permissão de mesclar. Peça a um administrador.';
+
+/** Sem a alçada, a mescla com CNPJs diferentes fica desabilitada na tela. */
+export function differentCnpjMergeBlockedByPermission(differentCnpjs: boolean, canMergeDifferentCnpj?: boolean): boolean {
+  return differentCnpjs && canMergeDifferentCnpj !== true;
+}
+
+/** Botão "Mesclar e vincular ao negócio" habilitado? */
+export function canConfirmDeParaMerge(opts: {
+  busy?: boolean;
+  loading?: boolean;
+  differentCnpjs: boolean;
+  confirmedDifferent: boolean;
+  canMergeDifferentCnpj?: boolean;
+}): boolean {
+  if (opts.busy || opts.loading) return false;
+  if (differentCnpjMergeBlockedByPermission(opts.differentCnpjs, opts.canMergeDifferentCnpj)) return false;
+  return !opts.differentCnpjs || opts.confirmedDifferent;
+}

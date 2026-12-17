@@ -727,6 +727,8 @@ export default function ErpGestaoClickTab({
     suggestions: CompanySuggestionItem[];
     canMerge: boolean;
     canCreate: boolean;
+    /** CISO B2 (17/12): alçada de mesclar (canMergeAny), exigida para CNPJs diferentes. */
+    canMergeDifferentCnpj: boolean;
     busy: boolean;
     error: string | null;
   }>(null);
@@ -791,6 +793,7 @@ export default function ErpGestaoClickTab({
         current: (data.company || null) as CompanySummaryItem | null,
         suggestions,
         canMerge: data.canMerge !== false,
+        canMergeDifferentCnpj: data.canMergeAny === true,
         canCreate,
         busy: false,
         error: null,
@@ -5884,6 +5887,7 @@ export default function ErpGestaoClickTab({
           canMerge={proposalCompanyChoice.canMerge}
           canCreate={proposalCompanyChoice.canCreate}
           allowMergeSelected
+          canMergeDifferentCnpj={proposalCompanyChoice.canMergeDifferentCnpj}
           onChoose={(choice) => void submitProposalCompanyChoice(choice)}
           onClose={() => {
             const pending = proposalCompanyChoice;

@@ -20,6 +20,9 @@ import {
   DE_PARA_FIELDS,
   DE_PARA_LABELS,
   DIFFERENT_CNPJ_WARNING_UI,
+  DIFFERENT_CNPJ_PERMISSION_MESSAGE_UI,
+  canConfirmDeParaMerge,
+  differentCnpjMergeBlockedByPermission,
   buildMergeSelectedPayload,
   canOpenMergeSelected,
   defaultFieldChoices,
@@ -51,6 +54,11 @@ export interface CompanySuggestionModalProps {
    * Marcéllo 16/12: "Eu escolho o que juntar, o sistema somente sugere".
    */
   allowMergeSelected?: boolean;
+  /**
+   * CISO B2 (17/12): a sessão tem a alçada de mesclar (canMergeAny do servidor). Sem ela, mesclar
+   * sugestões com CNPJs diferentes fica desabilitado. Ausente = sem alçada (o servidor confere).
+   */
+  canMergeDifferentCnpj?: boolean;
   /** Testes: confirmação injetável (padrão window.confirm). */
   confirmFn?: (text: string) => boolean;
 }
@@ -74,6 +82,7 @@ export function CompanySuggestionModal({
   onClose,
   confirmFn,
   allowMergeSelected = false,
+  canMergeDifferentCnpj = false,
 }: CompanySuggestionModalProps) {
   const mergeSelectEnabled = allowMergeSelected && canMerge !== false;
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
@@ -183,6 +192,7 @@ export function CompanySuggestionModal({
         </div>
         {compare && (() => {
           const diff = hasDifferentCnpjs(compare.companies);
+          const blockedByPermission = differentCnpjMergeBlockedByPermission(diff, canMergeDifferentCnpj);
           return (
             <div className="px-4 py-3 space-y-3" data-testid="company-merge-de-para">
               <p className="text-[12px] text-[#516f90]">
@@ -242,6 +252,9 @@ export function CompanySuggestionModal({
               {diff && (
                 <div role="alert" className="rounded-[3px] border border-amber-300 bg-amber-50 px-3 py-2 text-[12px] text-amber-900 space-y-1" data-testid="company-merge-different-cnpj-warning">
                   <p className="font-semibold">{DIFFERENT_CNPJ_WARNING_UI}</p>
+                  {blockedByPermission ? (
+                    <p className="font-semibold" data-testid="company-merge-different-cnpj-no-permission">{DIFFERENT_CNPJ_PERMISSION_MESSAGE_UI}</p>
+                  ) : (
                   <label className="flex items-start gap-2 cursor-pointer">
                     <input
                       type="checkbox"
@@ -253,6 +266,7 @@ export function CompanySuggestionModal({
                     />
                     <span>Confirmo que quero mesclar estas empresas mesmo com CNPJs diferentes.</span>
                   </label>
+                  )}
                 </div>
               )}
               {(compare.error || error) && (
@@ -264,7 +278,15 @@ export function CompanySuggestionModal({
                 </button>
                 <button
                   type="button"
-                  disabled={busy || compare.loading || (diff && !compare.confirmedDifferent)}
+                  disabled={
+                    !canConfirmDeParaMerge({
+                      busy,
+                      loading: compare.loading,
+                      differentCnpjs: diff,
+                      confirmedDifferent: compare.confirmedDifferent,
+                      canMergeDifferentCnpj,
+                    })
+                  }
                   onClick={confirmMergeSelected}
                   data-testid="company-merge-de-para-confirm"
                   className="px-3 py-1.5 text-[12px] rounded-[3px] bg-[#ff7a59] text-white disabled:opacity-50 cursor-pointer"

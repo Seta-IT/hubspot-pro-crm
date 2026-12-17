@@ -5633,6 +5633,19 @@ export class CrmApiRouter {
     }
     const cnpjs = distinctCnpjs(companies);
     const differentCnpjs = cnpjs.length >= 2;
+    // CISO B2 (17/12, aprovado por Marcéllo): mesclar CNPJs diferentes exige a alçada de mesclar,
+    // a mesma do MERGE comum e do Data Health (canMergeCrmRecords / canMergeRecords).
+    // Conferido antes do 409 da confirmação; nada é gravado.
+    if (differentCnpjs && !this.hubspotPendingCanDecide(query, ctx)) {
+      return {
+        status: 403,
+        body: {
+          error: 'Mesclar empresas com CNPJs diferentes exige permissão de mesclar. Peça a um administrador.',
+          code: 'MERGE_PERMISSION_REQUIRED_DIFFERENT_CNPJ',
+          cnpjs,
+        },
+      };
+    }
     if (differentCnpjs && !req.confirmDifferentCnpj) {
       return {
         status: 409,
