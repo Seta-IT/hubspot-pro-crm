@@ -71,14 +71,14 @@ function EmptyChart({ text }: { text: string }) {
 }
 
 const CRM_CHART_CATALOG = [
-  { id: 'CRM_DEALS_FUNNEL', label: 'Gráfico 1 (CRM): Funil de Negócios por Etapa (Deals Pipeline)' },
-  { id: 'CRM_PIPELINE_GROWTH', label: 'Gráfico 2 (CRM): Evolução de Pipeline & Receita Comercial (Sales Hub)' },
-  { id: 'CRM_PIPELINES_PERFORMANCE', label: 'Gráfico 3 (CRM): Performance por Pipeline Comercial' },
-  { id: 'CRM_MARKETING_ORIGINS', label: 'Gráfico 4 (CRM): Origem dos Negócios (Canal de Aquisição)' },
-  { id: 'CRM_LIFECYCLE_DONUT', label: 'Gráfico 5 (CRM): Contatos & Empresas CRM por Ciclo de Vida (MQL / SQL)' },
-  { id: 'CRM_DATA_HEALTH', label: 'Gráfico 6 (CRM): Saúde da Base CRM (Data Health Score Exclusivo CRM)' },
-  { id: 'CRM_RECENT_ACTIVITIES', label: 'Gráfico 7 (CRM): Atividades & Tarefas Comerciais Recentes (Follow-ups)' },
-  { id: 'CRM_QUOTA_ATTAINMENT', label: 'Gráfico 8 (CRM): Metas por Vendedor no Mês (Previsão)' },
+  { id: 'CRM_DEALS_FUNNEL', label: 'Funil de negócios por etapa' },
+  { id: 'CRM_PIPELINE_GROWTH', label: 'Evolução do pipeline e da receita' },
+  { id: 'CRM_PIPELINES_PERFORMANCE', label: 'Desempenho por pipeline' },
+  { id: 'CRM_MARKETING_ORIGINS', label: 'Origem dos negócios' },
+  { id: 'CRM_LIFECYCLE_DONUT', label: 'Contatos e empresas por ciclo de vida' },
+  { id: 'CRM_DATA_HEALTH', label: 'Qualidade da base' },
+  { id: 'CRM_RECENT_ACTIVITIES', label: 'Atividades e tarefas recentes' },
+  { id: 'CRM_QUOTA_ATTAINMENT', label: 'Metas por vendedor no mês' },
 ];
 
 function greeting(): string {
@@ -171,7 +171,7 @@ export default function OverviewAiCopilotTab({
   const ticketMedio = wonTotal > 0 ? wonRevenue / wonTotal : null;
   const crmMonthlyTrend = (dash?.monthlyTrend || []).map((m) => ({ month: m.label, pipelineCriado: m.createdValue, dealsGanhos: m.wonValue }));
 
-  // SVG 1: Deals Funnel Horizontal Bars (CRM)
+  // SVG 1: Deals Funnel Horizontal Bars
   const renderDealsFunnelSvg = () => {
     const list = stages.slice(0, 5);
     if (list.length === 0) return <EmptyChart text={report ? 'Nenhum negócio aberto.' : 'Carregando dados...'} />;
@@ -204,7 +204,7 @@ export default function OverviewAiCopilotTab({
     );
   };
 
-  // SVG 2: Evolução de Pipeline & Receita Comercial (Sales Hub)
+  // SVG 2: Evolução de Pipeline & Receita Comercial
   const renderPipelineGrowthSvg = () => {
     if (!dash) return <EmptyChart text={loadingText} />;
     const W = 540;
@@ -445,12 +445,9 @@ export default function OverviewAiCopilotTab({
         <div>
           <div className="flex items-center gap-2">
             <h1 className="text-xl font-semibold text-slate-800">{greeting()}, {(userName || "Colaborador").trim().split(/\s+/)[0]}</h1>
-            <span className="px-2.5 py-0.5 rounded-full bg-orange-50 text-accent border border-orange-200 text-[11px] font-semibold">
-              Dashboard Exclusivo CRM (Sales Hub &amp; Marketing Hub)
-            </span>
           </div>
           <p className="text-xs text-slate-500">
-            STI-hub CRM • Indicadores comerciais, funil de vendas, geração de demanda, automações e Data Health do CRM.
+            Indicadores comerciais, funil de vendas, geração de demanda e qualidade da base.
           </p>
         </div>
 
@@ -461,7 +458,7 @@ export default function OverviewAiCopilotTab({
             className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 cursor-pointer"
           >
             <Settings className="w-3.5 h-3.5 text-[#0091ae]" />
-            Personalizar Gráficos CRM ({Object.values(enabledCharts).filter(Boolean).length}/8)
+            Personalizar gráficos ({Object.values(enabledCharts).filter(Boolean).length}/8)
           </button>
         </div>
       </div>
@@ -511,7 +508,7 @@ export default function OverviewAiCopilotTab({
           className="text-left group bg-white rounded-xl border border-slate-200 p-4 hover:border-[#0091ae] hover:shadow-sm transition cursor-pointer"
         >
           <div className="flex items-center justify-between text-xs text-slate-500">
-            <span>Pipeline Total em Aberto (CRM)</span>
+            <span>Pipeline em aberto</span>
             
           </div>
           <div className="text-lg font-semibold text-slate-900 mt-1.5 group-hover:text-[#0091ae]">
@@ -529,7 +526,7 @@ export default function OverviewAiCopilotTab({
           className="text-left group bg-white rounded-xl border border-slate-200 p-4 hover:border-accent hover:shadow-sm transition cursor-pointer"
         >
           <div className="flex items-center justify-between text-xs text-slate-500">
-            <span>Forecast Ponderado (Sales Hub)</span>
+            <span>Previsão ponderada</span>
             
           </div>
           <div className="text-lg font-semibold text-slate-900 mt-1.5 group-hover:text-accent">
@@ -547,7 +544,7 @@ export default function OverviewAiCopilotTab({
           className="text-left group bg-white rounded-xl border border-slate-200 p-4 hover:border-[#0d2b4e] hover:shadow-sm transition cursor-pointer"
         >
           <div className="flex items-center justify-between text-xs text-slate-500">
-            <span>Contatos &amp; Empresas (CRM)</span>
+            <span>Contatos e empresas</span>
             
           </div>
           <div className="text-lg font-semibold text-slate-900 mt-1.5 group-hover:text-[#0d2b4e]">
@@ -583,7 +580,7 @@ export default function OverviewAiCopilotTab({
           className="text-left group bg-white rounded-xl border border-slate-200 p-4 hover:border-indigo-600 hover:shadow-sm transition cursor-pointer"
         >
           <div className="flex items-center justify-between text-xs text-slate-500">
-            <span>Marketing Hub &amp; Automações</span>
+            <span>Marketing e automações</span>
             
           </div>
           <div className="text-lg font-semibold text-slate-900 mt-1.5 group-hover:text-indigo-700">
@@ -603,7 +600,7 @@ export default function OverviewAiCopilotTab({
             <div className="flex items-start justify-between gap-2 mb-2">
               <div>
                 <h3 className="text-sm font-semibold text-slate-800 group-hover:text-[#0091ae]">
-                  Funil de <span className="text-[#0091ae]">negócios por etapa</span> (CRM)
+                  Funil de negócios por etapa
                 </h3>
                 <p className="text-xs text-slate-500">
                   Pipeline em aberto: <strong className="text-slate-800">{formatBRL(openPipeline)}</strong> • Ponderado: {formatBRL(weightedForecast)}
@@ -622,7 +619,7 @@ export default function OverviewAiCopilotTab({
             <div className="flex items-start justify-between gap-2 mb-2">
               <div>
                 <h3 className="text-sm font-semibold text-slate-800 group-hover:text-[#0091ae]">
-                  Evolução de <span className="text-[#0091ae]">Pipeline &amp; Receita Comercial</span> (Sales Hub)
+                  Evolução do pipeline e da receita
                 </h3>
                 <p className="text-xs text-slate-500">
                   Últimos 6 meses: valor criado (azul) e valor ganho (verde)
@@ -641,7 +638,7 @@ export default function OverviewAiCopilotTab({
             <div className="flex items-start justify-between gap-2 mb-2">
               <div>
                 <h3 className="text-sm font-semibold text-slate-800 group-hover:text-[#0091ae]">
-                  Performance por <span className="text-[#0091ae]">Pipeline Comercial</span> (CRM)
+                  Desempenho por pipeline
                 </h3>
                 <p className="text-xs text-slate-500">
                   Valor em aberto por pipeline e taxa de ganho
@@ -663,14 +660,14 @@ export default function OverviewAiCopilotTab({
             <div className="flex items-start justify-between gap-2 mb-2">
               <div>
                 <h3 className="text-sm font-semibold text-slate-800 group-hover:text-accent">
-                  Origem dos <span className="text-accent">negócios</span> (canal de aquisição)
+                  Origem dos negócios (canal de aquisição)
                 </h3>
                 <p className="text-xs text-slate-500">
                   Negócios por canal de aquisição, com os ganhos de cada canal
                 </p>
               </div>
               <span className="text-xs font-semibold text-accent inline-flex items-center gap-1 shrink-0">
-                Abrir Marketing Hub <ArrowRight className="w-3.5 h-3.5 group-hover:translate-x-0.5 transition" />
+                Abrir marketing <ArrowRight className="w-3.5 h-3.5 group-hover:translate-x-0.5 transition" />
               </span>
             </div>
             {renderMarketingOrigins()}
@@ -682,7 +679,7 @@ export default function OverviewAiCopilotTab({
             <div className="flex items-start justify-between gap-2 mb-2">
               <div>
                 <h3 className="text-sm font-semibold text-slate-800 group-hover:text-[#0091ae]">
-                  Contatos &amp; Empresas por <span className="text-[#0091ae]">ciclo de vida</span> (CRM)
+                  Contatos e empresas por ciclo de vida
                 </h3>
                 <p className="text-xs text-slate-500">
                   Distribuição dos contatos por fase do ciclo de vida
@@ -701,17 +698,14 @@ export default function OverviewAiCopilotTab({
             <div className="flex items-start justify-between gap-2 mb-2">
               <div>
                 <h3 className="text-sm font-semibold text-slate-800 group-hover:text-teal-700 flex items-center gap-1.5">
-                  
-                  <span>
-                    Saúde da Base <span className="text-teal-700">Data Health (CRM)</span>
-                  </span>
+                  <span>Qualidade da base</span>
                 </h3>
                 <p className="text-xs text-slate-500">
-                  Diagnóstico exclusivo de Contatos, Empresas e Negócios do CRM
+                  Diagnóstico de contatos, empresas e negócios
                 </p>
               </div>
               <span className="text-xs font-semibold text-teal-700 inline-flex items-center gap-1 shrink-0">
-                Auditoria CRM <ArrowRight className="w-3.5 h-3.5 group-hover:translate-x-0.5 transition" />
+                Abrir Data Health <ArrowRight className="w-3.5 h-3.5 group-hover:translate-x-0.5 transition" />
               </span>
             </div>
             {renderDataHealthGauge()}
@@ -723,7 +717,7 @@ export default function OverviewAiCopilotTab({
             <div className="flex items-start justify-between gap-2 mb-2">
               <div>
                 <h3 className="text-sm font-semibold text-slate-800 group-hover:text-[#0091ae]">
-                  Atividades &amp; <span className="text-[#0091ae]">Tarefas Comerciais Recentes</span> (CRM)
+                  Atividades e tarefas recentes
                 </h3>
                 <p className="text-xs text-slate-500">
                   Últimas notas, chamadas, reuniões, e-mails e tarefas registrados
@@ -742,7 +736,7 @@ export default function OverviewAiCopilotTab({
             <div className="flex items-start justify-between gap-2 mb-2">
               <div>
                 <h3 className="text-sm font-semibold text-slate-800 group-hover:text-emerald-700">
-                  Atingimento de <span className="text-emerald-700">metas do mês</span> por vendedor
+                  Metas do mês por vendedor
                 </h3>
                 <p className="text-xs text-slate-500">
                   Negócios ganhos no mês contra a meta definida na Previsão

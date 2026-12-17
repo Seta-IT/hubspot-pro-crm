@@ -266,14 +266,14 @@ export default function CrmSidebar({
 
   const itemClass = (active: boolean) =>
     `w-full px-2.5 py-2 rounded-md flex items-center gap-2.5 text-[12px] transition cursor-pointer ${
-      active ? 'bg-white/20 text-white font-semibold ring-1 ring-white/20' : 'text-white/90 hover:bg-white/10 font-semibold'
+      active ? 'bg-white/10 text-white font-semibold shadow-[inset_3px_0_0_var(--sti-accent)]' : 'text-white/80 hover:text-white hover:bg-white/5 font-medium'
     }`;
 
   const GroupHeader = ({ id, label }: { id: string; label: string }) => (
     <button
       type="button"
       onClick={() => setExpanded((p) => ({ ...p, [id]: !p[id] }))}
-      className="w-full px-2.5 py-1.5 flex items-center justify-between text-[10px] font-semibold uppercase tracking-wider text-white/55 hover:text-white/80 cursor-pointer"
+      className="w-full px-2.5 py-1.5 flex items-center justify-between text-[11px] font-medium text-white/50 hover:text-white/80 cursor-pointer"
     >
       <span className="truncate">{label}</span>
       {expanded[id] ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
@@ -348,7 +348,7 @@ export default function CrmSidebar({
             {pinnedItems.map((item) => renderItemButton(item))}
           </div>
 
-          <div className="border-t border-white/15 my-1" />
+          <div className="border-t border-white/10 my-1" />
 
           {RAIL_GROUPS.map((group) => {
             const groupItems = railItemsFor(group.id);
@@ -374,7 +374,7 @@ export default function CrmSidebar({
                     )}
                   </div>
                 )}
-                <div className="border-t border-white/15 my-1" />
+                <div className="border-t border-white/10 my-1" />
               </div>
             );
           })}
@@ -383,7 +383,7 @@ export default function CrmSidebar({
         </nav>
       </div>
 
-      <div className="relative p-2.5 border-t border-white/15 space-y-1">
+      <div className="relative p-2.5 border-t border-white/10 space-y-1">
         {nav?.onOpenSettings && (
           <button
             type="button"
@@ -468,7 +468,7 @@ export default function CrmSidebar({
     </>
   );
 
-  const shellClass = 'bg-[image:var(--sti-header-crm)] text-white border-r border-orange-900/20 shrink-0 flex-col justify-between select-none';
+  const shellClass = 'bg-[var(--sti-sidebar-crm)] text-white shrink-0 flex-col justify-between select-none';
 
   return (
     <>

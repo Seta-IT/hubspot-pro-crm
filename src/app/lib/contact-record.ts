@@ -166,6 +166,33 @@ export const ACTIVITY_TABS: Array<{ id: ActivityTab; label: string }> = [
 ];
 export type ActivityDateRange = 'ANY' | '7' | '30' | '90';
 
+/**
+ * Rótulo em português do tipo de atividade (singular), para o selo de cada item na
+ * linha do tempo. Nunca mostrar o código técnico (HEALTH_ALERT, STAGE_CHANGE...) ao usuário.
+ */
+export const ACTIVITY_TYPE_LABEL: Record<string, string> = {
+  NOTE: 'Observação',
+  EMAIL: 'E-mail',
+  CALL: 'Chamada',
+  TASK: 'Tarefa',
+  MEETING: 'Reunião',
+  STAGE_CHANGE: 'Mudança de etapa',
+  ENRICHMENT: 'Enriquecimento',
+  HEALTH_ALERT: 'Alerta de qualidade de dados',
+  WORKFLOW_ACTION: 'Automação',
+  FORM_SUBMITTED: 'Formulário enviado',
+  TICKET_EVENT: 'Chamado',
+};
+
+export function activityTypeLabel(type: string | null | undefined): string {
+  const key = String(type || '').trim().toUpperCase();
+  if (!key) return 'Atividade';
+  if (ACTIVITY_TYPE_LABEL[key]) return ACTIVITY_TYPE_LABEL[key];
+  // Tipo desconhecido: "ALGUM_TIPO" vira "Algum tipo" em vez do código cru.
+  const words = key.replace(/[_-]+/g, ' ').toLowerCase().trim();
+  return words.charAt(0).toUpperCase() + words.slice(1);
+}
+
 export type TimelineEventLike = {
   id: string;
   type: string;
