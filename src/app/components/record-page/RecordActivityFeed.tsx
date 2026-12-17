@@ -8,7 +8,7 @@
 // ============================================================================
 import React, { useMemo, useState } from 'react';
 import { Check, Search } from 'lucide-react';
-import { ACTIVITY_TABS, buildActivityTimeline, type ActivityDateRange, type ActivityItem, type ActivityTab } from '../../lib/contact-record';
+import { ACTIVITY_TABS, activityTypeLabel, buildActivityTimeline, type ActivityDateRange, type ActivityItem, type ActivityTab } from '../../lib/contact-record';
 import { formatDateTimeBR } from '../ui-helpers';
 
 /** Marca (true) ou desmarca (false) a tarefa como concluída. Erros já devem ter virado aviso. */
@@ -89,7 +89,7 @@ export function RecordActivityItemCard({
       <div className="flex items-start justify-between gap-2">
         <div className="min-w-0">
           <div className="text-[10px] font-semibold uppercase tracking-wide text-slate-400">
-            {ACTIVITY_TABS.find((t) => t.id === it.kind)?.label.replace('Todas as atividades', '') || it.sourceType}
+            {activityTypeLabel(it.kind === 'OTHER' ? it.sourceType : it.kind)}
             {it.meta ? ` · ${it.meta}` : ''}
           </div>
           <div className="flex items-start gap-2">

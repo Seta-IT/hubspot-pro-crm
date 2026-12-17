@@ -35,10 +35,10 @@ describe('Seletor de pipeline (droplist HubSpot)', () => {
     assert.ok(comp.includes('bg-white'));
   });
 
-  it('cabeçalho CRM esconde o seletor global no Funil', () => {
+  it('barra do CRM sem seletor global de pipeline (17/12: o seletor fica dentro de Negócios)', () => {
     const page = readFileSync(join(process.cwd(), 'src/app/page.tsx'), 'utf8');
+    assert.ok(!page.includes('Seletor Global de Pipeline'));
     assert.ok(page.includes('activeModule !== "DEALS_KANBAN"'));
-    assert.ok(page.includes('formatPipelineDisplayName(p.name)'));
     assert.ok(!page.includes('+ Novo Negócio (Deal)'));
   });
 });

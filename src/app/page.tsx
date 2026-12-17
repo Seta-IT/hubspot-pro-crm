@@ -12,7 +12,6 @@ import {
   Ticket,
   Search,
   RefreshCw,
-  TrendingUp,
   CheckCircle2,
   Database,
   ChevronRight,
@@ -1917,21 +1916,21 @@ export default function HubSpotProCrmApp() {
             ? 'Data Health (Chamados)'
             : 'Fila de Chamados'
         : activeModule === 'OVERVIEW_AI'
-          ? 'Dashboard CRM'
+          ? 'Início'
           : activeModule === 'DEALS_KANBAN'
             ? 'Negócios'
             : activeModule === 'CONTACTS_COMPANIES'
               ? contactsInitialSubView === 'COMPANIES'
-                ? 'Empresas CRM'
+                ? 'Empresas'
                 : contactsInitialSubView === 'TASKS'
-                  ? 'Tarefas & Follow-up'
-                  : 'Contatos CRM'
+                  ? 'Tarefas'
+                  : 'Contatos'
               : activeModule === 'MARKETING_FORMS'
                 ? 'Formulários & Leads'
                 : activeModule === 'AUTOMATIONS'
                   ? 'Fluxos de Automação'
                   : activeModule === 'DATA_HEALTH'
-                    ? 'Data Health (CRM)'
+                    ? 'Data Health'
                     : 'Políticas IAM & Perfis';
 
   const recordUsageSources = {
@@ -2096,36 +2095,7 @@ export default function HubSpotProCrmApp() {
                 setActiveModule('ERP_GESTAOCLICK');
               }}
             />
-            {isCrmActive && (
-              <>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setLastCrmSubModule("DEALS_KANBAN");
-                    setActiveModule("DEALS_KANBAN");
-                  }}
-                  className="hidden md:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[4px] bg-white/10 hover:bg-white/15 text-[11px] font-semibold text-white border border-white/20 transition cursor-pointer"
-                >
-                  <TrendingUp className="w-3.5 h-3.5 text-[#7fe3d4]" />
-                  <span>Forecast CRM:</span>
-                  <strong className="text-[#7fe3d4]">{formatBRL(dealsForecast.weightedOpenValue)}</strong>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    setDataHealthScope("CRM");
-                    setLastCrmSubModule("DATA_HEALTH");
-                    setActiveModule("DATA_HEALTH");
-                  }}
-                  className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[4px] bg-white/10 hover:bg-white/15 text-[11px] font-semibold text-white border border-white/20 transition cursor-pointer"
-                >
-                  <Database className="w-3.5 h-3.5 text-[#c9dafa]" />
-                  <span>Saúde CRM:</span>
-                  <strong>{healthSummary?.globalHealthScore ?? 0}%</strong>
-                </button>
-              </>
-            )}
+            {/* Forecast e Saúde do CRM ficam no Início e no Data Health (limpeza visual 17/12). */}
 
             {activeModule === "ERP_GESTAOCLICK" && (
               <>
@@ -2388,56 +2358,7 @@ export default function HubSpotProCrmApp() {
               </span>
             </div>
 
-            {/* BADGES EXCLUSIVOS QUANDO NO SISTEMA 1: CRM */}
-            {isCrmActive && (
-              <>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setContactsInitialSubView("CONTACTS");
-                    setActiveModule("CONTACTS_COMPANIES");
-                  }}
-                  className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-[4px] bg-[#e5f8f6] hover:bg-[#c9f2ec] text-[#007a6c] border border-[#00bda5]/40 text-[11px] font-semibold cursor-pointer transition"
-                >
-                  {(contactsLoadedOnce ? contacts.length : contactsTotal ?? contacts.length)} Contatos CRM
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    setContactsInitialSubView("COMPANIES");
-                    setActiveModule("CONTACTS_COMPANIES");
-                  }}
-                  className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-[4px] bg-[#e5f8f6] hover:bg-[#c9f2ec] text-[#007a6c] border border-[#00bda5]/40 text-[11px] font-semibold cursor-pointer transition"
-                >
-                  {companies.length} Empresas CRM
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    setLastCrmSubModule("DEALS_KANBAN");
-                    setActiveModule("DEALS_KANBAN");
-                  }}
-                  className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-[4px] bg-sky-50 hover:bg-sky-100 text-[#0091ae] border border-sky-200 text-[11px] font-semibold cursor-pointer transition"
-                >
-                  {deals.length} Negócios Ativos
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    setDataHealthScope("CRM");
-                    setLastCrmSubModule("DATA_HEALTH");
-                    setActiveModule("DATA_HEALTH");
-                  }}
-                  title="Data Health do CRM (também no botão Saúde CRM do topo)"
-                  className="inline-flex xl:hidden min-[1400px]:inline-flex items-center gap-1 px-2.5 py-0.5 rounded-[4px] bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 text-[11px] font-semibold cursor-pointer transition"
-                >
-                  Data Health CRM: {healthSummary?.globalHealthScore ?? 92}%
-                </button>
-              </>
-            )}
+            {/* CRM: sem selos de contagem na barra (os números estão no Início e no Data Health). */}
 
             {/* BADGES EXCLUSIVOS QUANDO NO SISTEMA 2: ERP */}
             {activeModule === "ERP_GESTAOCLICK" && (
@@ -2512,43 +2433,7 @@ export default function HubSpotProCrmApp() {
           <div className="flex flex-wrap xl:flex-nowrap items-center gap-2 xl:shrink-0 [&>*]:whitespace-nowrap">
             {isCrmActive && (
               <>
-                {activeModule !== "DEALS_KANBAN" && (
-                <div className="flex items-center gap-1.5 bg-white border border-[#cbd6e2] rounded-[4px] px-2.5 py-1">
-                  <span className="text-[11px] font-semibold text-[#516f90]">Pipeline:</span>
-                  <select
-                    aria-label="Seletor Global de Pipeline"
-                    value={selectedPipelineId}
-                    onChange={(e) => {
-                      setSelectedPipelineId(e.target.value);
-                      setActiveModule("DEALS_KANBAN");
-                    }}
-                    className="bg-transparent text-xs text-slate-800 focus:outline-none cursor-pointer max-w-[190px] truncate"
-                  >
-                    {pipelines.map((p) => (
-                      <option key={p.id} value={p.id} className="text-[#33475b]">
-                        {formatPipelineDisplayName(p.name)} ({deals.filter((d) => d.pipelineId === p.id).length})
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                )}
-
-                <button
-                  type="button"
-                  onClick={() =>
-                    setGlobalEmailModal({
-                      docType: "PROPOSAL",
-                      companyName: companies[0]?.name || "MUNDIVOX COMUNICACOES LTDA",
-                      companyCnpj: companies[0]?.cnpj || "07.228.550/0001-19",
-                      recipientName: "Maria Luiza",
-                      documentCode: "4695",
-                      amountBrl: 4320,
-                    })
-                  }
-                  className="px-3 py-1.5 rounded-[4px] bg-sky-600 hover:bg-sky-700 text-white text-xs font-semibold shadow-2xs transition cursor-pointer"
-                >
-                  Enviar E-mail ao Cliente
-                </button>
+                {/* Pipeline e e-mail ao cliente ficam dentro de Negócios e dos registros. */}
 
                 {activeModule !== "DEALS_KANBAN" && (
                   <button
@@ -2741,7 +2626,7 @@ export default function HubSpotProCrmApp() {
           )}
 
           {isCrmActive && (
-            <div className="rounded-lg overflow-hidden border border-slate-300 shadow-md bg-[#f3f5f8] flex flex-col md:flex-row min-h-[780px]">
+            <div data-crm-workspace className="rounded-lg overflow-hidden border border-[#e5e8ed] bg-[#f5f8fa] flex flex-col md:flex-row min-h-[780px]">
               {/* MOBILE CRM NAVIGATION BAR (DRAWER TRIGGER + 1-TAP HORIZONTAL PILLS) */}
               <div className="md:hidden bg-[#213343] text-white px-3 py-2.5 border-b border-[#33475b] space-y-2">
                 <div className="flex items-center justify-between gap-2">
@@ -2755,15 +2640,15 @@ export default function HubSpotProCrmApp() {
                   </button>
                   <span className="text-[11px] font-semibold text-[#cbd6e2] truncate">
                     {activeModule === 'OVERVIEW_AI'
-                      ? 'Visão Geral & IA'
+                      ? 'Início'
                       : activeModule === 'CONTACTS_COMPANIES'
                         ? contactsInitialSubView === 'COMPANIES'
-                          ? 'Empresas CRM'
-                          : 'Contatos CRM'
+                          ? 'Empresas'
+                          : 'Contatos'
                         : activeModule === 'DEALS_KANBAN'
-                          ? 'Sales Hub (Pipelines)'
+                          ? 'Negócios'
                           : activeModule === 'MARKETING_FORMS'
-                            ? 'Marketing Hub'
+                            ? 'Marketing'
                             : activeModule === 'AUTOMATIONS'
                               ? 'Automações'
                               : activeModule === 'DATA_HEALTH'
