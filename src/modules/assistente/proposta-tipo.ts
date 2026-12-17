@@ -55,6 +55,8 @@ const CAMPOS: Record<TipoProposta, string[]> = {
     '- Mensalidade: valor mensal de cada item (se ainda não tiver, fica a definir)',
     '- Setup / ativação: valor único, cobrado à parte da mensalidade (ou "sem setup")',
     '- Índice de reajuste: IPCA, IGP-M, IST (Anatel) ou fixo',
+    '- Frete: valor (ou "incluso" / "a definir")',
+    '- Prazo de entrega (ex.: 10 dias úteis, ou "a combinar")',
     COMUM_PAGAMENTO,
     COMUM_TITULO,
   ],
@@ -79,8 +81,8 @@ const CAMPOS: Record<TipoProposta, string[]> = {
     COMUM_CLIENTE,
     '- Itens: descrição e quantidade de cada produto',
     '- Valor unitário de cada item (se ainda não tiver, fica a definir)',
-    '- Frete: valor (ou "sem frete")',
-    '- Prazo de entrega (opcional)',
+    '- Frete: valor (ou "incluso" / "a definir")',
+    '- Prazo de entrega (ex.: 10 dias úteis, ou "a combinar")',
     COMUM_PAGAMENTO,
     COMUM_TITULO,
   ],
@@ -204,3 +206,34 @@ export function normalizarIndice(v: unknown): IndiceReajuste | undefined {
 }
 
 export const MENSAGEM_SEM_CARTAO = `A Seta não aceita cartão. A forma de pagamento da proposta pode ser só ${TEXTO_FORMAS_PAGAMENTO}. Qual delas?`;
+
+/** Frete e prazo de entrega: confirmados antes do rascunho de Produtos e Locação (16/12/2026). */
+export type PontoEntrega = 'frete' | 'prazo';
+export const ABERTURA_PERGUNTA_ENTREGA = 'Antes de montar o rascunho, confirme';
+
+export function perguntaEntrega(pendentes: readonly PontoEntrega[]): string {
+  const linhas = pendentes.map((c, i) => {
+    const n = pendentes.length > 1 ? `${i + 1}. ` : '';
+    return c === 'frete'
+      ? `${n}Valor do frete (ex.: "frete 150", "incluso" ou "a definir")`
+      : `${n}Prazo de entrega (ex.: "10 dias úteis", "imediato" ou "a combinar")`;
+  });
+  const corpo = pendentes.length > 1
+    ? `${ABERTURA_PERGUNTA_ENTREGA}:\n${linhas.join('\n')}`
+    : `${ABERTURA_PERGUNTA_ENTREGA} o ${linhas[0].charAt(0).toLowerCase()}${linhas[0].slice(1)}.`;
+  return `${corpo}\nPara manter o padrão (frete a definir, entrega conforme disponibilidade), responda "ok".`;
+}
+
+/** Quais pontos a pergunta de entrega (texto do assistente) pediu, na ordem. null = não é essa pergunta. */
+export function pontosDaPerguntaEntrega(texto: string): PontoEntrega[] | null {
+  const t = String(texto || '');
+  const i = t.indexOf(ABERTURA_PERGUNTA_ENTREGA);
+  if (i < 0) return null;
+  const resto = t.slice(i);
+  const out: PontoEntrega[] = [];
+  const f = resto.search(/Valor do frete|valor do frete/);
+  const p = resto.search(/Prazo de entrega|prazo de entrega \(ex/);
+  if (f >= 0) out.push('frete');
+  if (p >= 0) { if (f >= 0 && p < f) out.unshift('prazo'); else out.push('prazo'); }
+  return out.length ? out : null;
+}
