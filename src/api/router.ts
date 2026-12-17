@@ -582,6 +582,11 @@ import {
   undoCompanyMerge,
   type CompanyResolution,
 } from '../modules/crm-base/company-unification';
+import {
+  distinctCnpjs,
+  parseSelectedCompanyMerge,
+  resolveDeParaFields,
+} from '../modules/crm-base/company-merge-selection';
 import { getCompanyBase, matchesCompanyBaseFilter, parseCompanyBaseFilter } from '../modules/crm-base/company-base';
 import type { MergeExecutionResult } from '../modules/data-health/health-service';
 import { resolveProposalEmailLinks } from '../modules/deals/proposal-deal-link';
@@ -2630,6 +2635,13 @@ export class CrmApiRouter {
     const res = body.companyResolution as Record<string, unknown> | undefined;
     const isMergeChoice = (r: Record<string, unknown> | undefined) => Boolean(r && typeof r === 'object' && String(r.action || '').toUpperCase() === 'MERGE');
     if (cleanPath === '/api/deals' && isMergeChoice(res)) ids.push(res!.companyId, res!.withCompanyId || body.companyId);
+    if (
+      /^\/api\/erp\/proposals\/[^/]+\/resolve-company$/.test(cleanPath) &&
+      String(body.action || '').toUpperCase() === 'MERGE_SELECTED' &&
+      Array.isArray(body.companyIds)
+    ) {
+      ids.push(...(body.companyIds as unknown[]));
+    }
     if (/^\/api\/erp\/proposals\/[^/]+\/resolve-company$/.test(cleanPath) && isMergeChoice(body)) {
       ids.push(body.companyId, body.withCompanyId);
       for (const r of rows) if (r?.proposal?.companyId) ids.push(r.proposal.companyId);
@@ -5560,6 +5572,217 @@ export class CrmApiRouter {
     return { status: 200, headers, body: { data: { mode: 'LINK', company: null, suggestions, ...this.companyChoicePermissions(query, ctx) } } };
   }
 
+  /**
+   * POST /api/erp/proposals/:id/resolve-company { action: 'MERGE_SELECTED', companyIds, survivorId,
+   * fieldChoices, confirmDifferentCnpj } — mescla manual "de/para" das sugestões marcadas no modal
+   * "Empresa do CRM para o negócio do orçamento" e vincula a empresa que ficou ao negócio.
+   * Marcéllo 16/12: "Eu escolho o que juntar, o sistema somente sugere". CNPJs diferentes só com
+   * confirmDifferentCnpj: true (sem ele: 409). Nada é mesclado automaticamente.
+   */
+  private resolveProposalCompanyMergeSelected(
+    proposalIn: ErpCommercialProposal,
+    body: Record<string, unknown>,
+    query: Record<string, string | undefined>,
+    ctx: { trustedInternal: boolean; serviceAccount?: boolean }
+  ): ApiResponse {
+    const parsed = parseSelectedCompanyMerge(body);
+    if (!parsed.ok) return { status: 400, body: { error: parsed.error, code: 'MERGE_SELECTED_INVALID' } };
+    const req = parsed.value;
+    let proposal = proposalIn;
+    const deal = proposal.dealId ? this.repo.getDealById(proposal.dealId) : undefined;
+    if (deal && !this.sessionCanSeeCrmRecord(query, ctx, { dealId: deal.id })) {
+      return { status: 404, body: { error: 'Negócio não encontrado.' } };
+    }
+    const guard = this.crmActivityRowGuard(query, ctx, {});
+    if (!guard.ok) return { status: guard.status, body: guard.body };
+    if (!this.sessionCrmItemPermission(query, ctx, 'crm.companies').edit) {
+      return { status: 403, body: { error: 'Seu perfil não pode alterar empresas do CRM.', code: 'CRM_COMPANY_EDIT_FORBIDDEN' } };
+    }
+    const companies: Company[] = [];
+    for (const id of req.companyIds) {
+      const c = this.repo.getCompanyByExactId(id);
+      if (!c || !guard.canSee({ companyId: c.id })) return { status: 404, body: { error: 'Empresa não encontrada.', code: 'COMPANY_NOT_FOUND' } };
+      companies.push(c);
+    }
+    // Sem a alçada de mesclar, só empresas que o servidor sugere para este orçamento (como no MERGE).
+    if (!this.hubspotPendingCanDecide(query, ctx)) {
+      const canSee = (id: string) => guard.canSee({ companyId: id });
+      const current = proposal.companyId ? this.repo.getCompanyById(String(proposal.companyId)) : undefined;
+      let allowed: Set<string>;
+      if (current && canSee(current.id)) {
+        allowed = new Set([current.id, ...suggestCounterparts(current, this.repo.listCompanies(), this.visibleContactsFor(guard), { canSee }).map((s) => s.companyId)]);
+      } else {
+        const digits = String(proposal.companyCnpj || '').replace(/\D+/g, '');
+        allowed = new Set(
+          suggestCompaniesForDeal({
+            companies: this.repo.listCompanies(),
+            contacts: this.visibleContactsFor(guard),
+            name: proposal.companyName || '',
+            cnpj: digits && digits !== '18236120000158' ? proposal.companyCnpj : null,
+            contactEmails: proposal.contactEmail ? [String(proposal.contactEmail)] : [],
+            canSee,
+          }).map((s) => s.companyId)
+        );
+      }
+      if (companies.some((c) => !allowed.has(c.id))) {
+        return {
+          status: 403,
+          body: { error: 'Permissão negada: há empresa selecionada fora das sugestões do orçamento; mesclar exige a alçada de mesclar.', code: 'CRM_MERGE_NOT_SUGGESTED' },
+        };
+      }
+    }
+    const cnpjs = distinctCnpjs(companies);
+    const differentCnpjs = cnpjs.length >= 2;
+    if (differentCnpjs && !req.confirmDifferentCnpj) {
+      return {
+        status: 409,
+        body: {
+          error:
+            'Atenção: as empresas selecionadas têm CNPJs diferentes (' +
+            companies.filter((c) => c.cnpj).map((c) => c.name + ': ' + c.cnpj).join('; ') +
+            '). Matriz/filial ou empresas distintas. Confirme explicitamente para mesclar (confirmDifferentCnpj: true).',
+          code: 'DIFFERENT_CNPJ_CONFIRMATION_REQUIRED',
+          requiresConfirmation: true,
+          cnpjs,
+        },
+      };
+    }
+    const before = companies.map((c) => ({ companyId: c.id, name: c.name, cnpj: c.cnpj || null }));
+    const { overrides, chosen } = resolveDeParaFields(companies, req.survivorId, req.fieldChoices);
+    const merges: MergeExecutionResult[] = [];
+    const absorbed = companies.filter((c) => c.id !== req.survivorId);
+    try {
+      for (const dup of absorbed) {
+        merges.push(
+          this.healthService.mergeRecords(this.repo, {
+            entityType: 'COMPANY',
+            primaryId: req.survivorId,
+            duplicateId: dup.id,
+            // Os valores do de/para entram na última mescla (e em cada uma, sem efeito colateral).
+            fieldOverrides: overrides,
+            manualSelection: true,
+            confirmDifferentCnpj: req.confirmDifferentCnpj,
+            actor: this.sessionAuditActor(query),
+            source: 'API',
+            origin: 'ERP',
+          })
+        );
+      }
+    } catch (err) {
+      if (err instanceof CompanyMergeBlockedError) return { status: err.block.status, body: { error: err.block.error, code: err.block.code } };
+      const msg = err instanceof Error ? err.message : 'Erro ao mesclar empresas.';
+      return {
+        status: merges.length ? 409 : 422,
+        body: { error: msg, mergedBeforeFailure: merges.map((m) => m.mergeId || null) },
+      };
+    }
+    // Garante os valores do de/para (inclusive um campo esvaziado de propósito).
+    let company = this.repo.updateCompany(req.survivorId, overrides as Partial<Company>) || this.repo.getCompanyById(req.survivorId);
+    if (!company) return { status: 500, body: { error: 'Empresa resultante não encontrada.' } };
+
+    const current = proposal.companyId ? this.repo.getCompanyById(String(proposal.companyId)) : undefined;
+    const absorbedIds = new Set(absorbed.map((c) => c.id));
+    let updatedDeal = deal ? this.repo.getDealById(deal.id) : undefined;
+    if (proposal.dealId) {
+      if (proposal.companyId !== company.id) {
+        proposal =
+          this.repo.attachCrmDealToProposal(proposal.id, {
+            dealId: proposal.dealId,
+            companyId: company.id,
+            companyName: company.name,
+            companyCnpj: company.cnpj || proposal.companyCnpj || null,
+          }) || proposal;
+      }
+      if (
+        updatedDeal &&
+        (!updatedDeal.companyId || updatedDeal.companyId === current?.id || absorbedIds.has(String(updatedDeal.companyId)) || updatedDeal.companyId === company.id)
+      ) {
+        updatedDeal = this.repo.updateDeal(updatedDeal.id, { companyId: company.id }) || updatedDeal;
+      }
+      if (updatedDeal && !updatedDeal.contactId) {
+        const contactRes = resolveOrCreateContactForProposal(this.repo, proposal, company, {
+          canSeeContact: (contactId) => this.sessionCanSeeCrmRecord(query, ctx, { contactId }),
+        });
+        if (contactRes.contact) {
+          updatedDeal = this.repo.updateDeal(updatedDeal.id, { contactId: contactRes.contact.id }) || updatedDeal;
+          proposal = this.repo.attachCrmDealToProposal(proposal.id, { dealId: String(proposal.dealId), contactId: contactRes.contact.id }) || proposal;
+        }
+      }
+    }
+    const mergeIds = merges.map((m) => m.mergeId || null);
+    const movedTotals: Record<string, number> = {};
+    for (const m of merges) for (const [k, v] of Object.entries(m.movedCounts || {})) movedTotals[k] = (movedTotals[k] || 0) + Number(v || 0);
+    // Auditoria da ação do usuário: mescla de/para, CNPJs de origem, confirmação e valores escolhidos.
+    this.auditCrmRecord(query, {
+      action: 'MERGE',
+      entityType: 'COMPANY',
+      entityId: company.id,
+      entityLabel: company.name,
+      details:
+        'Mescla manual de/para no modal do orçamento ' +
+        String((proposal as unknown as { code?: string }).code || proposal.id) +
+        ': ' +
+        absorbed.map((c) => c.id).join(', ') +
+        ' absorvida(s) por ' +
+        company.id +
+        '. CNPJs de origem: ' +
+        before.map((b) => b.cnpj || 'sem CNPJ').join(', ') +
+        (differentCnpjs ? '. CNPJs diferentes confirmados pelo usuário.' : '.'),
+      metadata: {
+        origin: 'ERP',
+        manualSelection: true,
+        proposalId: proposal.id,
+        dealId: updatedDeal?.id || null,
+        survivorId: req.survivorId,
+        absorbedIds: Array.from(absorbedIds),
+        sourceCompanies: before,
+        sourceCnpjs: before.map((b) => b.cnpj),
+        differentCnpjs,
+        confirmDifferentCnpj: req.confirmDifferentCnpj,
+        resultCnpj: company.cnpj || null,
+        fieldChoices: chosen,
+        mergeIds,
+        movedTotals,
+      },
+    });
+    for (const c of absorbed) {
+      this.auditCrmRecord(query, {
+        action: 'MERGED_INTO',
+        entityType: 'COMPANY',
+        entityId: c.id,
+        entityLabel: c.name,
+        details: 'Empresa ' + c.id + ' absorvida pela empresa ' + company.id + ' na mescla manual de/para do orçamento.',
+        metadata: { origin: 'ERP', manualSelection: true, mergedIntoId: company.id, proposalId: proposal.id, sourceCnpj: c.cnpj || null, mergeIds },
+      });
+    }
+    if (updatedDeal) {
+      this.auditCrmRecord(query, {
+        action: 'UPDATE',
+        entityType: 'DEAL',
+        entityId: updatedDeal.id,
+        entityLabel: updatedDeal.title,
+        details: 'Empresa do negócio definida pela mescla manual de/para no ERP (MERGE_SELECTED).',
+        metadata: { origin: 'ERP', action: 'MERGE_SELECTED', proposalId: proposal.id, companyId: company.id, mergeIds },
+      });
+    }
+    return {
+      status: 200,
+      body: {
+        data: {
+          action: 'MERGE_SELECTED',
+          proposal,
+          dealId: updatedDeal?.id || null,
+          company: CrmApiRouter.companySummary(company),
+          survivorId: company.id,
+          absorbedIds: Array.from(absorbedIds),
+          mergeIds,
+          movedTotals,
+          differentCnpjs,
+        },
+      },
+    };
+  }
+
   /** POST /api/erp/proposals/:id/resolve-company — Unificar / Usar sem unificar / Nenhuma (criar). */
   private resolveProposalCompany(
     propId: string,
@@ -5569,6 +5792,10 @@ export class CrmApiRouter {
   ): ApiResponse {
     const found = this.proposalForCompanyRoute(propId, query, ctx);
     if (!found.ok) return found.response;
+    // Mescla manual de/para das sugestões marcadas (Marcéllo 16/12).
+    if (String(body.action || '').trim().toUpperCase() === 'MERGE_SELECTED') {
+      return this.resolveProposalCompanyMergeSelected(found.proposal, body, query, ctx);
+    }
     const parsed = parseCompanyResolution(body);
     if (!parsed.ok) return { status: 400, body: { error: parsed.error, code: 'COMPANY_RESOLUTION_INVALID' } };
     if (!parsed.value) return { status: 400, body: { error: 'Escolha obrigatória.', code: 'COMPANY_RESOLUTION_INVALID' } };
