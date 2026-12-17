@@ -50,6 +50,25 @@ export interface DuplicatesPayload {
   contactDuplicates: DuplicateCandidatePair<Contact>[];
   companyDuplicates: DuplicateCandidatePair<Company>[];
   totalDuplicates: number;
+  /** #129: o bootstrap veio enquanto o índice de duplicados ainda era montado em segundo plano (totais = 0 provisórios). */
+  pending?: boolean;
+}
+
+/** Tempo máximo de espera pelos pares duplicados; depois disso a aba mostra erro em vez de ficar carregando para sempre. */
+export const DUPLICATES_LOAD_TIMEOUT_MS = 120_000;
+
+/** Contador da aba "Pares Duplicados": "…" enquanto o cálculo em segundo plano não terminou e os pares não chegaram. */
+export function duplicatesTabCounter(input: {
+  pending: boolean;
+  load: 'idle' | 'loading' | 'error' | 'ready';
+  bootstrapTotal: number | string;
+  loadedTotal: number | null | undefined;
+  deferred: boolean;
+  plainTotal: number | null | undefined;
+}): number | string {
+  if (input.pending && input.load !== 'ready') return input.load === 'error' ? '!' : '…';
+  if (input.deferred) return input.load !== 'ready' ? (input.load === 'error' ? '!' : input.bootstrapTotal) : input.loadedTotal ?? 0;
+  return input.plainTotal ?? 0;
 }
 
 interface DataHealthTabProps {
@@ -106,6 +125,8 @@ export default function DataHealthTab({
   // Revisão Nova: estados de carregamento e erro, para não mostrar "Zero Duplicidades" enquanto carrega ou se falhar.
   const [duplicatesLoad, setDuplicatesLoad] = useState<'idle' | 'loading' | 'error' | 'ready'>('idle');
   const deferredDuplicates = Boolean((duplicates as (DuplicatesPayload & { deferred?: boolean }) | null | undefined)?.deferred);
+  // #129: índice de duplicados ainda em cálculo no servidor; o bootstrap manda pending com total 0 provisório.
+  const bootstrapPending = Boolean(duplicates?.pending);
   // Blocos de 500 (15/12): só o primeiro bloco de cada tipo ao abrir; o resto vem em "Carregar mais".
   const [dupCursors, setDupCursors] = useState<{ contact: string | null; company: string | null; contactTotal: number; companyTotal: number }>({
     contact: null,
@@ -119,8 +140,10 @@ export default function DataHealthTab({
     if (!deferredDuplicates) return;
     let cancelled = false;
     setDuplicatesLoad('loading');
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), DUPLICATES_LOAD_TIMEOUT_MS);
     (async () => {
-      const res = await fetch(dhDuplicatesUrl(), { cache: 'no-store' });
+      const res = await fetch(dhDuplicatesUrl(), { cache: 'no-store', signal: controller.signal });
       if (!res.ok) {
         if (!cancelled) setDuplicatesLoad('error');
         return;
@@ -145,9 +168,11 @@ export default function DataHealthTab({
       setDuplicatesLoad('ready');
     })().catch(() => {
       if (!cancelled) setDuplicatesLoad('error');
-    });
+    }).finally(() => clearTimeout(timer));
     return () => {
       cancelled = true;
+      clearTimeout(timer);
+      controller.abort();
     };
   }, [deferredDuplicates, duplicates]);
   const loadMoreDuplicates = async (kind: 'contact' | 'company') => {
@@ -181,6 +206,15 @@ export default function DataHealthTab({
   };
   const bootstrapDuplicatesTotal = duplicates?.totalDuplicates ?? 0;
   const duplicatesPending = deferredDuplicates && duplicatesLoad !== 'ready';
+  const duplicatesCounter = duplicatesTabCounter({
+    pending: bootstrapPending,
+    load: duplicatesLoad,
+    bootstrapTotal: bootstrapDuplicatesTotal,
+    loadedTotal: loadedDuplicates?.totalDuplicates,
+    deferred: deferredDuplicates,
+    plainTotal: duplicates?.totalDuplicates,
+  });
+  const duplicatesComputing = bootstrapPending && duplicatesLoad !== 'ready' && duplicatesLoad !== 'error';
   if (deferredDuplicates) duplicates = loadedDuplicates;
 
   const [mergingKey, setMergingKey] = useState<string | null>(null);
@@ -940,7 +974,7 @@ export default function DataHealthTab({
           }`}
         >
           <GitMerge className="w-4 h-4 text-[#1e3a6e]" />
-          Pares Duplicados ({duplicatesPending ? (duplicatesLoad === 'error' ? '!' : bootstrapDuplicatesTotal) : duplicates?.totalDuplicates ?? 0})
+          Pares Duplicados ({duplicatesCounter})
         </button>
 
         <button
@@ -1007,11 +1041,13 @@ export default function DataHealthTab({
               className={`bg-white rounded-2xl border p-8 text-center space-y-2 ${duplicatesLoad === 'error' ? 'border-rose-200' : 'border-slate-200'}`}
             >
               <h3 className="text-base font-semibold text-slate-900">
-                {duplicatesLoad === 'error' ? 'Não foi possível carregar os pares duplicados.' : 'Carregando pares duplicados…'}
+                {duplicatesLoad === 'error' ? 'Não foi possível carregar os pares duplicados.' : duplicatesComputing ? 'Calculando pares duplicados…' : 'Carregando pares duplicados…'}
               </h3>
               <p className="text-xs text-slate-500">
                 {duplicatesLoad === 'error'
                   ? 'Tente atualizar a tela. Nenhum par foi considerado resolvido.'
+                  : duplicatesComputing
+                    ? 'Calculando os pares duplicados em segundo plano. O número aparece quando terminar.'
                   : `${bootstrapDuplicatesTotal} par(es) informado(s) pela carga inicial.`}
               </p>
             </div>
