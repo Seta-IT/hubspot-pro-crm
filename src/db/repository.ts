@@ -3148,6 +3148,30 @@ export class CrmRepository {
     return list.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
   }
 
+  /**
+   * Importação do HubSpot (regra 17/12): completa um evento existente em vez de duplicar.
+   * Só preenche o texto se estiver vazio e grava o id do HubSpot no metadata; nada é apagado.
+   */
+  complementTimelineEvent(id: string, patch: { body?: string; metadata?: Record<string, unknown> }): TimelineEvent | null {
+    const evt = this.state.timelineEvents.find((e) => e.id === id);
+    if (!evt) return null;
+    let changed = false;
+    if (patch.body && !String(evt.body || '').trim()) {
+      evt.body = patch.body;
+      changed = true;
+    }
+    for (const [k, v] of Object.entries(patch.metadata || {})) {
+      if (v === undefined || v === null || v === '') continue;
+      const md = (evt.metadata || (evt.metadata = {})) as Record<string, unknown>;
+      if (md[k] === undefined || md[k] === null || md[k] === '') {
+        md[k] = v;
+        changed = true;
+      }
+    }
+    if (changed) this.save();
+    return evt;
+  }
+
   createTimelineEvent(
     input: Partial<TimelineEvent> & { type: TimelineEvent['type']; title: string }
   ): TimelineEvent {

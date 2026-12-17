@@ -9,6 +9,7 @@
 // ============================================================================
 import { getPostgresPool, isPostgresEnabled } from '../../db/postgres';
 import { runGuardedDdl } from '../../db/schema-guard';
+import type { ExistingActivity } from './existing-match';
 
 export type HubSpotActivityKind = 'CALL' | 'NOTE' | 'MEETING' | 'TASK';
 export const HUBSPOT_ACTIVITY_KINDS: HubSpotActivityKind[] = ['CALL', 'NOTE', 'MEETING', 'TASK'];
@@ -449,6 +450,8 @@ export interface ActivityImportBatchResult {
   read: number;
   imported: number;
   duplicates: number;
+  /** Já existiam no STI-hub: não viraram registro novo, só completaram o existente. */
+  complemented: number;
   skippedUnlinked: number;
   invalid: number;
   done: boolean;
@@ -468,10 +471,15 @@ export async function importHubSpotActivityBatch(opts: {
   maxPages?: number;
   dryRun?: boolean;
   restart?: boolean;
+  /** Regra 17/12: atividade que já existe no STI-hub é complementada, não duplicada. */
+  existing?: {
+    match: (row: HubSpotActivityRow) => ExistingActivity | null;
+    complement: (ex: ExistingActivity, row: HubSpotActivityRow) => void | Promise<void>;
+  };
 }): Promise<ActivityImportBatchResult> {
   const dryRun = opts.dryRun === true;
   const cursor = opts.restart ? null : await opts.store.getCursor(opts.kind);
-  const res: ActivityImportBatchResult = { kind: opts.kind, pages: 0, read: 0, imported: 0, duplicates: 0, skippedUnlinked: 0, invalid: 0, done: false, dryRun };
+  const res: ActivityImportBatchResult = { kind: opts.kind, pages: 0, read: 0, imported: 0, duplicates: 0, complemented: 0, skippedUnlinked: 0, invalid: 0, done: false, dryRun };
   if (cursor?.done && !opts.restart) return { ...res, done: true };
   let after = cursor?.after || null;
   const maxPages = Math.max(1, Math.min(opts.maxPages ?? 20, 200));
@@ -488,6 +496,12 @@ export async function importHubSpotActivityBatch(opts: {
       }
       if (!row.contactId && !row.companyId && !row.dealId) {
         res.skippedUnlinked++;
+        continue;
+      }
+      const ex = opts.existing?.match(row) || null;
+      if (ex) {
+        res.complemented++;
+        if (!dryRun) await opts.existing!.complement(ex, row);
         continue;
       }
       rows.push(row);
