@@ -22,16 +22,25 @@ import {
   buildContactMergePlan,
   buildMergePlanCounts,
   choosePrimaryRecord,
+  detectDuplicateContacts,
   contactGroupMaxSize,
   getCompanyMergeBlock,
   haveConflictingCnpjs,
   jaroWinklerSimilarity,
   levenshteinSimilarity,
+  DIFFERENT_SURNAME_PENALTY,
+  DIFFERENT_SURNAME_WARNING,
   normalizeCompanyNameForComparison,
   normalizeTextForComparison,
   normalizedNameSimilarity,
   type DuplicateCandidatePair,
 } from './deduplication';
+import {
+  allContactEmails,
+  allContactPhones,
+  haveDifferentSurnames,
+  phoneKey,
+} from './contact-merge-channels';
 
 const NAME_SIM = 0.85;
 const HIST_SLOTS = 37;
@@ -90,6 +99,7 @@ function companyNameSim(a: CompanyFeat, b: CompanyFeat): number {
 export interface PairMatch {
   reasons: string[];
   confidence: number;
+  surnameDiff?: boolean;
 }
 
 export function evaluateCompanyPair(a: CompanyFeat, b: CompanyFeat): PairMatch | null {
@@ -119,60 +129,100 @@ interface ContactFeat {
   sig: string;
   email: ReturnType<typeof validateEmail>;
   phone: ReturnType<typeof normalizeAndValidatePhone>;
+  /** Todos os e-mails (email, email2, additionalEmails, legados), validados. */
+  emailList: Array<ReturnType<typeof validateEmail>>;
+  /** Todos os telefones (phone, phone2, mobile, additionalPhones), normalizados. */
+  phoneKeys: string[];
+  localPrefixes: string[];
+  corpDomains: string[];
   fullName: string;
   localPrefix: string;
+  firstName: string;
+  lastName: string;
   companyId: string | null;
   keys: string[];
 }
 
 function contactSig(c: Contact): string {
-  return [c.email ?? '', c.phone ?? '', c.firstName ?? '', c.lastName ?? '', c.companyId ?? ''].join('\u0001');
+  // Inclui customProperties: mudar email2/phone2/celular muda os pares.
+  return [
+    c.email ?? '',
+    c.phone ?? '',
+    c.firstName ?? '',
+    c.lastName ?? '',
+    c.companyId ?? '',
+    JSON.stringify(c.customProperties ?? null),
+  ].join('');
 }
 
 function contactFeat(c: Contact): ContactFeat {
   const email = validateEmail(c.email);
   const phone = normalizeAndValidatePhone(c.phone);
+  const emailList = allContactEmails(c).map((e) => validateEmail(e)).filter((e) => e.normalizedEmail);
+  const phoneKeys = [...new Set(allContactPhones(c).map((p) => phoneKey(p)).filter(Boolean))];
+  const prefixOf = (e: string) => e.split('@')[0].replace(/[._-]/g, '');
+  const localPrefixes = [...new Set(emailList.map((e) => prefixOf(e.normalizedEmail)).filter(Boolean))];
+  const corpDomains = [...new Set(emailList.filter((e) => e.isCorporate && e.domain).map((e) => e.domain as string))];
   const localPrefix = email.normalizedEmail ? email.normalizedEmail.split('@')[0].replace(/[._-]/g, '') : '';
   const keys: string[] = [];
-  if (email.normalizedEmail) keys.push(`e:${email.normalizedEmail}`);
-  if (phone.isValid && phone.e164) keys.push(`p:${phone.e164}`);
+  for (const e of emailList) keys.push(`e:${e.normalizedEmail}`);
+  for (const k of phoneKeys) keys.push(`p:${k}`);
   if (c.companyId) keys.push(`c:${c.companyId}`);
-  if (email.isCorporate && email.domain) keys.push(`d:${email.domain}`);
-  if (localPrefix) keys.push(`l:${localPrefix}`);
+  for (const d of corpDomains) keys.push(`d:${d}`);
+  for (const l of localPrefixes) keys.push(`l:${l}`);
   return {
     sig: contactSig(c),
     email,
     phone,
+    emailList,
+    phoneKeys,
+    localPrefixes,
+    corpDomains,
     fullName: `${c.firstName || ''} ${c.lastName || ''}`.trim(),
     localPrefix,
+    firstName: c.firstName || '',
+    lastName: c.lastName || '',
     companyId: c.companyId || null,
-    keys,
+    keys: [...new Set(keys)],
   };
 }
 
-export function evaluateContactPair(a: ContactFeat, b: ContactFeat): PairMatch | null {
+/** Mesmas regras de detectDuplicateContacts (inclui email2/telefones adicionais, telefone geral e sobrenome diferente). */
+export function evaluateContactPair(
+  a: ContactFeat,
+  b: ContactFeat,
+  isGeneralPhone: (k: string) => boolean = () => false
+): PairMatch | null {
   const reasons: string[] = [];
   let conf = 0;
   const e1 = a.email;
-  const e2 = b.email;
-  if (e1.normalizedEmail && e1.normalizedEmail === e2.normalizedEmail) {
-    reasons.push(`E-mail idêntico (${e1.normalizedEmail})`);
+  const setB = new Set(b.emailList.map((e) => e.normalizedEmail));
+  const sharedEmail = a.emailList.map((e) => e.normalizedEmail).find((e) => setB.has(e));
+  const emailIdentical = Boolean(sharedEmail);
+  if (sharedEmail) {
+    reasons.push(`E-mail idêntico (${sharedEmail})`);
     conf = Math.max(conf, 99);
   }
-  const p1 = a.phone;
-  const p2 = b.phone;
-  if (p1.isValid && p2.isValid && p1.e164 && p1.e164 === p2.e164) {
-    reasons.push(`Telefone E.164 idêntico (${p1.e164})`);
+  const keysB = new Set(b.phoneKeys);
+  let generalPhoneHit: string | null = null;
+  for (const k of a.phoneKeys.filter((k) => keysB.has(k))) {
+    if (isGeneralPhone(k)) {
+      generalPhoneHit = generalPhoneHit || k;
+      continue;
+    }
+    reasons.push(`Telefone E.164 idêntico (${k})`);
     conf = Math.max(conf, 94);
+    break;
   }
   const sameCompany = Boolean(a.companyId && b.companyId && a.companyId === b.companyId);
-  const sameCorpDomain = Boolean(e1.isCorporate && e2.isCorporate && e1.domain && e1.domain === e2.domain);
-  const samePrefix = Boolean(e1.normalizedEmail && e2.normalizedEmail && a.localPrefix === b.localPrefix);
+  const sharedDomain = a.corpDomains.find((d) => b.corpDomains.includes(d));
+  const sameCorpDomain = Boolean(sharedDomain);
+  const samePrefix = a.localPrefixes.some((l) => b.localPrefixes.includes(l));
   if (sameCompany || sameCorpDomain || samePrefix) {
     const best = Math.max(jaroWinklerSimilarity(a.fullName, b.fullName), levenshteinSimilarity(a.fullName, b.fullName));
     if (best >= 0.84 && (sameCompany || sameCorpDomain)) {
       reasons.push(
-        `Nome similar (${Math.round(best * 100)}% Jaro-Winkler) + ${sameCompany ? 'mesma empresa vinculada' : `mesmo domínio corporativo (@${e1.domain})`}`
+        `Nome similar (${Math.round(best * 100)}% Jaro-Winkler) + ${sameCompany ? 'mesma empresa vinculada' : `mesmo domínio corporativo (@${sharedDomain || e1.domain})`}`
       );
       conf = Math.max(conf, Math.min(93, Math.round(best * 95)));
     } else if (best >= 0.9 && samePrefix) {
@@ -182,9 +232,48 @@ export function evaluateContactPair(a: ContactFeat, b: ContactFeat): PairMatch |
   }
   if (reasons.length > 0 && conf >= 75) {
     if (reasons.length >= 2) conf = Math.min(100, conf + 3);
-    return { reasons, confidence: conf };
+    const surnameDiff = !emailIdentical && haveDifferentSurnames({ firstName: a.firstName, lastName: a.lastName }, { firstName: b.firstName, lastName: b.lastName });
+    if (generalPhoneHit) {
+      reasons.push(`Telefone geral da empresa (${generalPhoneHit}), repetido em vários contatos: não conta como sinal forte`);
+    }
+    if (surnameDiff) {
+      conf = Math.max(0, conf - DIFFERENT_SURNAME_PENALTY);
+      reasons.push(DIFFERENT_SURNAME_WARNING);
+    }
+    return { reasons, confidence: conf, ...(surnameDiff ? { surnameDiff: true } : {}) };
   }
   return null;
+}
+
+/**
+ * Telefone geral (mesma regra de detectDuplicateContacts): o número k está em 3 ou mais contatos
+ * que dividem empresa ou domínio corporativo com um dos lados do par.
+ */
+function generalPhoneChecker(
+  feats: Map<string, ContactFeat>,
+  buckets: Map<string, Set<string>>,
+  ida: string,
+  idb: string,
+  a: ContactFeat,
+  b: ContactFeat
+): (k: string) => boolean {
+  const sharesOrg = (o: ContactFeat, x: ContactFeat) =>
+    Boolean(o.companyId && o.companyId === x.companyId) || o.corpDomains.some((d) => x.corpDomains.includes(d));
+  return (k: string) => {
+    const owners = buckets.get(`p:${k}`);
+    if (!owners || owners.size < 3) return false;
+    let related = 0;
+    for (const id of owners) {
+      if (id === ida || id === idb) {
+        related++;
+      } else {
+        const o = feats.get(id);
+        if (o && (sharesOrg(o, a) || sharesOrg(o, b))) related++;
+      }
+      if (related >= 3) return true;
+    }
+    return false;
+  };
 }
 
 // ----------------------------------------------------------------------------
@@ -378,7 +467,13 @@ export class DuplicatesIndex {
         ...(block ? { mergeBlocked: true, mergeBlockedCode: block.code, mergeBlockedReason: block.reason } : {}),
       };
     });
-    const contactDuplicates = assemble(contacts, this.contactPairs, (a, b, m) => {
+    // Telefone geral e limite de grupo dependem da lista inteira avaliada. Para a base completa vale o
+    // índice; para um subconjunto (carteira restrita) a lista sai da detecção completa sobre ele,
+    // igual a detectDuplicateContacts sobre esse subconjunto.
+    const fullContactList =
+      contacts.filter((c) => c && c.id).length === this.contacts.size &&
+      contacts.every((c) => c && this.contacts.has(c.id));
+    const contactDuplicates = fullContactList ? assemble(contacts, this.contactPairs, (a, b, m) => {
       const { primary, duplicate } = choosePrimaryRecord(a, b);
       return {
         entityType: 'CONTACT' as const,
@@ -387,8 +482,9 @@ export class DuplicatesIndex {
         confidenceScore: m.confidence,
         matchReasons: m.reasons.slice(),
         suggestedMerge: buildContactMergePlan(primary, duplicate, m.reasons.slice(), m.confidence, deals, timeline, counts),
+        ...(m.surnameDiff ? { differentSurnameWarning: DIFFERENT_SURNAME_WARNING } : {}),
       };
-    });
+    }) : detectDuplicateContacts(contacts, deals, timeline);
     if (!companyDuplicates || !contactDuplicates) return null;
     return { contactDuplicates, companyDuplicates } as DuplicateLists;
   }
@@ -461,11 +557,26 @@ export class DuplicatesIndex {
       const f = this.contacts.get(id);
       if (f) noteKeys(f.keys);
     }
+    // Telefone geral (PR #123): a nota de um par depende de OUTROS contatos com o mesmo telefone.
+    // Quando um grupo de telefone ganha ou perde membros, os pares já guardados entre membros desse
+    // grupo são reavaliados (inclusive os achados por empresa/domínio).
+    const phoneTouched = new Set<string>();
+    const notePhones = (keys: string[]) => {
+      for (const k of keys) if (k.startsWith('p:')) phoneTouched.add(k);
+    };
+    for (const id of removed) {
+      const f = this.contacts.get(id);
+      if (f) notePhones(f.keys);
+    }
     const newFeats = changed.map((c) => [c, contactFeat(c)] as const);
     for (const [c, f] of newFeats) {
       const old = this.contacts.get(c.id);
-      if (old) noteKeys(old.keys);
+      if (old) {
+        noteKeys(old.keys);
+        notePhones(old.keys);
+      }
       noteKeys(f.keys);
+      notePhones(f.keys);
     }
     for (const id of removed) {
       const f = this.contacts.get(id);
@@ -481,6 +592,10 @@ export class DuplicatesIndex {
       for (const k of f.keys) this.bucketAdd(k, c.id);
     }
     const dirty = new Set<string>(changed.map((c) => c.id));
+    for (const k of phoneTouched) {
+      const members = this.buckets.get(k);
+      if (members) for (const id of members) dirty.add(id);
+    }
     for (const [k, wasAllowed] of touched) {
       const members = this.buckets.get(k);
       const allowed = (members?.size || 0) <= contactGroupMaxSize(k);
@@ -496,7 +611,10 @@ export class DuplicatesIndex {
         if (!members || members.size > contactGroupMaxSize(k)) continue;
         for (const other of members) if (other !== id) others.add(other);
       }
-      for (const other of others) this.contactPairs.set(id, other, evaluateContactPair(fa, this.contacts.get(other)!));
+      for (const other of others) {
+        const fb = this.contacts.get(other)!;
+        this.contactPairs.set(id, other, evaluateContactPair(fa, fb, generalPhoneChecker(this.contacts, this.buckets, id, other, fa, fb)));
+      }
     }
   }
 
@@ -584,7 +702,9 @@ export class DuplicatesIndex {
           let first = bucketKey;
           for (const k of kx) if (k < first && ky.includes(k) && (buckets.get(k)?.size || 0) <= contactGroupMaxSize(k)) first = k;
           if (first !== bucketKey) continue;
-          const m = evaluateContactPair(contFeats.get(arr[x])!, contFeats.get(arr[y])!);
+          const fx = contFeats.get(arr[x])!;
+          const fy = contFeats.get(arr[y])!;
+          const m = evaluateContactPair(fx, fy, generalPhoneChecker(contFeats, buckets, arr[x], arr[y], fx, fy));
           if (m) contPairs.set(arr[x], arr[y], m);
           if ((++steps & 4095) === 0) yield;
         }

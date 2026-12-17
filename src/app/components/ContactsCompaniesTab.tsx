@@ -37,6 +37,7 @@ import HubSpotTasksQueueView from './HubSpotTasksQueueView';
 import CompaniesListView from './company-record/CompaniesListView';
 import ContactsListView from './ContactsListView';
 import { displayContactEmail, contactEmailForRead } from '../../modules/data-health/invented-contact-email';
+import { allContactEmails, allContactPhones } from '../../modules/data-health/contact-merge-channels';
 import {
   BUYING_ROLE_OPTIONS,
   ICP_TIER_OPTIONS,
@@ -730,7 +731,12 @@ export default function ContactsCompaniesTab({
           stateNorm.includes(q);
 
         const digitsMatch = qDigits.length >= 3 && phoneDigits.includes(qDigits);
-        return Boolean(textMatch || digitsMatch);
+        // E-mail 2 / adicionais e telefones adicionais (phone2, celular).
+        const extraEmailMatch = allContactEmails(c).slice(1).some((e) => normalizeSearch(e).includes(q));
+        const extraPhoneMatch = allContactPhones(c)
+          .slice(1)
+          .some((p) => normalizeSearch(p).includes(q) || (qDigits.length >= 3 && p.replace(/\D+/g, '').includes(qDigits)));
+        return Boolean(textMatch || digitsMatch || extraEmailMatch || extraPhoneMatch);
       }
       return true;
     })
