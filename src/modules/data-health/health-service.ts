@@ -752,7 +752,10 @@ export class DataHealthService {
     if (
       missingCnpjBlock &&
       !params.confirmMissingCnpj &&
-      !(params.manualSelection && missingCnpjBlock.code === 'MISSING_CNPJ_MERGE_BLOCKED')
+      !(params.manualSelection && missingCnpjBlock.code === 'MISSING_CNPJ_MERGE_BLOCKED') &&
+      // Bug do #139: par só com dois CNPJs diferentes (sem empresa sem CNPJ antes) caía aqui com 422
+      // mesmo confirmado. CNPJs diferentes confirmados na mescla manual de/para seguem adiante.
+      !(params.manualSelection && params.confirmDifferentCnpj && missingCnpjBlock.code === 'CONFLICTING_CNPJ_MERGE_BLOCKED')
     ) {
       // Sem CNPJ em algum lado: merge só MANUAL e com confirmação explícita (confirmMissingCnpj)
       throw new Error(missingCnpjBlock.reason);

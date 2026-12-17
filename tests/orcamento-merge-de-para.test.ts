@@ -11,6 +11,9 @@ import {
   hasDifferentCnpjs,
   buildMergeSelectedPayload,
   canOpenMergeSelected,
+  canConfirmDeParaMerge,
+  differentCnpjMergeBlockedByPermission,
+  DIFFERENT_CNPJ_PERMISSION_MESSAGE_UI,
 } from '../src/app/lib/company-merge-de-para-ui';
 import { parseSelectedCompanyMerge, resolveDeParaFields } from '../src/modules/crm-base/company-merge-selection';
 
@@ -56,16 +59,20 @@ type Audit = { action: string; entityType: string; entityId: string; details?: s
 const audits = (repo: CrmRepository): Audit[] => (repo.listCrmRecordAudit({ limit: 1000 }) as unknown as { data: Audit[] }).data;
 
 /** Cenário parecido com o orçamento 4752: 2S sem CNPJ + 2S 0001 + 2S 0002. */
-async function scenario() {
+async function scenario(uid = 'usr-seta-01') {
   const repo = createInMemoryRepository();
+  // Carteira do vendedor usr-seta-03 (Maria Luiza), para ele enxergar as empresas.
+  const ownCp = uid === 'usr-seta-03' ? { ownerName: 'Maria Luiza' } : {};
+  const ownAcc = uid === 'usr-seta-03' ? { accountExecutive: 'Maria Luiza' } : {};
   const router = new CrmApiRouter(repo);
-  const semCnpj = repo.createCompany({ name: '2S Inovações Tecnológicas', city: 'Vitória', state: 'ES' });
+  const semCnpj = repo.createCompany({ name: '2S Inovações Tecnológicas', city: 'Vitória', state: 'ES', ...ownCp, customProperties: { ...ownAcc } } as Partial<Company> & { name: string });
   const matriz = repo.createCompany({
     id: 'comp-gc-475201',
     name: '2S INOVACOES TECNOLOGICAS S.A.',
     cnpj: '08.390.006/0001-24',
     domain: '2s.example',
-    customProperties: { gestaoClickClientId: '475201' },
+    customProperties: { gestaoClickClientId: '475201', ...ownAcc },
+    ...ownCp,
   } as Partial<Company> & { name: string });
   const filial = repo.createCompany({
     id: 'comp-gc-475202',
@@ -73,7 +80,8 @@ async function scenario() {
     cnpj: '08.390.006/0002-05',
     city: 'Cariacica',
     state: 'ES',
-    customProperties: { gestaoClickClientId: '475202' },
+    customProperties: { gestaoClickClientId: '475202', ...ownAcc },
+    ...ownCp,
   } as Partial<Company> & { name: string });
   const ctSem = repo.createContact({ firstName: 'Ana', lastName: 'SemCnpj', email: 'ana.2s@example.com', companyId: semCnpj.id } as never);
   const ctFilial = repo.createContact({ firstName: 'Bruno', lastName: 'Filial', email: 'bruno.2s@example.com', companyId: filial.id } as never);
@@ -84,12 +92,17 @@ async function scenario() {
     email: 'carla.assoc@example.com',
     customProperties: { associatedCompanyIds: [semCnpj.id] },
   } as never);
+  if (uid === 'usr-seta-03') {
+    for (const c of [semCnpj, matriz, filial]) {
+      repo.createContact({ firstName: 'Cart', lastName: c.id, email: 'cart.' + c.id.replace(/[^a-z0-9]/gi, '') + '@carteira.example', companyId: c.id, ownerId: 'usr-seta-03' } as never);
+    }
+  }
   const otherDeal = repo.createDeal({ title: 'Negócio antigo da 2S sem CNPJ', value: 10, companyId: semCnpj.id } as never);
   const res = await call(router, repo, 'POST', '/api/erp/proposals', {
     title: 'Orçamento 2S',
     companyName: '2S Inovações Tecnológicas',
     createCrmDeal: true,
-  });
+  }, uid);
   assert.equal(res.status, 201, JSON.stringify(res.body));
   const body = res.body as { data: { id: string }; crmDeal: { id: string; companyId?: string | null } };
   return { repo, router, semCnpj, matriz, filial, ctSem, ctFilial, assoc, otherDeal, pid: body.data.id, dealId: body.crmDeal.id };
@@ -222,5 +235,67 @@ describe('Orçamento: mescla manual de/para das sugestões (MERGE_SELECTED)', ()
     assert.equal(dc.cnpj, 'b');
     assert.throws(() => buildMergeSelectedPayload(['a', 'b'], 'a', {}, true, false));
     assert.equal(buildMergeSelectedPayload(['a', 'b'], 'a', { cnpj: 'b' }, true, true).confirmDifferentCnpj, true);
+  });
+});
+
+describe('CISO B2: CNPJs diferentes no MERGE_SELECTED exigem a alçada de mesclar', () => {
+  const SEM_ALCADA = 'usr-seta-03';
+
+  it('sem a alçada e com CNPJs diferentes: 403 mesmo com confirmDifferentCnpj, e nada muda', async () => {
+    const s = await scenario(SEM_ALCADA);
+    const before = s.repo.listCompanies().map((c) => c.id + ':' + (c.cnpj || '')).sort();
+    for (const flag of [false, true]) {
+      const r = await call(s.router, s.repo, 'POST', '/api/erp/proposals/' + s.pid + '/resolve-company', {
+        action: 'MERGE_SELECTED',
+        companyIds: [s.semCnpj.id, s.matriz.id, s.filial.id],
+        survivorId: s.matriz.id,
+        ...(flag ? { confirmDifferentCnpj: true } : {}),
+      }, SEM_ALCADA);
+      assert.equal(r.status, 403, JSON.stringify(r.body));
+      assert.equal((r.body as { code: string }).code, 'MERGE_PERMISSION_REQUIRED_DIFFERENT_CNPJ', JSON.stringify(r.body));
+    }
+    assert.deepEqual(s.repo.listCompanies().map((c) => c.id + ':' + (c.cnpj || '')).sort(), before);
+    assert.equal(s.repo.getDealById(s.dealId)!.companyId || null, null);
+    assert.equal(s.repo.listCompanyMergeSnapshots({ companyId: s.matriz.id }).length, 0);
+  });
+
+  it('com a alçada e o flag: a mescla com CNPJs diferentes passa', async () => {
+    const s = await scenario();
+    const r = await call(s.router, s.repo, 'POST', '/api/erp/proposals/' + s.pid + '/resolve-company', {
+      action: 'MERGE_SELECTED', companyIds: [s.matriz.id, s.filial.id], survivorId: s.matriz.id, confirmDifferentCnpj: true,
+    });
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+    assert.equal(s.repo.getCompanyByExactId(s.filial.id), undefined);
+  });
+
+  it('sem a alçada e sem CNPJs diferentes (sem CNPJ + CNPJ): continua permitido', async () => {
+    const s = await scenario(SEM_ALCADA);
+    const r = await call(s.router, s.repo, 'POST', '/api/erp/proposals/' + s.pid + '/resolve-company', {
+      action: 'MERGE_SELECTED', companyIds: [s.semCnpj.id, s.matriz.id], survivorId: s.matriz.id,
+    }, SEM_ALCADA);
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+    assert.equal(s.repo.getCompanyByExactId(s.semCnpj.id), undefined);
+    assert.equal(s.repo.getDealById(s.dealId)!.companyId, s.matriz.id);
+  });
+
+  it('a tela informa a alçada: canMergeAny falso para quem não tem, verdadeiro para admin', async () => {
+    const s = await scenario(SEM_ALCADA);
+    const a = await call(s.router, s.repo, 'GET', '/api/erp/proposals/' + s.pid + '/company-suggestions', undefined, SEM_ALCADA);
+    assert.equal(a.status, 200, JSON.stringify(a.body));
+    assert.equal((a.body as { data: { canMergeAny?: boolean } }).data.canMergeAny, false);
+    const b = await call(s.router, s.repo, 'GET', '/api/erp/proposals/' + s.pid + '/company-suggestions');
+    assert.equal((b.body as { data: { canMergeAny?: boolean } }).data.canMergeAny, true);
+  });
+
+  it('regra da tela: sem alçada, CNPJs diferentes desabilitam a mescla; com alçada segue o fluxo de hoje', () => {
+    assert.equal(differentCnpjMergeBlockedByPermission(true, false), true);
+    assert.equal(differentCnpjMergeBlockedByPermission(true, undefined), true);
+    assert.equal(differentCnpjMergeBlockedByPermission(true, true), false);
+    assert.equal(differentCnpjMergeBlockedByPermission(false, false), false);
+    assert.equal(canConfirmDeParaMerge({ differentCnpjs: true, confirmedDifferent: true, canMergeDifferentCnpj: false }), false);
+    assert.equal(canConfirmDeParaMerge({ differentCnpjs: true, confirmedDifferent: false, canMergeDifferentCnpj: true }), false);
+    assert.equal(canConfirmDeParaMerge({ differentCnpjs: true, confirmedDifferent: true, canMergeDifferentCnpj: true }), true);
+    assert.equal(canConfirmDeParaMerge({ differentCnpjs: false, confirmedDifferent: false, canMergeDifferentCnpj: false }), true);
+    assert.match(DIFFERENT_CNPJ_PERMISSION_MESSAGE_UI, /exige permissão de mesclar/);
   });
 });
