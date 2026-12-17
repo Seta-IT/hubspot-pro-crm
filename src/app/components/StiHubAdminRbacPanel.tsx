@@ -18,6 +18,7 @@ import { useErpConfigAccess } from './useErpConfigAccess';
 import { canOpenAdminCentral, gestaoClickDeniedMessage, type ErpConfigAccess } from '../lib/erp-config-access';
 import ContactFieldListsSettings from './ContactFieldListsSettings';
 import CrmPropertiesSettings from './CrmPropertiesSettings';
+import McpIntegrationsPanel from './McpIntegrationsPanel';
 import ContactFieldSelect from './ContactFieldSelect';
 import { CONTACT_DEPARTMENT_KIND, CONTACT_POSITION_KIND } from '../lib/contact-field-lists';
 import {
@@ -57,6 +58,7 @@ import {
   KeyRound,
   Mail,
   Globe,
+  Plug,
   Database,
   Sliders,
   CheckCircle2,
@@ -120,7 +122,8 @@ export type AdminSubView =
   | 'DAILY_SYNC_LOGS'
   | 'MIGRATION_CHECKLIST'
   | 'SUBDOMAIN_SECURITY'
-  | 'CONTACT_FIELD_LISTS';
+  | 'CONTACT_FIELD_LISTS'
+  | 'MCP_INTEGRATIONS';
 
 interface StiHubAdminRbacPanelProps {
   rbacState: StiHubRbacState | null;
@@ -1103,6 +1106,11 @@ export default function StiHubAdminRbacPanel({
             label: 'Segurança',
             icon: Globe,
           },
+          {
+            id: 'MCP_INTEGRATIONS' as const,
+            label: 'MCP e chaves de API',
+            icon: Plug,
+          },
         ].map((tab) => {
           const Icon = tab.icon;
           const active = subView === tab.id;
@@ -1578,6 +1586,10 @@ export default function StiHubAdminRbacPanel({
       {/* ====================================================================
           SUB-VIEW 4: CORPORATE SECURITY MFA, ROUTE PROTECTION & SUBDOMAIN
       ==================================================================== */}
+      {subView === 'MCP_INTEGRATIONS' && (
+        <McpIntegrationsPanel users={rbacState?.users || []} activeUser={activeUser} onShowToast={onShowToast} />
+      )}
+
       {subView === 'SUBDOMAIN_SECURITY' && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 text-xs">
           <div className="lg:col-span-7 bg-white rounded-xl border border-slate-200 p-5 shadow-xs space-y-4">

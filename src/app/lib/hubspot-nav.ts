@@ -1183,6 +1183,16 @@ export const SETTINGS_NAV_ITEMS: SettingsNavItem[] = [
     keywords: ['spf', 'dkim', 'dmarc', 'domínio', 'subdomínio'],
   },
   {
+    id: 'account-mcp',
+    label: 'MCP e chaves de API',
+    group: 'CONTA',
+    groupLabel: 'Gerenciamento de conta',
+    adminSubView: 'MCP_INTEGRATIONS',
+    requiresAdmin: true,
+    screenKey: 'settings:MCP_INTEGRATIONS',
+    keywords: ['mcp', 'api', 'chave', 'token', 'claude', 'chatgpt', 'conector', 'integração'],
+  },
+  {
     id: 'data-properties',
     label: 'Propriedades',
     group: 'DADOS',
@@ -1473,6 +1483,7 @@ export function existingScreenKeys(tree: MenuTreeGroup[]): string[] {
     'settings:DAILY_SYNC_LOGS',
     'settings:MIGRATION_CHECKLIST',
     'settings:SUBDOMAIN_SECURITY',
+    'settings:MCP_INTEGRATIONS',
   ]);
   for (const group of tree) {
     if (group.id === 'CONFIGURACOES') {
