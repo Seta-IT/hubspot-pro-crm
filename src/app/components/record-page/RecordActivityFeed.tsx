@@ -1,16 +1,89 @@
 'use client';
 // ============================================================================
 // STI-hub — linha do tempo de atividades das páginas de registro (contato e empresa).
-// Uma implementação só: sub-abas (Todas, Observações, E-mails, Chamadas, Tarefas,
-// Reuniões), busca, filtros de tipo e data, "Recolher tudo", "Vencido" e grupos por mês.
+// Uma implementação só (contato, empresa e negócio): sub-abas (Todas, Observações, E-mails,
+// Chamadas, Tarefas, Reuniões), busca, filtros de tipo e data, "Recolher tudo", "Vencido",
+// grupos por mês e o círculo para concluir a tarefa direto na linha do tempo (como no HubSpot).
 // Regras puras em lib/contact-record.ts (toActivityItems / buildActivityTimeline).
 // ============================================================================
 import React, { useMemo, useState } from 'react';
-import { Search } from 'lucide-react';
+import { Check, Search } from 'lucide-react';
 import { ACTIVITY_TABS, buildActivityTimeline, type ActivityDateRange, type ActivityItem, type ActivityTab } from '../../lib/contact-record';
 import { formatDateTimeBR } from '../ui-helpers';
 
-export function RecordActivityItemCard({ it, collapsed = false, testIdPrefix }: { it: ActivityItem; collapsed?: boolean; testIdPrefix: string }) {
+/** Marca (true) ou desmarca (false) a tarefa como concluída. Erros já devem ter virado aviso. */
+export type ToggleTaskHandler = (taskId: string, done: boolean) => Promise<void>;
+
+/**
+ * Concluir = POST /api/tasks/:id/complete (grava completedAt e o evento "Tarefa concluída");
+ * reabrir = PATCH /api/tasks/:id { status: NOT_STARTED }. Mesmas rotas da fila de Tarefas.
+ */
+export async function requestTaskToggle(
+  fetcher: typeof fetch,
+  taskId: string,
+  done: boolean
+): Promise<{ ok: true } | { ok: false; error: string }> {
+  const id = encodeURIComponent(taskId);
+  const res = await fetcher(done ? `/api/tasks/${id}/complete` : `/api/tasks/${id}`, {
+    method: done ? 'POST' : 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(done ? {} : { status: 'NOT_STARTED' }),
+  });
+  if (res.ok) return { ok: true };
+  const json = (await res.json().catch(() => ({}))) as { error?: string };
+  return { ok: false, error: json.error || (done ? 'Não foi possível concluir a tarefa.' : 'Não foi possível reabrir a tarefa.') };
+}
+
+function TaskCheck({ it, onToggleTask, testIdPrefix }: { it: ActivityItem; onToggleTask: ToggleTaskHandler; testIdPrefix: string }) {
+  const [pending, setPending] = useState<boolean | null>(null);
+  const done = pending ?? Boolean(it.done);
+  const label = done ? 'Marcar como não concluída' : 'Marcar como concluída';
+  return (
+    <button
+      type="button"
+      role="checkbox"
+      aria-checked={done}
+      aria-label={label}
+      title={label}
+      disabled={pending !== null}
+      onClick={async () => {
+        const next = !done;
+        setPending(next);
+        try {
+          await onToggleTask(it.taskId!, next);
+        } catch {
+          /* o aviso fica com quem chamou; o círculo volta ao estado salvo */
+        } finally {
+          setPending(null);
+        }
+      }}
+      className={`group mt-0.5 w-4 h-4 shrink-0 rounded-full border flex items-center justify-center cursor-pointer transition-colors disabled:cursor-wait ${
+        done
+          ? 'bg-emerald-600 border-emerald-600 text-white'
+          : it.overdue
+            ? 'border-rose-400 text-rose-400 hover:bg-rose-50'
+            : 'border-slate-400 text-slate-400 hover:bg-slate-50'
+      }`}
+      data-testid={`${testIdPrefix}-task-check`}
+      data-done={done ? '1' : '0'}
+    >
+      <Check className={`w-2.5 h-2.5 ${done ? '' : 'opacity-0 group-hover:opacity-100'}`} strokeWidth={3} />
+    </button>
+  );
+}
+
+export function RecordActivityItemCard({
+  it,
+  collapsed = false,
+  testIdPrefix,
+  onToggleTask,
+}: {
+  it: ActivityItem;
+  collapsed?: boolean;
+  testIdPrefix: string;
+  onToggleTask?: ToggleTaskHandler;
+}) {
+  const check = it.taskId && onToggleTask ? <TaskCheck it={it} onToggleTask={onToggleTask} testIdPrefix={testIdPrefix} /> : null;
   return (
     <div className={`rounded-lg border bg-white p-3 ${it.overdue ? 'border-rose-200' : 'border-slate-200'}`} data-testid={`${testIdPrefix}-activity-item`} data-kind={it.kind}>
       <div className="flex items-start justify-between gap-2">
@@ -19,7 +92,10 @@ export function RecordActivityItemCard({ it, collapsed = false, testIdPrefix }: 
             {ACTIVITY_TABS.find((t) => t.id === it.kind)?.label.replace('Todas as atividades', '') || it.sourceType}
             {it.meta ? ` · ${it.meta}` : ''}
           </div>
-          <div className="text-xs font-semibold text-slate-900">{it.title}</div>
+          <div className="flex items-start gap-2">
+            {check}
+            <div className={`text-xs font-semibold ${it.done ? 'text-slate-500 line-through' : 'text-slate-900'}`}>{it.title}</div>
+          </div>
           {!collapsed && it.body ? <p className="text-xs text-slate-600 mt-1 whitespace-pre-line">{it.body}</p> : null}
           {!collapsed && it.actor ? <div className="text-[10px] font-semibold text-slate-400 mt-1">{it.actor}</div> : null}
         </div>
@@ -30,13 +106,38 @@ export function RecordActivityItemCard({ it, collapsed = false, testIdPrefix }: 
 }
 
 /** Últimas N atividades (Visão geral). */
-export function RecordRecentActivities({ items, now, limit = 3, testIdPrefix }: { items: ActivityItem[]; now?: Date; limit?: number; testIdPrefix: string }) {
+export function RecordRecentActivities({
+  items,
+  now,
+  limit = 3,
+  testIdPrefix,
+  onToggleTask,
+}: {
+  items: ActivityItem[];
+  now?: Date;
+  limit?: number;
+  testIdPrefix: string;
+  onToggleTask?: ToggleTaskHandler;
+}) {
   const recent = useMemo(() => buildActivityTimeline(items, { now }).groups.flatMap((g) => g.items).slice(0, limit), [items, now, limit]);
   if (!items.length) return <p className="text-xs font-semibold text-slate-500">Nenhuma atividade registrada.</p>;
-  return <>{recent.map((it) => <RecordActivityItemCard key={it.id} it={it} testIdPrefix={testIdPrefix} />)}</>;
+  return <>{recent.map((it) => <RecordActivityItemCard key={it.id} it={it} testIdPrefix={testIdPrefix} onToggleTask={onToggleTask} />)}</>;
 }
 
-export default function RecordActivityFeed({ items, now, testIdPrefix }: { items: ActivityItem[]; now?: Date; testIdPrefix: string }) {
+export default function RecordActivityFeed({
+  items,
+  now,
+  testIdPrefix,
+  onToggleTask,
+  toolbar,
+}: {
+  items: ActivityItem[];
+  now?: Date;
+  testIdPrefix: string;
+  onToggleTask?: ToggleTaskHandler;
+  /** Ações extras abaixo dos filtros (ex.: Registrar e-mail no negócio). */
+  toolbar?: React.ReactNode;
+}) {
   const [activityTab, setActivityTab] = useState<ActivityTab>('ALL');
   const [activityType, setActivityType] = useState<ActivityTab>('ALL');
   const [activityRange, setActivityRange] = useState<ActivityDateRange>('ANY');
@@ -46,7 +147,7 @@ export default function RecordActivityFeed({ items, now, testIdPrefix }: { items
     () => buildActivityTimeline(items, { tab: activityTab, type: activityType, search: activitySearch, range: activityRange, now }),
     [items, activityTab, activityType, activitySearch, activityRange, now]
   );
-  const renderItem = (it: ActivityItem) => <RecordActivityItemCard key={it.id} it={it} collapsed={collapsed} testIdPrefix={testIdPrefix} />;
+  const renderItem = (it: ActivityItem) => <RecordActivityItemCard key={it.id} it={it} collapsed={collapsed} testIdPrefix={testIdPrefix} onToggleTask={onToggleTask} />;
 
   return (
     <div className="p-3 space-y-3" data-testid={`${testIdPrefix}-record-activities`}>
@@ -110,6 +211,7 @@ export default function RecordActivityFeed({ items, now, testIdPrefix }: { items
           {collapsed ? 'Expandir tudo' : 'Recolher tudo'}
         </button>
       </div>
+      {toolbar}
       {timeline.total === 0 ? (
         <p className="text-xs font-semibold text-slate-500">Nenhuma atividade neste filtro.</p>
       ) : (
