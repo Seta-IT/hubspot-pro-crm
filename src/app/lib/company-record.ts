@@ -10,6 +10,7 @@ import { readAssocIds } from './association-panel';
 import { companyDomainHref, companyPhoneRaw, contactDisplayName } from './assoc-record-card';
 import { sanitizeContactRecordId } from './contact-record';
 import { ASSISTENTE_PERGUNTAR_EVENT } from './assistente-chat-texto';
+import { getCompanyBase, parseCompanyBaseFilter, type CompanyBase, type CompanyBaseFilter } from '../../modules/crm-base/company-base';
 
 // ----------------------------------------------------------------------------
 // Rota
@@ -179,6 +180,8 @@ export interface CompanyListQuery {
   industry: string;
   state: string;
   icp: string;
+  /** Base principal (ligada ao ERP) / secundária / todas (15/12/2026). */
+  base: CompanyBaseFilter;
   sort: CompanyListSort;
   dir: 'asc' | 'desc';
   page: number;
@@ -215,6 +218,7 @@ export function parseCompanyListQuery(raw: Record<string, string | undefined>): 
     industry: cleanToken(raw.industry),
     state: cleanToken(raw.state, 40),
     icp,
+    base: parseCompanyBaseFilter(raw.base),
     sort,
     dir,
     page,
@@ -266,6 +270,8 @@ export interface CompanyListRow {
   state: string;
   createdAt: string | null;
   lastActivityAt: string | null;
+  /** Base principal (ligada ao ERP) ou secundária; sempre preenchida pelo servidor. */
+  base?: CompanyBase;
 }
 
 export interface CompanyListFacets {
@@ -376,6 +382,7 @@ export function buildCompanyListPage<C extends CompanyFieldLike>(input: {
       state: String(c.state || ''),
       createdAt: c.createdAt || null,
       lastActivityAt: c.lastActivityAt || null,
+      base: getCompanyBase(c as unknown as { id: string; cnpj?: string | null; customProperties?: Record<string, unknown> | null }),
     };
   };
 
@@ -412,6 +419,7 @@ export function buildCompanyListPage<C extends CompanyFieldLike>(input: {
     if (query.icp === 'TARGET' && !r.icpLabel.includes('Conta alvo')) return false;
     if (query.icp === 'NONE' && r.icpTier) return false;
     if (query.icp && query.icp.startsWith('TIER_') && r.icpTier !== query.icp) return false;
+    if (query.base && query.base !== 'TODAS' && r.base !== query.base) return false;
     if (!inRange(r.createdAt, query.created, now)) return false;
     if (!inRange(r.lastActivityAt, query.activity, now)) return false;
     if (q) {

@@ -1,4 +1,5 @@
 import type { Company } from '../../db/types';
+import { matchesCompanyBaseFilter, type CompanyBaseFilter } from '../../modules/crm-base/company-base';
 
 const fold = (v: string) =>
   String(v || '')
@@ -17,8 +18,16 @@ export function companyTradeName(c: Company): string {
  * Busca de clientes cadastrados (mesma fonte e regra do orcamento): nome, nome fantasia ou
  * CNPJ/CPF (com ou sem pontuacao). Sem texto => os primeiros da lista.
  */
-export function filterCompaniesForPicker(companies: Company[], query: string, max = 10): Company[] {
-  const pool = (companies || []).filter((c) => c && c.id && String(c.name || '').trim());
+export function filterCompaniesForPicker(
+  companies: Company[],
+  query: string,
+  max = 10,
+  /** Base principal (ligada ao ERP) / secundária / todas (padrão: todas, comportamento anterior). */
+  base: CompanyBaseFilter = 'TODAS'
+): Company[] {
+  const pool = (companies || []).filter(
+    (c) => c && c.id && String(c.name || '').trim() && matchesCompanyBaseFilter(c, base)
+  );
   const q = fold(query);
   if (!q) return pool.slice(0, max);
   const qDigits = q.replace(/\D+/g, '');

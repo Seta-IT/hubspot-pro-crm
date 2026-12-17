@@ -11,6 +11,17 @@ import { CrmApiRouter } from '../src/api/router';
 import { evaluateServiceBearerAtEdge, hashServiceToken, SALES_AGENT_ACTOR_NAME, SALES_AGENT_TOKEN_ENV } from '../src/app/lib/service-account';
 import { checkSalesAgentDiscount, checkSalesAgentProposalScope, checkSalesAgentStatusChange, sanitizeSalesAgentProposalPatch, salesAgentEditWarnings } from '../src/modules/erp/sales-agent-proposal-edit';
 
+// Isola GC_PROPOSAL_EXPORT_ENABLED: o teste afirma 'exportacao GC desligada' mesmo se o ambiente tiver a chave.
+async function withGcExportOff<T>(fn: () => Promise<T> | T): Promise<T> {
+  const prev = process.env.GC_PROPOSAL_EXPORT_ENABLED;
+  delete process.env.GC_PROPOSAL_EXPORT_ENABLED;
+  try {
+    return await fn();
+  } finally {
+    if (prev === undefined) delete process.env.GC_PROPOSAL_EXPORT_ENABLED;
+    else process.env.GC_PROPOSAL_EXPORT_ENABLED = prev;
+  }
+}
 const TOKEN = 'stihub_svc_' + randomBytes(32).toString('base64url');
 const sha = (t: string) => createHash('sha256').update(t).digest('hex');
 function withEnv<T>(value: string | undefined, fn: () => Promise<T> | T): Promise<T> {
@@ -147,7 +158,7 @@ describe('edita proposta: escopo (propria + GestaoClick) e auditoria', () => {
 
 describe('situacao e aprovacao: mesmo servico da tela', () => {
   it('aprova com justificativa: APROVADA, log SVC_STATUS com anterior/novo, versao registra, e NAO cria contrato/OS/fatura', async () => {
-    await withEnv(sha(TOKEN), async () => {
+    await withGcExportOff(() => withEnv(sha(TOKEN), async () => {
       const repo = createInMemoryRepository();
       const router = new CrmApiRouter(repo);
       const p = await criada(router);
@@ -166,7 +177,7 @@ describe('situacao e aprovacao: mesmo servico da tela', () => {
       assert.ok(st.actorEmail.endsWith('@servico.sti-hub'));
       const mesmo = logs(repo, 'PROPOSAL_STATUS_CHANGE');
       assert.ok(mesmo.every((l) => l.actorName !== 'Sem sessao'), 'auditoria da tela usa a identidade da conta');
-    });
+    }));
   });
 
   it('aprovar sem justificativa (mesma regra da tela) => 4xx e nada muda; outras mudanças: ENVIADA, EM_NEGOCIACAO, RECUSADA', async () => {

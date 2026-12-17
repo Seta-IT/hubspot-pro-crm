@@ -44,6 +44,8 @@ export interface Actor {
   canSee: (contactId: string) => boolean;
   /** Fase 6: escopo por empresa (algum contato/negocio da empresa e do usuario). */
   canSeeCompany: (companyId: string) => boolean;
+  /** Painel do CRM: negócio no escopo (dono do negócio). */
+  canSeeDeal: (dealId: string) => boolean;
   isAdmin: boolean;
 }
 
@@ -74,6 +76,7 @@ export function resolveActor(repo: CrmRepository, query: Query, ctx: { trustedIn
     erpAllowed: isAdmin || modules.erp === true,
     canSee: (contactId: string) => canSeeRecordInScope(repo, actor, { contactId }),
     canSeeCompany: (companyId: string) => canSeeRecordInScope(repo, actor, { companyId }),
+    canSeeDeal: (dealId: string) => canSeeRecordInScope(repo, actor, { dealId }),
     isAdmin,
   };
 }

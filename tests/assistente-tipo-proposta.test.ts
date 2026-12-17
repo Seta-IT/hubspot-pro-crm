@@ -111,7 +111,7 @@ describe('assistente — proposta nova pergunta o tipo primeiro', () => {
 describe('assistente — depois do tipo, os campos certos de cada tipo', () => {
   const resposta = (r: string) => fluxoNovaProposta([u('pode gerar uma proposta?'), a(PERGUNTA_TIPO_PROPOSTA), u(r)], ALL) || '';
 
-  it('locação: prazo em meses, mensalidade, setup/ativação separado, índice de reajuste, pagamento', () => {
+  it('locação: prazo em meses, mensalidade, setup/ativação separado, índice de reajuste, frete, prazo de entrega, pagamento', () => {
     for (const r of ['4', 'locação', 'Locação', 'aluguel']) {
       const t = resposta(r);
       assert.match(t, /^Proposta de Locação\. Me passe:/, r);
@@ -120,7 +120,10 @@ describe('assistente — depois do tipo, os campos certos de cada tipo', () => {
       assert.match(t, /Setup \/ ativação: valor único, cobrado à parte da mensalidade/);
       assert.match(t, /Índice de reajuste: IPCA, IGP-M, IST \(Anatel\) ou fixo/);
       assert.match(t, /Forma de pagamento: Boleto, Pix ou Ted \/ Transferência/);
-      assert.doesNotMatch(t, /Frete|cart[aã]o/i);
+      // 16/12/2026: frete e prazo de entrega também na locação (confirmados antes do rascunho).
+      assert.match(t, /Frete: valor \(ou "incluso" \/ "a definir"\)/);
+      assert.match(t, /Prazo de entrega/);
+      assert.doesNotMatch(t, /cart[aã]o/i);
     }
   });
 
@@ -211,10 +214,10 @@ describe('assistente — ferramenta de criação exige o tipo', () => {
     const { api, calls } = fakeApi();
     const l = llm({
       name: 'criar_rascunho_proposta',
-      args: { cliente: 'Alfa', tipo_proposta: 'Locação', prazo_meses: '36', itens: [{ descricao: 'Servidor Dell R640', quantidade: '3', valor_unitario: '1.500,00' }], setup: '800,00', indice_reajuste: 'igpm', forma_pagamento: 'Pix' },
+      args: { cliente: 'Alfa', tipo_proposta: 'Locação', prazo_meses: '36', itens: [{ descricao: 'Servidor Dell R640', quantidade: '3', valor_unitario: '1.500,00' }], setup: '800,00', indice_reajuste: 'igpm', forma_pagamento: 'Pix', frete: '200', prazo_entrega: '15 dias úteis' },
     });
     const d = deps({ api, llm: l });
-    const r = await handleChat({ mensagens: [u('gere uma proposta de locação de 36 meses para a Alfa de 3 servidores Dell R640 a 1.500,00 por mês, setup 800,00, IGP-M, pix')] }, d);
+    const r = await handleChat({ mensagens: [u('gere uma proposta de locação de 36 meses para a Alfa de 3 servidores Dell R640 a 1.500,00 por mês, setup 800,00, IGP-M, pix, frete 200, entrega em 15 dias úteis')] }, d);
     assert.equal(r.body.tipo, 'proposta');
     const card = r.body.proposta as any;
     const linhas = card.linhas.join('\n');
@@ -224,6 +227,8 @@ describe('assistente — ferramenta de criação exige o tipo', () => {
     assert.match(linhas, /Setup \/ ativação: R\$\s?800,00 \(pagamento único, à parte da mensalidade\)/);
     assert.match(linhas, /Índice de reajuste: IGP-M/);
     assert.match(linhas, /Forma de pagamento: Pix/);
+    assert.match(linhas, /Frete: R\$\s?200,00/);
+    assert.match(linhas, /Prazo de entrega: 15 dias úteis/);
     assert.equal(calls.filter((c) => c.method === 'POST').length, 0, 'nada grava antes do Confirmar');
     const ok = await handleExecute({ token: card.token, confirmar: true }, d);
     assert.equal(ok.body.ok, true);

@@ -116,12 +116,21 @@ describe('t173u — resposta numerada continua a proposta (slot-filling)', () =>
     assert.equal(c.fluxo?.tipo, 'produtos');
 
     const r2 = await c.diz('switch cisco c3850');
-    // Um único 3850 no cadastro: escolhido direto, sem acessórios neste recorte => cartão.
-    assert.equal(r2.tipo, 'proposta', JSON.stringify(r2));
+    // Um único 3850 no cadastro: escolhido direto, sem acessórios neste recorte. Antes do cartão,
+    // confirma frete e prazo de entrega (16/12/2026).
+    assert.equal(r2.tipo, 'texto', JSON.stringify(r2));
+    assert.match(r2.texto, /Antes de montar o rascunho, confirme:\n1\. Valor do frete.*\n2\. Prazo de entrega/);
+    assert.deepEqual(c.fluxo?.pergunta, ['frete', 'prazo']);
 
+    // A resposta numerada antiga ainda vale: frete incluso e Boleto anotados; falta só o prazo.
     const r3 = await c.diz('1 Venda\n1 C3850\n3 incluso\n4 ok\n5 Boleto');
-    assert.equal(r3.tipo, 'proposta', JSON.stringify(r3));
-    const linhas: string[] = r3.proposta.linhas;
+    assert.equal(r3.tipo, 'texto', JSON.stringify(r3));
+    assert.match(r3.texto, /frete incluso/);
+    assert.match(r3.texto, /confirme o prazo de entrega/);
+    assert.deepEqual(c.fluxo?.pergunta, ['prazo']);
+    const r4 = await c.diz('ok');
+    assert.equal(r4.tipo, 'proposta', JSON.stringify(r4));
+    const linhas: string[] = r4.proposta.linhas;
     assert.ok(linhas.some((l) => l.startsWith('Tipo: Produtos')), linhas.join('\n'));
     assert.ok(linhas.some((l) => /^Cliente: FOXCONN BRASIL/.test(l)));
     assert.ok(linhas.some((l) => /^1 x WS-C3850-48P-S .* a R\$\s?3\.596,52$/.test(l)), linhas.join('\n'));
@@ -133,7 +142,7 @@ describe('t173u — resposta numerada continua a proposta (slot-filling)', () =>
     assert.ok(!calls.some((x) => x.method === 'POST'), 'nada gravado antes do Confirmar');
 
     // Confirmar grava a proposta de Produtos com o código do cadastro, frete incluso e Boleto.
-    const ex = await handleExecute({ token: r3.proposta.token, confirmar: true }, d);
+    const ex = await handleExecute({ token: r4.proposta.token, confirmar: true }, d);
     assert.equal(ex.status, 200);
     const post = calls.find((x) => x.method === 'POST' && x.path === '/api/erp/proposals');
     const body = post?.body as any;
@@ -161,10 +170,15 @@ describe('t173u — resposta numerada continua a proposta (slot-filling)', () =>
     assert.equal(c.fluxo?.forma, 'boleto');
     const r4 = await c.diz('Modelo: WS-C3850-48P-S', { tipo: 'modelo', codigo: 'WS-C3850-48P-S' });
     assert.equal(r4.tipo, 'sugestao_acessorios');
-    const r5 = await c.diz('Sem acessórios', { tipo: 'acessorios', itens: [] });
+    const r5a = await c.diz('Sem acessórios', { tipo: 'acessorios', itens: [] });
+    // Frete já veio (incluso): pergunta só o prazo de entrega.
+    assert.equal(r5a.tipo, 'texto');
+    assert.match(r5a.texto, /confirme o prazo de entrega/);
+    const r5 = await c.diz('10 dias');
     assert.equal(r5.tipo, 'proposta');
     assert.ok(r5.proposta.linhas.includes('Frete: incluso (sem cobrança à parte)'));
     assert.ok(r5.proposta.linhas.includes('Forma de pagamento: Boleto'));
+    assert.ok(r5.proposta.linhas.includes('Prazo de entrega: 10 dias úteis após o aceite'), r5.proposta.linhas.join('\n'));
     assert.equal(d.llm.calls, 0);
   });
 
@@ -251,8 +265,13 @@ describe('t171u — modelos do cadastro e acessórios compatíveis', () => {
     ] });
     assert.equal(r4.tipo, 'escolha_cliente' === r4.tipo ? 'escolha_cliente' : 'texto');
     assert.match(r4.texto, /Para qual cliente/);
-    const r5 = await c.diz('Foxconn');
-    assert.equal(r5.tipo, 'proposta');
+    const r5a = await c.diz('Foxconn');
+    assert.equal(r5a.tipo, 'texto');
+    assert.match(r5a.texto, /Antes de montar o rascunho, confirme/);
+    const r5 = await c.diz('1 frete 250\n2 imediato');
+    assert.equal(r5.tipo, 'proposta', JSON.stringify(r5));
+    assert.ok(r5.proposta.linhas.some((l: string) => /^Frete: R\$\s?250,00$/.test(l)));
+    assert.ok(r5.proposta.linhas.includes('Prazo de entrega: Imediato (pronta entrega)'));
     const linhas: string[] = r5.proposta.linhas;
     assert.ok(linhas.some((l) => l.startsWith('1 x WS-C3850-48P-S')));
     assert.ok(linhas.some((l) => l.startsWith('2 x PWR-C1-1100WAC')));
@@ -302,11 +321,16 @@ describe('t172u — tipo inferido, quantidade, valor do cadastro e padrões', ()
     const { api } = fakeApi(CATALOGO_UM_3850);
     const d = deps(api);
     const c = conversa(d);
-    const r = await c.diz('gere uma proposta de venda de 2 switch c3850 para a Foxconn');
+    const r0 = await c.diz('gere uma proposta de venda de 2 switch c3850 para a Foxconn');
+    assert.equal(r0.tipo, 'texto', JSON.stringify(r0));
+    assert.match(r0.texto, /Antes de montar o rascunho, confirme/);
+    // "ok" mantém o padrão dos dois pontos (frete a definir, entrega conforme disponibilidade).
+    const r = await c.diz('ok');
     assert.equal(r.tipo, 'proposta', JSON.stringify(r));
     const linhas: string[] = r.proposta.linhas;
     assert.ok(linhas.some((l) => /^2 x WS-C3850-48P-S .* a R\$\s?3\.596,52$/.test(l)), linhas.join('\n'));
-    assert.ok(linhas.includes('Frete: a definir (padrão; ajuste se precisar)'));
+    assert.ok(linhas.includes('Frete: a definir (confirmado)'), linhas.join('\n'));
+    assert.ok(linhas.includes('Prazo de entrega: conforme disponibilidade (confirmado)'));
     assert.ok(linhas.some((l) => l.startsWith('Forma de pagamento: Boleto (padrão')));
     // Ajuste sem recomeçar: "pix e frete 150".
     const r2 = await c.diz('pix e frete 150');

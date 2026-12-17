@@ -51,8 +51,7 @@ import {
   enrichmentFeedbackMessage,
   mergeContactDetailWithListed,
   toActivityItems,
-  type ActivityItem,
-} from '../../lib/contact-record';
+  type ActivityItem, type HubSpotHistoryLike } from '../../lib/contact-record';
 import RecordActivityFeed, { RecordRecentActivities } from '../record-page/RecordActivityFeed';
 import { getBuyingRoleBadge, getLifecycleBadge } from '../ui-helpers';
 import {
@@ -193,6 +192,19 @@ export default function ContactRecordPage(props: ContactRecordPageProps) {
     const r = await mailboxApi<TimelineEmailView[]>(`/timeline?contactId=${encodeURIComponent(contactId)}`);
     if (r.ok) setEmails(r.data || []);
   }, [contactId]);
+  const [hubspotHistory, setHubspotHistory] = useState<HubSpotHistoryLike[]>([]);
+  const loadHubspotHistory = useCallback(async () => {
+    try {
+      const r = await fetch(`/api/hubspot-history?contactId=${encodeURIComponent(contactId)}`, { cache: 'no-store' });
+      const j = r.ok ? await r.json() : null;
+      setHubspotHistory(Array.isArray(j?.data) ? j.data : []);
+    } catch {
+      setHubspotHistory([]);
+    }
+  }, [contactId]);
+  useEffect(() => {
+    void loadHubspotHistory();
+  }, [loadHubspotHistory]);
 
   useEffect(() => {
     if (initialData) return;
@@ -228,8 +240,8 @@ export default function ContactRecordPage(props: ContactRecordPageProps) {
   }, [load, listed]);
 
   const activityItems: ActivityItem[] = useMemo(
-    () => (data ? toActivityItems({ timeline: data.timeline, tasks: data.tasks, emails, now }) : []),
-    [data, emails, now]
+    () => (data ? toActivityItems({ timeline: data.timeline, tasks: data.tasks, emails, history: hubspotHistory, now }) : []),
+    [data, emails, now, hubspotHistory]
   );
 
   if (load.state === 'loading') {

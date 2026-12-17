@@ -68,6 +68,8 @@ import { copySignedProposalLink } from '../lib/proposal-link-client';
 import { CrmEmailComposerModal } from './email/CrmRecordEmailSection';
 import type { EnrichedDeal } from './DealsKanbanTab';
 import DealInlineProperty from './DealInlineProperty';
+import { findProperty, propertyDisplay, propertyRawValue, selectOptions, useCrmProperties } from '../lib/crm-properties-client';
+import { resolveOptionValue } from '../../modules/properties/property-definitions';
 import { canEditDealAsOwner, DEAL_NOT_OWNER_HINT, DEAL_NOT_OWNER_MESSAGE, type DealEditActor } from '../lib/deal-owner-edit';
 import {
   buildDealFieldPatch,
@@ -192,6 +194,8 @@ const CANONICAL_CUSTOM_KEYS = new Set([
   'acquisitionChannel',
   'canal_de_aquisicao',
   'canal_aquisicao',
+  'deal_lost_reason',
+  'deal_won_reason',
   'last_meeting_scheduled',
   'data_da_ultima_reuniao_agendada',
   'hs_last_meeting_date',
@@ -345,6 +349,7 @@ export default function DealRecordDrawer({
   canViewCompanies = false,
   canViewDeals = false,
 }: DealRecordDrawerProps) {
+  const dealPropDefs = useCrmProperties('DEAL');
   const [centerTab, setCenterTab] = useState<'OVERVIEW' | 'ACTIVITIES' | 'FLOW' | 'CHAT'>('ACTIVITIES');
   const [activityFilter, setActivityFilter] = useState<'ALL' | 'NOTE' | 'EMAIL' | 'CALL' | 'TASK' | 'MEETING'>('ALL');
   const [activitySearch, setActivitySearch] = useState('');
@@ -506,7 +511,21 @@ export default function DealRecordDrawer({
     : customExtra.slice(0, ABOUT_PREVIEW_LIMIT);
   const aboutHasMore = customExtra.length > ABOUT_PREVIEW_LIMIT && !showAllAbout;
 
-  const solutionValue = dash(firstProp(deal, ['solutionTag', 'solucao', 'solução']));
+  // Paridade HubSpot (16/12): Solução, Canal e motivos são listas com o valor interno do HubSpot.
+  const solucaoDef = findProperty(dealPropDefs, 'solucao');
+  const canalDef = findProperty(dealPropDefs, 'canal_de_aquisicao');
+  const lostDef = findProperty(dealPropDefs, 'deal_lost_reason');
+  const wonDef = findProperty(dealPropDefs, 'deal_won_reason');
+  const solucaoRaw = propertyRawValue(solucaoDef, 'solucao', deal.customProperties) ?? firstProp(deal, ['solutionTag', 'solucao', 'solução']);
+  const canalRaw = propertyRawValue(canalDef, 'canal_de_aquisicao', deal.customProperties) ?? firstProp(deal, ['acquisitionChannel', 'canal_de_aquisicao', 'canal_aquisicao']);
+  const lostOptRaw = propertyRawValue(lostDef, 'deal_lost_reason', deal.customProperties);
+  const wonOptRaw = propertyRawValue(wonDef, 'deal_won_reason', deal.customProperties);
+  const enumEditValue = (def: typeof solucaoDef, raw: unknown) => {
+    if (raw === undefined || raw === null || raw === '') return '';
+    const s = String(raw).split(';')[0];
+    return (def && resolveOptionValue(def, s)) || '';
+  };
+  const solutionValue = dash(propertyDisplay(solucaoDef, solucaoRaw) || undefined);
   const solutionEditTags: string[] = [];
   const solutionOnlyRaw = firstProp(deal, ['solutionTag', 'solucao', 'solução']);
   if (Array.isArray(solutionOnlyRaw)) {
@@ -1305,19 +1324,34 @@ export default function DealRecordDrawer({
                     fieldKey="solution"
                     label="Solução"
                     displayValue={solutionValue}
-                    editValue={solutionValue === '--' ? '' : solutionEditTags.join(', ')}
-                    tags={solutionEditTags.length ? solutionEditTags : undefined}
+                    editValue={enumEditValue(solucaoDef, solucaoRaw)}
+                    kind={solucaoDef ? 'select' : 'text'}
+                    options={[{ value: '', label: '—' }, ...selectOptions(solucaoDef, enumEditValue(solucaoDef, solucaoRaw))]}
                     readOnly={!canEditRecord}
                     onSave={(raw) => saveDealField('solution', raw)}
                   />
                   <DealInlineProperty
                     fieldKey="acquisition"
                     label="Canal de Aquisição"
-                    displayValue={dash(firstProp(deal, ['acquisitionChannel', 'canal_de_aquisicao', 'canal_aquisicao']))}
-                    editValue={dash(firstProp(deal, ['acquisitionChannel', 'canal_de_aquisicao', 'canal_aquisicao'])) === '--' ? '' : String(firstProp(deal, ['acquisitionChannel', 'canal_de_aquisicao', 'canal_aquisicao']) || '')}
+                    displayValue={dash(propertyDisplay(canalDef, canalRaw) || undefined)}
+                    editValue={enumEditValue(canalDef, canalRaw)}
+                    kind={canalDef ? 'select' : 'text'}
+                    options={[{ value: '', label: '—' }, ...selectOptions(canalDef, enumEditValue(canalDef, canalRaw))]}
                     readOnly={!canEditRecord}
                     onSave={(raw) => saveDealField('acquisition', raw)}
                   />
+                  {shouldShowWonReason(currentStage) && wonDef && (
+                    <DealInlineProperty
+                      fieldKey="won_reason_option"
+                      label="Motivo do ganho"
+                      displayValue={dash(propertyDisplay(wonDef, wonOptRaw) || undefined)}
+                      editValue={enumEditValue(wonDef, wonOptRaw)}
+                      kind="select"
+                      options={[{ value: '', label: '—' }, ...selectOptions(wonDef, enumEditValue(wonDef, wonOptRaw))]}
+                      readOnly={!canEditRecord}
+                      onSave={(raw) => saveDealField('wonReasonOption', raw)}
+                    />
+                  )}
                   {shouldShowWonReason(currentStage) && (
                     <DealInlineProperty
                       fieldKey="won_reason"
@@ -1327,6 +1361,18 @@ export default function DealRecordDrawer({
                       kind="textarea"
                       readOnly={!canEditRecord}
                       onSave={(raw) => saveDealField('wonReason', raw)}
+                    />
+                  )}
+                  {shouldShowLostReason(currentStage) && lostDef && (
+                    <DealInlineProperty
+                      fieldKey="lost_reason_option"
+                      label="Motivo da perda"
+                      displayValue={dash(propertyDisplay(lostDef, lostOptRaw) || undefined)}
+                      editValue={enumEditValue(lostDef, lostOptRaw)}
+                      kind="select"
+                      options={[{ value: '', label: '—' }, ...selectOptions(lostDef, enumEditValue(lostDef, lostOptRaw))]}
+                      readOnly={!canEditRecord}
+                      onSave={(raw) => saveDealField('lostReasonOption', raw)}
                     />
                   )}
                   {shouldShowLostReason(currentStage) && (

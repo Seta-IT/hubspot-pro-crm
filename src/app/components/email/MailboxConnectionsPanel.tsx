@@ -62,8 +62,14 @@ export default function MailboxConnectionsPanel({ compact = false }: { compact?:
 
   const sync = async () => {
     setBusy('sync');
-    const r = await mailboxApi<{ received: number; sent: number }>('/sync', { method: 'POST', body: {} });
-    setNotice(r.ok && r.data ? `Sincronização concluída: ${r.data.received} recebido(s) e ${r.data.sent} enviado(s) registrados.` : r.error);
+    const r = await mailboxApi<{ received: number; sent: number; meetings?: number; calendarNeedsReconnect?: number }>('/sync', { method: 'POST', body: {} });
+    setNotice(
+      r.ok && r.data
+        ? `Sincronização concluída: ${r.data.received} recebido(s) e ${r.data.sent} enviado(s) registrados.` +
+            (typeof r.data.meetings === 'number' ? ` ${r.data.meetings} reunião(ões) da agenda registrada(s).` : '') +
+            (r.data.calendarNeedsReconnect ? ' Para registrar as reuniões da agenda, desconecte e conecte a caixa de novo.' : '')
+        : r.error
+    );
     setBusy(null);
     void load();
   };

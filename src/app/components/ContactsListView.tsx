@@ -25,6 +25,7 @@ import RecordListView from './crm-list/RecordListView';
 import { useCrmListViews } from './crm-list/useCrmListViews';
 import { BulkAssignModal, BulkDeleteModal, BulkEditModal, type BulkEditField } from './crm-list/BulkModals';
 import { crmRecordRequest, downloadTextFile } from './crm-list/bulk-client';
+import AddToListModal from './crm-list/AddToListModal';
 import type { CrmBulkAction, CrmColumnDef, CrmFilterDef } from './crm-list/types';
 
 export type ContactListRow = Contact & { company?: Company | null };
@@ -126,7 +127,7 @@ export default function ContactsListView(props: ContactsListViewProps) {
   const [error, setError] = useState<string | null>(null);
   const [exporting, setExporting] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [modal, setModal] = useState<null | { kind: 'assign' | 'edit' | 'delete'; rows: ContactListRow[]; clear: () => void }>(null);
+  const [modal, setModal] = useState<null | { kind: 'assign' | 'edit' | 'delete' | 'list'; rows: ContactListRow[]; clear: () => void }>(null);
   const [tick, setTick] = useState(0);
   const seq = useRef(0);
   const skipFirst = useRef(Boolean(props.initialRows));
@@ -299,7 +300,7 @@ export default function ContactsListView(props: ContactsListViewProps) {
     list.push(
       { id: 'review-assoc', label: 'Revisar associações', disabled: true, hint: soon },
       { id: 'tasks', label: 'Criar tarefas', disabled: true, hint: soon },
-      { id: 'segment', label: 'Adicionar ao segmento estático', disabled: true, hint: soon },
+      { id: 'segment', label: 'Adicionar à lista estática', onClick: () => setModal({ kind: 'list', rows: sel, clear }) },
       { id: 'workflow', label: 'Inscrever no fluxo de trabalho', disabled: true, hint: soon },
       { id: 'dialer', label: 'Adicionar ao discador', disabled: true, hint: soon, overflow: true },
       {
@@ -359,6 +360,17 @@ export default function ContactsListView(props: ContactsListViewProps) {
       ) : null}
       {modal?.kind === 'edit' ? (
         <BulkEditModal count={modal.rows.length} noun={modal.rows.length === 1 ? 'contato' : 'contatos'} fields={editFields} busy={busy} onClose={() => setModal(null)} onConfirm={(field, value) => void runPatch(modal.rows, { [field]: value || null }, modal.clear)} testId="contacts" />
+      ) : null}
+      {modal?.kind === 'list' ? (
+        <AddToListModal
+          contactIds={modal.rows.map((r) => r.id)}
+          onClose={() => setModal(null)}
+          onDone={(msg) => {
+            onShowToast?.(msg);
+            modal.clear();
+            setModal(null);
+          }}
+        />
       ) : null}
       {modal?.kind === 'delete' && canDelete ? (
         <BulkDeleteModal count={modal.rows.length} noun={modal.rows.length === 1 ? 'contato' : 'contatos'} busy={busy} onClose={() => setModal(null)} onConfirm={() => void runDelete(modal.rows, modal.clear)} testId="contacts" />

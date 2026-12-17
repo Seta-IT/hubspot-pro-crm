@@ -24,6 +24,22 @@ export type LeadStatus =
 
 export type DealStatus = 'OPEN' | 'WON' | 'LOST';
 
+/** Categoria de previsão do negócio (paridade HubSpot: hs_manual_forecast_category). */
+export type DealForecastCategory = 'PIPELINE' | 'BEST_CASE' | 'COMMIT' | 'CLOSED_WON' | 'OMIT';
+
+/** Meta de vendas de um vendedor num mês (Previsão, paridade HubSpot). */
+export interface SalesGoal {
+  id: string;
+  ownerId: string;
+  ownerName?: string;
+  /** Mês AAAA-MM (calendário de Brasília). */
+  month: string;
+  /** Valor da meta em BRL. */
+  value: number;
+  updatedAt: string;
+  updatedBy?: string;
+}
+
 export type DealPriority = 'ALTA' | 'MEDIA' | 'BAIXA';
 
 export type DealBusinessType = 'NEW_BUSINESS' | 'LOCACAO_RECORRENTE' | 'UPSELL_RENOVACAO';
@@ -281,6 +297,8 @@ export interface PipelineStage {
   isWon?: boolean;
   /** Id da etapa no HubSpot (dealstage), para sincronização */
   hubspotStageId?: string;
+  /** Categoria de previsão padrão dos negócios nesta etapa (configuração do pipeline). */
+  forecastCategory?: DealForecastCategory | null;
 }
 
 export interface Pipeline {
@@ -323,6 +341,8 @@ export interface Deal {
   closedAt: string | null;
   lostReason: string | null;
   wonReason?: string | null;
+  /** Categoria de previsão manual; ausente = derivada da etapa/probabilidade. */
+  forecastCategory?: DealForecastCategory | null;
   nextBestAction: NextBestAction | null;
   customProperties: Record<string, unknown>;
   createdAt: string;
@@ -771,6 +791,10 @@ export interface MarketingSegment {
   count: number;
   createdAt: string;
   updatedAt: string;
+  /** Quem criou (e-mail do usuário do STI-hub). Listas estáticas: dono pode renomear/excluir. */
+  createdBy?: string;
+  /** Id da lista de origem no HubSpot, quando importada. */
+  hubspotListId?: string;
 }
 
 export interface MarketingLandingPage {
@@ -2741,6 +2765,10 @@ export interface CrmDatabaseState {
   setaDeskTicketSeqByPrefix?: Record<string, number>;
   setaDeskPipelines?: SetaDeskPipeline[];
   tasks?: CrmTask[];
+  /** Metas de vendas por vendedor e mês (Previsão). */
+  salesGoals?: SalesGoal[];
+  /** Propriedades do CRM editadas pelo administrador (as de fábrica vêm do código). */
+  crmPropertyDefinitions?: import('../modules/properties/property-definitions').CrmPropertyDefinition[];
   /**
    * Lote 1-b: ids apagados por colecao ("contacts", "erp.invoices"...) -> ISO da exclusao.
    * Impede que o journal antigo do navegador (ou o backfill de seed) recrie o registro.
@@ -2748,6 +2776,13 @@ export interface CrmDatabaseState {
   recordTombstones?: Record<string, Record<string, string>>;
   /** Log de auditoria de ações do usuário em contatos/empresas/negócios (criar, editar, excluir, mesclar, reatribuir dono, higienizar). */
   crmRecordAuditLogs?: CrmRecordAuditEntry[];
+  /**
+   * Base principal/secundária (15/12/2026): empresa duplicada arquivada num merge vira alias que
+   * aponta para a principal (getCompanyById resolve o alias). Nunca aparece em listCompanies.
+   */
+  companyAliases?: CrmCompanyAlias[];
+  /** Foto de cada merge de empresas (antes/depois e o que foi movido), base do desfazer. */
+  companyMergeSnapshots?: CrmCompanyMergeSnapshot[];
   emailTemplates?: CrmEmailTemplate[];
   proposalFollowupEnrollments?: ProposalFollowupEnrollment[];
   snippets?: CrmSnippet[];
@@ -2768,8 +2803,10 @@ export type CrmRecordAuditAction =
   | 'UPDATE'
   | 'DELETE'
   | 'MERGE'
+  | 'MERGED_INTO'
   | 'REASSIGN_OWNER'
-  | 'CLEANUP';
+  | 'CLEANUP'
+  | 'UNMERGE';
 
 export interface CrmRecordAuditFieldChange {
   field: string;
@@ -2791,5 +2828,70 @@ export interface CrmRecordAuditEntry {
   details?: string;
   /** Ex.: ids e CNPJ de cada lado num MERGE. */
   metadata?: Record<string, unknown>;
-  source?: 'API' | 'AUTO_CLEAN' | 'SCRIPT';
+  source?: 'API' | 'AUTO_CLEAN' | 'SCRIPT' | 'JOURNAL';
+  /** Rota HTTP que originou a ação (ex.: DELETE /api/contacts/:id, POST /api/state/reconcile). */
+  route?: string | null;
+}
+
+// ============================================================================
+// Base principal x secundária: alias da empresa arquivada e foto do merge (desfazer)
+// ============================================================================
+export type CrmCompanyMergeOrigin = 'ERP' | 'CRM' | 'DATA_HEALTH' | 'AUTO_CLEAN' | 'API';
+
+/** Ids de cada registro reapontado da empresa arquivada para a que ficou. */
+export interface CrmCompanyMergeMoved {
+  contacts: string[];
+  deals: string[];
+  timelineEvents: string[];
+  tickets: string[];
+  tasks: string[];
+  followups: string[];
+  formSubmissions: string[];
+  sequenceEnrollments: string[];
+  proposals: string[];
+  contracts: string[];
+  invoices: string[];
+  salesOrders: string[];
+  serviceOrders: string[];
+  /** Contatos/negócios cuja lista customProperties.associatedCompanyIds foi trocada. */
+  assocContacts: string[];
+  assocDeals: string[];
+}
+
+export interface CrmCompanyAlias {
+  aliasId: string;
+  primaryId: string;
+  mergeId: string;
+  archivedAt: string;
+  name: string;
+  cnpj: string | null;
+}
+
+export interface CrmCompanyMergeSuggestionNote {
+  score: number;
+  band: string | null;
+  note: string;
+}
+
+export interface CrmCompanyMergeSnapshot {
+  id: string;
+  status: 'ACTIVE' | 'UNDONE';
+  mergedAt: string;
+  actorName: string;
+  actorEmail: string | null;
+  origin: CrmCompanyMergeOrigin;
+  keptId: string;
+  mergedId: string;
+  /** true quando o pedido veio invertido e a empresa ligada ao ERP passou a ser a que fica. */
+  swapped: boolean;
+  keptBefore: Company;
+  mergedBefore: Company;
+  keptAfter: Company;
+  moved: CrmCompanyMergeMoved;
+  /** Listas associatedCompanyIds antes do merge (para restaurar no desfazer). */
+  assocBefore: { contacts: Record<string, string[]>; deals: Record<string, string[]> };
+  baseBefore: { kept: string; merged: string };
+  suggestion: CrmCompanyMergeSuggestionNote | null;
+  undoneAt?: string | null;
+  undoneBy?: string | null;
 }

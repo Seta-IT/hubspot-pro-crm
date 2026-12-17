@@ -35,6 +35,7 @@ export function dealLinkedProposalId(
   return raw || null;
 }
 
+/** Empresa da proposta só por id ou CNPJ/CPF idêntico (nunca por nome; ver decisão 15/12). */
 export function findCompanyForProposal(
   companies: Company[],
   input: { companyId?: string | null; companyCnpj?: string | null; companyName?: string | null }
@@ -49,9 +50,9 @@ export function findCompanyForProposal(
     const byDoc = companies.find((c) => documentDigits(c.cnpj) === digits);
     if (byDoc) return byDoc;
   }
-  const name = normalizeLinkText(input.companyName);
-  if (!name) return undefined;
-  return companies.find((c) => normalizeLinkText(c.name) === name);
+  // Decisão 15/12 (3): casar por nome deixou de ser automático. Nome igual vira sugestão com nota
+  // de confiança (suggestCompaniesForDeal) e só vale depois da confirmação de quem cria o negócio.
+  return undefined;
 }
 
 export function findContactForProposal(
