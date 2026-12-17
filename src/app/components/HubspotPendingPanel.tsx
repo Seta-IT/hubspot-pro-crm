@@ -5,6 +5,7 @@
 // empresa do STI HUB CRM/ERP e merge manual. Fila carregada SOB DEMANDA (fora do bootstrap).
 // Contrato: docs/cce5-painel-pendentes-api.md. Regras puras: src/app/lib/hubspot-pending-ui.ts.
 
+import HubspotPendingBatchModal from './HubspotPendingBatchModal';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertTriangle, ArrowLeft, ArrowRight, Building2, CheckCircle2, GitMerge, Link2, Loader2, Plus, RefreshCw, RotateCcw, Search, SkipForward, X, XCircle } from 'lucide-react';
 import {
@@ -723,6 +724,7 @@ export default function HubspotPendingPanel({ access, fetcher: fetcherProp, init
   const [error, setError] = useState<HpApiError | null>(null);
   const [openId, setOpenId] = useState<string | null>(initialPendingId);
   const [toast, setToast] = useState<string | null>(null);
+  const [batchOpen, setBatchOpen] = useState(false);
   const [denied, setDenied] = useState<'none' | 'act' | 'view'>(access?.canView === false ? 'view' : access?.canAct === false ? 'act' : 'none');
   const reqSeq = useRef(0);
   const readOnly = denied !== 'none';
@@ -782,7 +784,12 @@ export default function HubspotPendingPanel({ access, fetcher: fetcherProp, init
               Compare com a sugestão do STI HUB CRM/ERP e aprove o merge manualmente. Contatos, negócios e histórico são mantidos.
             </p>
           </div>
+          <div className="flex flex-wrap items-center gap-2">
           <button type="button" onClick={() => void load()} className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"><RefreshCw className={'h-3.5 w-3.5 ' + (state === 'loading' ? 'animate-spin' : '')} />Atualizar</button>
+          {!readOnly ? (
+            <button type="button" data-testid="hp-batch-open" onClick={() => setBatchOpen(true)} className="inline-flex items-center gap-1.5 rounded-lg bg-[#1e3a6e] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#172d56]"><GitMerge className="h-3.5 w-3.5" />Aprovar sugestões ≥ 90 em lote</button>
+          ) : null}
+          </div>
         </div>
         <div data-testid="hp-counters" className="mt-4 grid grid-cols-2 gap-2 md:grid-cols-4 xl:grid-cols-7">
           {[
@@ -916,6 +923,15 @@ export default function HubspotPendingPanel({ access, fetcher: fetcherProp, init
       </div>
 
       <PendingDealsSection fetcher={fetcher} readOnly={readOnly} onOpenPending={setOpenId} onPermissionDenied={onPermissionDenied} />
+
+      {batchOpen && !readOnly ? (
+        <HubspotPendingBatchModal
+          fetcher={fetcher}
+          onClose={() => setBatchOpen(false)}
+          onPermissionDenied={onPermissionDenied}
+          onFinished={(m) => { setBatchOpen(false); if (m) setToast(m); void load(); }}
+        />
+      ) : null}
 
       {openId ? (
         <DetailPanel

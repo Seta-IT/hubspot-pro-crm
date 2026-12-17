@@ -336,3 +336,49 @@ Erros:
   - Com `--apply`, faz upsert e nunca sobrescreve itens MESCLADO, CRIADO ou REJEITADO.
   - `--out` grava o relatório com permissão **0600**, inclusive quando o arquivo já existe (`chmod`), porque ele traz dados de clientes.
 - Sem banco (dev e testes), a fila vive em memória (`MemoryHubspotPendingStore`).
+
+## Aprovação em lote das sugestões ≥ 90 (15/12/2026)
+
+Código: `src/modules/data-health/hubspot-pending-batch.ts`; tela: `src/app/components/HubspotPendingBatchModal.tsx`.
+
+### GET `/api/data-health/hubspot-pending/batch-preview`
+
+Só leitura (não recalcula nem grava sugestões). Mesma leitura do painel (admin ou carteira "Todos").
+
+Entram os itens `PENDENTE` cuja melhor sugestão guardada na fila tem nota ≥ 90 e cuja segunda sugestão não existe ou fica pelo menos 10 pontos abaixo.
+
+Excluídos, com `reason` (o primeiro motivo, nesta ordem) e `reasons` (todos):
+
+| reason | Quando |
+|---|---|
+| `TIPO_NAO_PERMITIDO` | tipo CONFLITO, CNPJ_REPETIDO ou CNPJ_INVALIDO |
+| `SEGUNDA_SUGESTAO_PROXIMA` | segunda sugestão a menos de 10 pontos da melhor |
+| `DESTINO_INEXISTENTE` | a empresa sugerida não existe mais |
+| `DESTINO_SETA` | destino (ou o próprio pendente) com CNPJ 09.449.088/0001-06 ou 14.806.925/0001-32 |
+| `CNPJ_DIFERENTE` | pendente e destino com CNPJs diferentes |
+| `DESTINO_DISPUTADO` | mais de um pendente aberto (PENDENTE ou PULADO) tem a mesma empresa como melhor sugestão; `disputedWith` lista os outros |
+
+Resposta: `{ data: { criteria, included[], excluded[], counts, generatedAt }, viewer }`.
+- `included[]`: `id`, `hubspotId`, `name`, `kind`, `cnpj`, `rowVersion`, `score`, `secondScore`, `targetCompanyId`, `targetCompanyName`, `targetCnpj`, `requiresMissingCnpjConfirmation`, `contactsCount`, `contactsToLink`, `dealsCount`.
+- `counts`: `evaluated`, `included`, `excluded`, `excludedByReason`, `contactsToLink` (contatos sem empresa que seriam ligados), `dealsAffected` (negócios distintos da origem associados aos incluídos), `requiresMissingCnpjConfirmation`, `batches`.
+
+### POST `/api/data-health/hubspot-pending/batch-approve`
+
+Exige a alçada de mesclar (como os outros POSTs do painel).
+
+Corpo: `{ confirm: true, confirmMissingCnpj?, reason, items: [{ id, expectedRowVersion, targetCompanyId? }] }`, no máximo 500 itens.
+
+- A prévia é recalculada no servidor. Item que não está entre os incluídos atuais falha com `BATCH_ITEM_NOT_ELIGIBLE`; `targetCompanyId` diferente do da prévia falha com `BATCH_TARGET_CHANGED`.
+- Cada item passa por `approveHubspotPendingMerge` com o destino da prévia, `confirm: true`, o motivo (com o id do lote) e o `expectedRowVersion` enviado. As regras de CNPJ, Seta, versão e `confirmMissingCnpj` são as do merge individual.
+- Um item que falha não interrompe os demais.
+- Auditoria: um registro por item mesclado (do merge individual) e um registro do lote (`entityId` = id do lote, `metadata.kind = 'HUBSPOT_PENDING_BATCH'`, com quem aprovou, motivo e contagens).
+
+Resposta: `{ data: { batchId, auditId, counts: { requested, merged, alreadyApplied, failed, contactsLinked, failedByCode }, results: [{ id, ok, status: MESCLADO | JA_APLICADO | FALHOU, targetCompanyId, contactsLinked, code?, error?, httpStatus? }] } }`.
+
+Erros da chamada inteira:
+
+| Status | code |
+|---|---|
+| 400 | `BATCH_ITEMS_REQUIRED` / `BATCH_TOO_LARGE` / `BATCH_DUPLICATE_ITEM` / `BATCH_VERSION_REQUIRED` / `PENDING_ID_INVALID` / `REASON_REQUIRED` / `REASON_TOO_LONG` |
+| 422 | `CONFIRMATION_REQUIRED` |
+| 403 | `CRM_MERGE_FORBIDDEN` |

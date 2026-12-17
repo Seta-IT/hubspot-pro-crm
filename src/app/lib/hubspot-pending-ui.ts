@@ -431,6 +431,18 @@ const MSG: Record<string, string> = {
   DEAL_NOT_PENDING: 'Este negócio não está mais no painel de pendentes.',
   CANDIDATE_STILL_PENDING: 'A empresa sugerida ainda está na fila de pendentes; o vínculo do negócio não resolve o pendente.',
   DEAL_ALREADY_HAS_COMPANY: 'Este negócio já tem empresa vinculada.',
+  BATCH_ITEMS_REQUIRED: 'Nenhum item foi enviado para o lote. Abra a prévia de novo.',
+  BATCH_TOO_LARGE: 'O lote aceita no máximo 500 itens por vez. Divida em partes menores.',
+  BATCH_DUPLICATE_ITEM: 'Um item aparece repetido na lista do lote. Abra a prévia de novo.',
+  BATCH_VERSION_REQUIRED: 'Falta a versão de um item do lote. Abra a prévia de novo.',
+  BATCH_ITEM_NOT_ELIGIBLE: 'Este item não está mais entre os incluídos na prévia do lote. Ele ficou para revisão manual; abra a prévia de novo.',
+  BATCH_TARGET_CHANGED: 'A empresa sugerida para este item mudou desde a prévia. Abra a prévia de novo e confira.',
+  TIPO_NAO_PERMITIDO: 'Fora do lote: o tipo do pendente (conflito, CNPJ repetido ou CNPJ inválido) exige revisão individual.',
+  SEGUNDA_SUGESTAO_PROXIMA: 'Fora do lote: a segunda sugestão está a menos de 10 pontos da melhor. Revise manualmente.',
+  DESTINO_INEXISTENTE: 'Fora do lote: a empresa sugerida não existe mais no cadastro.',
+  DESTINO_SETA: 'Fora do lote: a empresa sugerida é a própria Seta.',
+  CNPJ_DIFERENTE: 'Fora do lote: a empresa sugerida tem CNPJ diferente do pendente.',
+  DESTINO_DISPUTADO: 'Fora do lote: mais de um pendente aponta para a mesma empresa sugerida. Revise manualmente.',
 };
 
 function str(v: unknown): string { return typeof v === 'string' ? v : v == null ? '' : String(v); }

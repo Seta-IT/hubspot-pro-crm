@@ -25,6 +25,7 @@ import {
   suggestionWithPreview,
   type PendingActor,
 } from '../modules/data-health/hubspot-pending-service';
+import { approveHubspotPendingBatch, buildHubspotPendingBatchPreview } from '../modules/data-health/hubspot-pending-batch';
 import { assignCompanyToPendingDeal, listPendingPanelDeals, pendingDealView } from '../modules/data-health/hubspot-pending-deals';
 
 export const HUBSPOT_PENDING_PATH = '/api/data-health/hubspot-pending';
@@ -148,6 +149,22 @@ export async function handleHubspotPendingRoute(
           viewer,
         },
       };
+    }
+
+    // Aprovação em lote das sugestões >= 90 (15/12/2026). Antes do matcher /:id.
+    if (cleanPath === HUBSPOT_PENDING_PATH + '/batch-preview' && method === 'GET') {
+      return { status: 200, headers: NO_STORE, body: { data: await buildHubspotPendingBatchPreview(repo, store), viewer } };
+    }
+    if (cleanPath === HUBSPOT_PENDING_PATH + '/batch-approve') {
+      if (method !== 'POST') return bad(405, 'METHOD_NOT_ALLOWED', 'Método não permitido.');
+      const r = await approveHubspotPendingBatch(repo, store, {
+        confirm: body.confirm,
+        confirmMissingCnpj: body.confirmMissingCnpj,
+        reason: body.reason,
+        items: body.items,
+        actor,
+      });
+      return { status: 200, headers: NO_STORE, body: { data: r } };
     }
 
     if (cleanPath === HUBSPOT_PENDING_PATH + '/summary' && method === 'GET') {
