@@ -1,4 +1,5 @@
 import { proposalHasSale } from '../modules/erp/proposal-sale-lock';
+import { latestLoginAt } from '../app/lib/last-access';
 import { diffRecordFields } from '../modules/crm-audit/record-audit';
 import { mergeGcServiceOrders, type GcServiceOrderConflict } from './erp-service-orders-table';
 import {
@@ -10156,7 +10157,10 @@ export class CrmRepository {
         // homeScreen: um selo mais antigo nunca sobrescreve (nem apaga) a tela definida depois.
         delete patch.homeScreen;
         delete patch.homeScreenUpdatedAt;
+        // Ultimo acesso: um selo antigo nunca volta lastLoginAt para tras (fica o mais recente).
+        const newestLogin = latestLoginAt(existing.lastLoginAt, patch.lastLoginAt as string | null | undefined);
         Object.assign(existing, patch);
+        existing.lastLoginAt = newestLogin;
         applyNewerHomeScreen(existing);
       } else {
         rbac.users.push(patch as unknown as StiHubUserRecord);

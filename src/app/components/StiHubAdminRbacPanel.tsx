@@ -109,6 +109,7 @@ import {
   StiHubGeneralSystemParameters,
 } from '../../modules/erp/daily-sync-service';
 import PhoneInput from './PhoneInput';
+import { describeLastAccess, latestLoginAt } from '../lib/last-access';
 
 export type AdminSubView =
   | 'USERS_RBAC'
@@ -463,7 +464,11 @@ export default function StiHubAdminRbacPanel({
             (k) => k === ov.id || map.get(k)?.email.toLowerCase() === String(ov.email || "").toLowerCase()
           ) || ov.id;
         const prev = map.get(key);
-        map.set(key, prev ? { ...prev, ...ov } : ov);
+        // Último acesso: vale o mais recente entre o servidor e a cópia salva no navegador.
+        map.set(
+          key,
+          prev ? { ...prev, ...ov, lastLoginAt: latestLoginAt(prev.lastLoginAt, ov.lastLoginAt) } : ov
+        );
       }
     }
     return Array.from(map.values());
@@ -1193,6 +1198,7 @@ export default function StiHubAdminRbacPanel({
                   <th className="py-3 px-3.5 font-semibold">Tela inicial padrão</th>
                   <th className="py-3 px-3.5 font-semibold">Autenticador 2FA</th>
                   <th className="py-3 px-3.5 font-semibold">Status</th>
+                  <th className="py-3 px-3.5 font-semibold whitespace-nowrap">Último acesso</th>
                   <th className="py-3 px-3.5 text-right font-semibold">Ações</th>
                 </tr>
               </thead>
@@ -1339,6 +1345,21 @@ export default function StiHubAdminRbacPanel({
                           {u.active ? "Ativo" : "Inativo"}
                         </span>
                       </td>
+                      {(() => {
+                        const acc = describeLastAccess(u.lastLoginAt);
+                        return (
+                          <td className="py-3 px-3.5 whitespace-nowrap" data-testid="user-last-access">
+                            {acc.never ? (
+                              <span className="text-[11px] text-slate-400 font-semibold">Nunca acessou</span>
+                            ) : (
+                              <div title={`Último login: ${acc.dateTime} (horário de Brasília)`}>
+                                <div className="text-slate-800">{acc.dateTime}</div>
+                                <div className="text-[11px] text-slate-500 font-semibold mt-0.5">{acc.relative}</div>
+                              </div>
+                            )}
+                          </td>
+                        );
+                      })()}
                       <td className="py-3 px-3.5 text-right" onClick={(e) => e.stopPropagation()}>
                         <div className="inline-flex flex-wrap items-center justify-end gap-1.5">
                           {canManageInvites && (!u.lastLoginAt || u.inviteStatus === 'PENDING_INVITE') && (
