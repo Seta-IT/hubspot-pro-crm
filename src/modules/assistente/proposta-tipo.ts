@@ -9,14 +9,20 @@
 // ============================================================================
 import { foldTexto } from './identificadores';
 
-export type TipoProposta = 'produtos' | 'servico_pontual' | 'servico_mensal' | 'locacao';
-export const TIPOS_PROPOSTA: readonly TipoProposta[] = ['produtos', 'servico_pontual', 'servico_mensal', 'locacao'];
+export type TipoProposta = 'produtos' | 'servico_pontual' | 'servico_mensal' | 'locacao' | 'spare_parts';
+/** Os 4 primeiros são as opções numeradas da pergunta do tipo; Spare Parts é reconhecido pelo texto. */
+export const TIPOS_PROPOSTA: readonly TipoProposta[] = ['produtos', 'servico_pontual', 'servico_mensal', 'locacao', 'spare_parts'];
+/** Tipos com equipamento (frete, prazo de entrega e valor por item antes do cartão). */
+export const tipoComEquipamento = (t: unknown): t is 'produtos' | 'locacao' | 'spare_parts' => t === 'produtos' || t === 'locacao' || t === 'spare_parts';
+/** Spare Parts segue a LPU (Marcéllo, 17/12/2026): valor de referência = locação mensal menos 45%. */
+export const SPARE_FATOR_LOCACAO = 0.55;
 
 export const ROTULO_TIPO_PROPOSTA: Record<TipoProposta, string> = {
   produtos: 'Produtos (venda)',
   servico_pontual: 'Serviços — pontual (pagamento único)',
   servico_mensal: 'Serviços — mensal',
   locacao: 'Locação',
+  spare_parts: 'Spare Parts',
 };
 
 export type FormaPagamento = 'boleto' | 'pix' | 'ted';
@@ -77,6 +83,15 @@ const CAMPOS: Record<TipoProposta, string[]> = {
     COMUM_PAGAMENTO,
     COMUM_TITULO,
   ],
+  spare_parts: [
+    COMUM_CLIENTE,
+    '- Peças: descrição e quantidade de cada uma',
+    '- Valor de cada peça (referência da LPU: locação mensal menos 45%; se não tiver, fica a definir)',
+    '- Frete: valor (ou "incluso" / "a definir")',
+    '- Prazo de entrega (ex.: 10 dias úteis, ou "a combinar")',
+    COMUM_PAGAMENTO,
+    COMUM_TITULO,
+  ],
   produtos: [
     COMUM_CLIENTE,
     '- Itens: descrição e quantidade de cada produto',
@@ -129,8 +144,9 @@ export function tipoPropostaNoTexto(texto: string, respostaNumerica = false): Ti
   const t = foldTexto(texto);
   if (respostaNumerica) {
     const n = t.match(/^\s*(?:opcao\s*|tipo\s*)?([1-4])\s*[).:-]?\s*$/);
-    if (n) return TIPOS_PROPOSTA[Number(n[1]) - 1];
+    if (n) return TIPOS_PROPOSTA[Number(n[1]) - 1];  // só 1 a 4
   }
+  if (/\bspare\b|\bspare ?parts?\b|\bhard ?parts?\b/.test(t)) return 'spare_parts';
   if (/\b(locac(?:ao|oes)|locar|alug(?:uel|ar|ado|ados)|haas|comodato)\b/.test(t)) return 'locacao';
   const servico = /\b(servicos?|suporte|manutencao|instalacao|configuracao|implantacao|consultoria|noc|monitoramento|mao de obra|visita tecnica)\b/.test(t);
   if (servico || /^\s*(pontual|avulso|mensal)\s*$/.test(t)) {
@@ -184,7 +200,7 @@ export function tipoPropostaDaConversa(mensagens: Msg[]): TipoProposta | null {
     if (tipo === 'servico') {
       modoServico = 'servico';
     } else if (tipo) {
-      if (modoServico && (tipo === 'produtos' || tipo === 'locacao')) return null;
+      if (modoServico && tipoComEquipamento(tipo)) return null;
       return tipo;
     }
     // O pedido que abriu esta proposta e o limite: nao herda tipo de conversa anterior.

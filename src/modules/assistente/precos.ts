@@ -13,7 +13,8 @@
 import { foldTexto } from './identificadores';
 import { formatBRL } from './tools';
 
-export type ModalidadePreco = 'VENDA' | 'LOCACAO_MENSAL';
+/** SPARE_PARTS = locação mensal menos 45% (regra da LPU, Marcéllo 17/12/2026). */
+export type ModalidadePreco = 'VENDA' | 'LOCACAO_MENSAL' | 'SPARE_PARTS';
 
 export interface RefPreco {
   valor: number;
@@ -23,6 +24,8 @@ export interface RefPreco {
   ultimaData?: string;
   /** Menos de 3 amostras: referência fraca, vale conferir. */
   poucasAmostras?: boolean;
+  /** Valor de Spare Parts (locação −45%). */
+  spare?: boolean;
 }
 
 /** Busca a referência de preço por código (chave = código compacto, maiúsculo, sem espaços). */
@@ -44,17 +47,26 @@ export function lpuDoBanco(db: PgLike | null): ConsultaPrecos {
     const chaves = [...new Set(codigos.map(chavePreco).filter(Boolean))].slice(0, 40);
     if (!db || !chaves.length) return out;
     try {
+      // Spare: a linha SPARE_PARTS da LPU (já com a regra locação −45%) ou, sem ela, o
+      // preco_spare da linha de locação do mesmo item.
+      const spare = modalidade === 'SPARE_PARTS';
       const r = await db.query(
-        `SELECT part_number, preco_referencia, ocorrencias, ultima_data, poucas_amostras
-           FROM erp_lpu_items
-          WHERE modalidade = $1 AND upper(replace(part_number, ' ', '')) = ANY($2::text[])`,
-        [modalidade, chaves],
+        spare
+          ? `SELECT part_number, modalidade, CASE WHEN modalidade = 'SPARE_PARTS' THEN preco_referencia ELSE preco_spare END AS preco_referencia,
+                    ocorrencias, ultima_data, poucas_amostras
+               FROM erp_lpu_items
+              WHERE modalidade IN ('SPARE_PARTS', 'LOCACAO_MENSAL') AND upper(replace(part_number, ' ', '')) = ANY($1::text[])`
+          : `SELECT part_number, preco_referencia, ocorrencias, ultima_data, poucas_amostras
+               FROM erp_lpu_items
+              WHERE modalidade = $1 AND upper(replace(part_number, ' ', '')) = ANY($2::text[])`,
+        spare ? [chaves] : [modalidade, chaves],
       );
       for (const x of r.rows || []) {
         const valor = Number(x.preco_referencia);
         if (!(valor > 0)) continue;
+        if (spare && x.modalidade !== 'SPARE_PARTS' && out.has(chavePreco(x.part_number))) continue;
         const data = x.ultima_data instanceof Date ? x.ultima_data.toISOString().slice(0, 10) : x.ultima_data ? String(x.ultima_data).slice(0, 10) : undefined;
-        out.set(chavePreco(x.part_number), { valor, amostras: Number(x.ocorrencias) || 0, ultimaData: data, poucasAmostras: Boolean(x.poucas_amostras) });
+        out.set(chavePreco(x.part_number), { ...(spare ? { spare: true } : {}), valor, amostras: Number(x.ocorrencias) || 0, ultimaData: data, poucasAmostras: Boolean(x.poucas_amostras) });
       }
     } catch {
       // Tabela ainda não criada (LPU não publicada) ou banco fora: segue sem sugestão.
@@ -68,7 +80,7 @@ const dataBR = (iso?: string) => (iso && /^\d{4}-\d{2}-\d{2}$/.test(iso) ? iso.s
 /** "LPU: mediana de 7 orçamentos, último em 03/12/2026" */
 export function descreverRef(r: RefPreco): string {
   const n = r.amostras;
-  const base = `LPU, ${n} ${n === 1 ? 'orçamento' : 'orçamentos'}${r.ultimaData ? `, último em ${dataBR(r.ultimaData)}` : ''}`;
+  const base = `LPU${r.spare ? ' spare = locação −45%' : ''}, ${n} ${n === 1 ? 'orçamento' : 'orçamentos'}${r.ultimaData ? `, último em ${dataBR(r.ultimaData)}` : ''}`;
   return r.poucasAmostras ? `${base}; poucas amostras, confira` : base;
 }
 

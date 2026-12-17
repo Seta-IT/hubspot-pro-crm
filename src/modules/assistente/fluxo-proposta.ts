@@ -25,7 +25,7 @@ import { z } from 'zod';
 import { foldTexto, formatarCnpj } from './identificadores';
 import {
   FORMAS_PAGAMENTO, INDICES_REAJUSTE, PERGUNTA_TIPO_PROPOSTA, ROTULO_FORMA_PAGAMENTO, ROTULO_TIPO_PROPOSTA, TIPOS_PROPOSTA,
-  CABECALHO_PERGUNTA_VALORES, MENSAGEM_SEM_CARTAO, normalizarFormaPagamento, normalizarIndice, pedidoNovaProposta, perguntaEntrega, pontosDaPerguntaEntrega, tipoPropostaDaConversa, tipoPropostaNoTexto,
+  CABECALHO_PERGUNTA_VALORES, SPARE_FATOR_LOCACAO, tipoComEquipamento, MENSAGEM_SEM_CARTAO, normalizarFormaPagamento, normalizarIndice, pedidoNovaProposta, perguntaEntrega, pontosDaPerguntaEntrega, tipoPropostaDaConversa, tipoPropostaNoTexto,
   type FormaPagamento, type IndiceReajuste, type TipoProposta,
 } from './proposta-tipo';
 import { formatBRL, parseNumeroBR, resolverEmpresa, type ApiCaller } from './tools';
@@ -152,14 +152,15 @@ export function casaPadrao(pn: string, padrao: string | null | undefined): boole
   return re.test(compactPn(pn));
 }
 
-const precoDoTipo = (p: ProdutoCatalogo, tipo: TipoProposta | null) => (tipo === 'locacao' ? p.locacao : p.venda) || undefined;
+const precoDoTipo = (p: ProdutoCatalogo, tipo: TipoProposta | null) =>
+  (tipo === 'locacao' ? p.locacao : tipo === 'spare_parts' ? Math.round(p.locacao * SPARE_FATOR_LOCACAO * 100) / 100 : p.venda) || undefined;
 
 const PALAVRAS_RUIDO = new Set(
   ('gere gera gerar crie cria criar monte monta montar faca faz fazer elabore elaborar prepare preparar emita emitir quero queria gostaria preciso ' +
     'proposta propostas orcamento orcamentos cotacao uma um uns umas de do da dos das para pra pro com o a os as e em no na por favor pf ' +
     'venda vender vendas compra comprar produto produtos item itens equipamento equipamentos unidade unidades un pcs peca pecas ' +
     'modelo modelos novo nova cisco switch switches roteador roteadores catalyst cliente empresa locacao aluguel alugar sim ok ' +
-    'mes meses mensal mensais mensalidade reais valor preco prazo contrato durante').split(' '),
+    'mes meses mensal mensais mensalidade reais valor preco prazo contrato durante spare spares parts part hard reposicao').split(' '),
 );
 
 /** Medida no nome do item (1m, 50cm, 3m, 715w, 10g): ajuda a escolher o item certo. */
@@ -731,7 +732,7 @@ function confirmar(f: FluxoProposta, c: Confirmavel) {
 
 /** Frete e prazo de entrega ainda sem resposta (Produtos e Locação). */
 export function pendentesEntrega(f: Pick<FluxoProposta, 'tipo' | 'frete' | 'freteIncluso' | 'prazoEntrega' | 'confirmados'>): Confirmavel[] {
-  if (f.tipo !== 'produtos' && f.tipo !== 'locacao') return [];
+  if (!tipoComEquipamento(f.tipo)) return [];
   const c = f.confirmados || [];
   const out: Confirmavel[] = [];
   if (!f.frete && !f.freteIncluso && !c.includes('frete')) out.push('frete');
@@ -774,7 +775,6 @@ export async function avancarFluxo(e: EntradaFluxo, ctx: CtxFluxo): Promise<Said
   const repetido = !!(f && sNova && mesmoPedido(f, sNova));
   if (novaProposta && sNova && !repetido) {
     const s = sNova;
-    if (SPARE_RE.test(foldTexto(texto))) return textoSaida(MENSAGEM_SPARE, null);
     if (s.tipo === 'servico' || s.tipo === 'servico_pontual' || s.tipo === 'servico_mensal') return { tipo: 'servico', tipoProposta: s.tipo };
     if (s.forma === 'cartao') return textoSaida(MENSAGEM_SEM_CARTAO, { ...novoFluxo(s.tipo ?? null), ...(s.cliente ? { cliente: s.cliente, clienteDito: s.cliente } : {}), ...(s.termo ? { termo: s.termo } : {}), ...(s.quantidade ? { quantidade: s.quantidade } : {}), pergunta: ['forma'] });
     if (s.tipo === 'locacao' || pedidoDetalhado(texto)) {
@@ -1047,7 +1047,7 @@ async function continuar(f: FluxoProposta, ctx: CtxFluxo, anotado: string[]): Pr
       texto: `${anotacao(anotado)}Encontrei ${modelos.length} modelos de "${f.termo}" no cadastro. Escolha um (quantidade ${qtd}; o valor vem do cadastro e pode ser ajustado):`,
       opcoes: modelos.map((m) => opcaoModelo(m, f.tipo)),
       quantidade: qtd,
-      precoRotulo: f.tipo === 'locacao' ? 'Locação/mês' : 'Preço de venda',
+      precoRotulo: f.tipo === 'locacao' ? 'Locação/mês' : f.tipo === 'spare_parts' ? 'Spare (locação −45%)' : 'Preço de venda',
       fluxo: f,
     };
   }
@@ -1069,7 +1069,7 @@ async function continuar(f: FluxoProposta, ctx: CtxFluxo, anotado: string[]): Pr
   }
   // 5b) Valores (17/12/2026): item sem valor não vai mais calado ao cartão (a #4728 saiu com
   //     mensalidade R$ 0,00). Lista os que faltam com a sugestão da LPU e pergunta.
-  if ((f.tipo === 'produtos' || f.tipo === 'locacao') && !f.valoresADefinir) {
+  if (tipoComEquipamento(f.tipo) && !f.valoresADefinir) {
     const faltam = itensSemValor(f);
     if (faltam.length) {
       f.sugestoes = await sugestoesDePreco(faltam, f.tipo, ctx);
@@ -1114,7 +1114,7 @@ async function continuar(f: FluxoProposta, ctx: CtxFluxo, anotado: string[]): Pr
  * a pergunta não voltar mesmo que o modelo esqueça o campo.
  */
 export function completarEntregaDaConversa(a: any, mensagens: Msg[]): void {
-  if (!a || typeof a !== 'object' || (a.tipo_proposta !== 'produtos' && a.tipo_proposta !== 'locacao')) return;
+  if (!a || typeof a !== 'object' || !tipoComEquipamento(a.tipo_proposta)) return;
   let k = mensagens.length - 1;
   while (k >= 0 && !(mensagens[k].papel === 'assistente' && pontosDaPerguntaEntrega(mensagens[k].texto))) k--;
   if (k < 0) return;
@@ -1141,11 +1141,6 @@ export function completarEntregaDaConversa(a: any, mensagens: Msg[]): void {
 // ---------------------------------------------------------------------------
 // Valores dos itens (17/12/2026)
 // ---------------------------------------------------------------------------
-export const SPARE_RE = /\bspare\b|\bhard ?parts?\b/;
-export const MENSAGEM_SPARE =
-  'Proposta de Spare Parts ainda não é montada pelo assistente (o formato de preço é diferente da Locação). ' +
-  'Crie em ERP > Orçamentos > Propostas de Spare Parts, ou peça como Locação (ex.: "proposta de locação de 2 fontes PWR-C1-715WAC para a Foxconn por 12 meses").';
-
 /** Palavras logo depois de uma quantidade ("2 switches" => switches), sem unidades de medida/tempo. */
 export function itensDitosNoTexto(texto: string): string[] {
   return [...foldTexto(texto).matchAll(/(?:^|\s)\d{1,5}\s*(?:x\s*)?([a-z][a-z0-9-]*)/g)]
@@ -1160,7 +1155,7 @@ async function sugestoesDePreco(faltam: ItemFluxo[], tipo: TipoProposta, ctx: Ct
   let refs = new Map<string, RefPreco>();
   if (ctx.precos) {
     try {
-      refs = await ctx.precos(faltam.map((i) => i.codigo || '').filter(Boolean), tipo === 'locacao' ? 'LOCACAO_MENSAL' : 'VENDA');
+      refs = await ctx.precos(faltam.map((i) => i.codigo || '').filter(Boolean), tipo === 'locacao' ? 'LOCACAO_MENSAL' : tipo === 'spare_parts' ? 'SPARE_PARTS' : 'VENDA');
     } catch {
       refs = new Map();
     }
@@ -1255,7 +1250,7 @@ export function lerValores(texto: string, f: FluxoProposta): string[] | null {
  * Completa os argumentos para a pergunta não voltar mesmo que o modelo esqueça.
  */
 export function completarValoresDaConversa(a: any, mensagens: Msg[]): void {
-  if (!a || typeof a !== 'object' || (a.tipo_proposta !== 'produtos' && a.tipo_proposta !== 'locacao') || !Array.isArray(a.itens)) return;
+  if (!a || typeof a !== 'object' || !tipoComEquipamento(a.tipo_proposta) || !Array.isArray(a.itens)) return;
   let k = mensagens.length - 1;
   while (k >= 0 && !(mensagens[k].papel === 'assistente' && mensagens[k].texto.trim().startsWith(CABECALHO_PERGUNTA_VALORES))) k--;
   if (k < 0) return;

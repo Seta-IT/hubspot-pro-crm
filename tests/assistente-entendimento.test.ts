@@ -40,7 +40,11 @@ const LPU: ConsultaPrecos = async (codigos, modalidade) =>
   new Map(
     codigos
       .filter((c) => /WS-C3850-48T-L|PWR-C1-715WAC/.test(c))
-      .map((c) => [c.toUpperCase(), { valor: modalidade === 'VENDA' ? 9000 : c.includes('715') ? 60 : 420, amostras: 7, ultimaData: '2026-12-03' }]),
+      .map((c) => {
+        const loc = c.includes('715') ? 60 : 420;
+        if (modalidade === 'SPARE_PARTS') return [c.toUpperCase(), { valor: Math.round(loc * 0.55 * 100) / 100, amostras: 7, ultimaData: '2026-12-03', spare: true }];
+        return [c.toUpperCase(), { valor: modalidade === 'VENDA' ? 9000 : loc, amostras: 7, ultimaData: '2026-12-03' }];
+      }),
   );
 
 function fakeApi() {
@@ -158,6 +162,39 @@ describe('caso real #4728 — locação para a Foxconn não sai mais com mensali
   });
 });
 
+describe('Spare Parts segue a LPU (locação menos 45%), no formato de Spare Parts do ERP', () => {
+  it('fontes para a Foxconn: sugestão spare da LPU, cartão de Spare Parts e gravação SPARE_PARTS com prazo 1', async () => {
+    const { api, calls } = fakeApi();
+    const d = deps(api);
+    const c = conversa(d);
+    const r1 = await c.diz('proposta de spare parts de 2 fontes 715W para foxconn');
+    assert.equal(c.fluxo?.tipo, 'spare_parts', JSON.stringify(r1));
+    assert.match(r1.texto, /Falta o valor de 1 item \(preço unitário\):\n1\. 2 x PWR-C1-715WAC: sugestão R\$\s?33,00 \(LPU spare = locação −45%, 7 orçamentos/);
+    const r2 = await c.diz('ok');
+    assert.match(r2.texto, /Antes de montar o rascunho, confirme/);
+    const r3 = await c.diz('ok');
+    assert.equal(r3.tipo, 'proposta', JSON.stringify(r3));
+    const linhas: string[] = r3.proposta.linhas;
+    assert.ok(linhas.includes('Tipo: Spare Parts'), linhas.join('\n'));
+    assert.ok(linhas.some((l) => /^2 x PWR-C1-715WAC .* a R\$\s?33,00$/.test(l)), linhas.join('\n'));
+    assert.ok(linhas.some((l) => /^Total dos itens: R\$\s?66,00$/.test(l)), linhas.join('\n'));
+    assert.ok(!linhas.some((l) => /Prazo: \d+ meses|Mensalidade|reajuste/i.test(l)), linhas.join('\n'));
+    await handleExecute({ token: r3.proposta.token, confirmar: true }, d);
+    const body = calls.find((x) => x.method === 'POST' && x.path === '/api/erp/proposals')?.body as any;
+    assert.equal(body.budgetType, 'SPARE_PARTS');
+    assert.equal(body.contractMonths, 1);
+    assert.equal(body.items[0].unitPrice, 33);
+    assert.equal(body.title, 'Proposta de Spare Parts / Hard Parts');
+  });
+
+  it('sem LPU: preço de locação do cadastro menos 45%', async () => {
+    const { api } = fakeApi();
+    const c = conversa(deps(api, null));
+    await c.diz('proposta de spare parts de 1 WS-C3850-48F-S para foxconn');
+    assert.equal(c.fluxo?.itens[0]?.valor, 206.25, 'R$ 375,00 x 0,55');
+  });
+});
+
 describe('caminho do modelo (itens livres): valor também é perguntado antes do cartão', () => {
   const ARGS = { cliente: 'Foxconn', tipo_proposta: 'locacao', prazo_meses: 12, itens: [{ descricao: 'Notebook Dell Latitude', quantidade: 3 }], frete_a_definir: true, prazo_entrega_padrao: true };
   it('sem valor => pergunta; "a definir" na resposta => cartão; número => valor no item', async () => {
@@ -193,7 +230,7 @@ const CASOS: Array<[string, Esperado]> = [
   ['faz um orçamento de 3 switches 3850 pra jacuzzi', { rascunho: true, pergunta: /qual é o tipo da proposta/i }],
   ['preciso de uma proposta pra foxconn', { rascunho: true, pergunta: /qual é o tipo da proposta/i }],
   ['proposta de venda de 2 switch 3850 para foxconn', { rascunho: true }],
-  ['proposta de spare parts de 2 fontes 715W para foxconn', { texto: /Spare Parts ainda não é montada pelo assistente/, semModelo: true }],
+  ['proposta de spare parts de 2 fontes 715W para foxconn', { rascunho: true }],
   // Preço de item: cadastro + LPU, sem o modelo (antes: busca pelo número 3850)
   ['qual o preço médio de locação do switch 3850?', { texto: /WS-C3850-48T-L: locação: R\$\s?420,00\/mês na LPU/, semModelo: true }],
   ['quanto custa a locação do WS-C3850-48F-S?', { texto: /WS-C3850-48F-S: locação: R\$\s?375,00\/mês no cadastro/, semModelo: true }],
@@ -277,6 +314,17 @@ describe('peças do entendimento', () => {
     assert.deepEqual(m.get('WS-C3850-48T-L'), { valor: 420, amostras: 7, ultimaData: '2026-12-03', poucasAmostras: false });
     assert.match(sqls[0].sql, /^\s*SELECT .* FROM erp_lpu_items/s);
     assert.deepEqual(sqls[0].params, ['LOCACAO_MENSAL', ['WS-C3850-48T-L']]);
+    const spareSql: any[] = [];
+    const dbSpare = { async query(sql: string, params: unknown[]) { spareSql.push({ sql, params }); return { rows: [
+      { part_number: 'PWR-C1-715WAC', modalidade: 'LOCACAO_MENSAL', preco_referencia: '33.00', ocorrencias: 9, ultima_data: '2026-11-01', poucas_amostras: false },
+      { part_number: 'PWR-C1-715WAC', modalidade: 'SPARE_PARTS', preco_referencia: '30.00', ocorrencias: 2, ultima_data: '2026-12-01', poucas_amostras: true },
+      { part_number: 'GLC-SX-MMD', modalidade: 'LOCACAO_MENSAL', preco_referencia: '11.00', ocorrencias: 4, ultima_data: '2026-10-01', poucas_amostras: false },
+    ] }; } };
+    const sp = await lpuDoBanco(dbSpare)(['PWR-C1-715WAC', 'GLC-SX-MMD'], 'SPARE_PARTS');
+    assert.match(spareSql[0].sql, /CASE WHEN modalidade = 'SPARE_PARTS' THEN preco_referencia ELSE preco_spare END/);
+    assert.equal(sp.get('PWR-C1-715WAC')?.valor, 30, 'a linha SPARE_PARTS da LPU vence a de locação');
+    assert.equal(sp.get('GLC-SX-MMD')?.valor, 11, 'sem linha spare: preco_spare da locação');
+    assert.equal(sp.get('GLC-SX-MMD')?.spare, true);
     const semTabela = { async query() { throw new Error('relation "erp_lpu_items" does not exist'); } };
     assert.equal((await lpuDoBanco(semTabela)(['X'], 'VENDA')).size, 0);
     assert.equal((await lpuDoBanco(null)(['X'], 'VENDA')).size, 0);
