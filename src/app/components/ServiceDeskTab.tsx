@@ -305,6 +305,13 @@ function computeLiveSlaCountdown(
   };
 }
 
+/** O cartão da lista é mais novo que o detalhe carregado (ex.: status alterado agora na tela). */
+function isNewerTicket(a: { updatedAt?: string | null }, b: { updatedAt?: string | null }): boolean {
+  const ta = a.updatedAt ? new Date(a.updatedAt).getTime() : 0;
+  const tb = b.updatedAt ? new Date(b.updatedAt).getTime() : 0;
+  return Number.isFinite(ta) && ta > tb;
+}
+
 export default function ServiceDeskTab({
   tickets,
   kpis: _kpis,
@@ -637,6 +644,9 @@ export default function ServiceDeskTab({
       ? {
           ...(listedTicket || ticketDetail),
           ...ticketDetail,
+          // Perf 18/12: mudança feita na tela (status, fila, prioridade) vale na hora, sem esperar
+          // o detalhe ser buscado de novo: o cartão da lista mais novo prevalece nos campos dele.
+          ...(listedTicket && isNewerTicket(listedTicket, ticketDetail) ? listedTicket : {}),
           comments: ticketDetail.comments || listedTicket?.comments || [],
           emailMessages: ticketDetail.emailMessages || listedTicket?.emailMessages || [],
         }
