@@ -130,6 +130,11 @@ describe('caso real #4728 — locação para a Foxconn não sai mais com mensali
     ]);
     assert.equal(body.budgetType, 'LOCACAO');
     assert.equal(body.contractMonths, 5);
+    // 18/12 (Marcéllo): a IA cria o rascunho e entrega o link do draft.
+    const res = ex.body as any;
+    assert.match(res.mensagem, /Rascunho de proposta #4900 .*"Abrir o rascunho"/);
+    const link = res.acoes.find((a: any) => a.tipo === 'link_rascunho');
+    assert.deepEqual(link, { tipo: 'link_rascunho', rotulo: 'Abrir o rascunho', href: '/?tela=ERP_PROPOSALS&acao=editar&proposta=prop-ent' });
   });
 
   it('"a definir" é escolha explícita: o cartão sai e avisa os itens sem valor', async () => {

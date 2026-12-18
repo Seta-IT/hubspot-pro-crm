@@ -156,6 +156,12 @@ export async function POST(req: NextRequest, { params }: { params: { acao: strin
     precos: user.moduleAccess.erp ? lpuDoBanco(getPostgresPool() as any) : undefined,
   };
 
-  const out = acao === 'chat' ? await handleChat(body, deps) : await handleExecute(body, deps);
-  return json(out.status, out.body);
+  try {
+    const out = acao === 'chat' ? await handleChat(body, deps) : await handleExecute(body, deps);
+    return json(out.status, out.body);
+  } catch (e) {
+    // Nunca devolve página de erro sem JSON: o painel mostraria só "Não foi possível falar com o assistente".
+    console.error('[assistente] erro inesperado', acao, (e as Error)?.name || 'erro');
+    return json(500, { error: 'O assistente teve um erro inesperado. Tente de novo; se repetir, avise o suporte.', code: 'ASSISTENTE_ERRO' });
+  }
 }

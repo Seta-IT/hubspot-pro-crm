@@ -44,6 +44,7 @@ type AcaoRegistro =
   | { tipo: 'link_cliente_proposta'; rotulo: string; propostaId: string }
   | { tipo: 'link_cliente_fatura'; rotulo: string; faturaId: string }
   | { tipo: 'versao_contrato'; rotulo: string; href: string }
+  | { tipo: 'link_rascunho'; rotulo: string; href: string }
   | { tipo: 'pdf_proposta'; rotulo: string; propostaId: string }
   | { tipo: 'link_pdf'; rotulo: string; href: string }
   | { tipo: 'aviso'; rotulo: string };
@@ -108,6 +109,16 @@ function AcoesRegistroChat({ acoes, cor, onAbrirRegistro }: { acoes: AcaoRegistr
               >
                 <ExternalLink className="w-3.5 h-3.5" /> {a.rotulo}
               </button>
+            );
+          }
+          if (a.tipo === 'link_rascunho') {
+            return (
+              <span key={i} className="inline-flex items-center gap-1">
+                <a href={a.href} target="_blank" rel="noopener noreferrer" className={btn} style={{ borderColor: cor, color: cor }} data-testid="assistente-link-rascunho">
+                  <ExternalLink className="w-3.5 h-3.5" /> {a.rotulo}
+                </a>
+                <BotaoCopiar texto={() => urlAbsoluta(a.href, origin)} rotulo="Copiar link" titulo="Copiar link do rascunho" cor={cor} />
+              </span>
             );
           }
           if (a.tipo === 'versao_contrato') {
@@ -378,6 +389,12 @@ function CartaoResultado({ it, accent, onAbrirRegistro, download, rodape }: { it
   );
 }
 
+/** Resposta sem JSON (ex.: 502 do balanceador): diz o código, em vez de uma mensagem genérica. */
+function erroSemCorpo(status: number): string {
+  if (status === 502 || status === 503 || status === 504) return `O assistente não respondeu a tempo (erro ${status}). Tente de novo em instantes.`;
+  return `Não foi possível falar com o assistente (erro ${status}).`;
+}
+
 export default function AssistenteIaPanel({
   system = 'crm',
   userName,
@@ -522,7 +539,7 @@ export default function AssistenteIaPanel({
       const data = await res.json().catch(() => ({}));
       const fl: Fluxo = data && typeof data.fluxo === 'object' ? data.fluxo : null;
       if (!res.ok) {
-        setItems((cur) => [...cur, { id: uid(), tipo: 'assistente', texto: data?.error || 'Não foi possível falar com o assistente.', erro: true, fluxo: fluxoAtual(base) }]);
+        setItems((cur) => [...cur, { id: uid(), tipo: 'assistente', texto: (typeof data?.error === 'string' && data.error) || erroSemCorpo(res.status), erro: true, fluxo: fluxoAtual(base) }]);
       } else if (data?.tipo === 'resultado' && data.resultado) {
         // Leitura: executada direto no servidor (sem cartão), com as permissões do usuário.
         const r = data.resultado;
