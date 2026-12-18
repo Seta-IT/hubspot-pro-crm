@@ -1191,6 +1191,23 @@ export default function HubSpotProCrmApp() {
     return null;
   };
 
+  // Perf 18/12 (Desk Service lento): depois de criar/alterar/responder um chamado, a tela mostra o
+  // chamado devolvido pelo servidor na hora e recarrega SÓ a lista de chamados em segundo plano.
+  // Antes esperava o /api/bootstrap inteiro (empresas, negócios, IA, Data Health...) a cada ação.
+  const applyServerTicket = useCallback((ticket: ServiceTicket | null | undefined) => {
+    if (!ticket || !ticket.id) return;
+    setTickets((prev) => {
+      const idx = prev.findIndex((t) => t.id === ticket.id);
+      if (idx === -1) return [{ ...ticket, contact: null, company: null, deal: null } as EnrichedServiceTicket, ...prev];
+      const next = prev.slice();
+      next[idx] = { ...prev[idx], ...ticket } as EnrichedServiceTicket;
+      return next;
+    });
+  }, []);
+  const refreshTicketsInBackground = useCallback(() => {
+    void refreshCrmListing('tickets').catch(() => undefined);
+  }, [refreshCrmListing]);
+
   const handleCreateTicket = async (payload: {
     subject: string;
     description: string;
@@ -1212,8 +1229,9 @@ export default function HubSpotProCrmApp() {
     if (res.ok) {
       const json = await res.json();
       if (json.data) recordUpsertedTicket(json.data);
+      applyServerTicket(json.data);
       showToast(`Chamado [${json.data?.key}] aberto no Desk Service com SLA ativo!`);
-      await fetchAllCrmData();
+      refreshTicketsInBackground();
     }
   };
 
@@ -1229,6 +1247,7 @@ export default function HubSpotProCrmApp() {
     if (res.ok) {
       const json = await res.json();
       if (json.data) recordUpsertedTicket(json.data);
+      applyServerTicket(json.data);
       showToast(
         patch.status
           ? `Status do chamado atualizado para ${patch.status}!`
@@ -1238,7 +1257,7 @@ export default function HubSpotProCrmApp() {
               ? `Prioridade e SLA recalculados (${patch.priority})!`
               : 'Chamado atualizado com sucesso!'
       );
-      await fetchAllCrmData();
+      refreshTicketsInBackground();
     }
   };
 
@@ -1306,6 +1325,7 @@ export default function HubSpotProCrmApp() {
     }
     const json = await res.json();
     if (json.data) recordUpsertedTicket(json.data);
+    applyServerTicket(json.data);
     showToast(
       payload.isInternal
         ? 'Nota interna registrada na fila técnica!'
@@ -1313,8 +1333,8 @@ export default function HubSpotProCrmApp() {
           ? 'Resposta enviada e chamado resolvido!'
           : 'Resposta enviada ao cliente e SLA atualizado!'
     );
-    // 18/12: o recarregamento completo roda em segundo plano para a janela não ficar presa em "enviando".
-    void fetchAllCrmData();
+    // 18/12: o recarregamento roda em segundo plano para a janela não ficar presa em "enviando".
+    refreshTicketsInBackground();
   };
 
   // Global quick search results (accent-insensitive across all contact & company fields)
