@@ -346,6 +346,8 @@ export default function ServiceDeskTab({
     return 'KANBAN';
   });
   const [mobileStatusFilter, setMobileStatusFilter] = useState<string>('ALL');
+  // 18/12: o kanban desenha só os primeiros cartões de cada coluna (612 de uma vez travava a tela).
+  const [kanbanVisible, setKanbanVisible] = useState<Record<string, number>>({});
   const [chamadosMacroTab, setChamadosMacroTab] = useState<
     'OPERATIONS' | 'DASHBOARD_CHAMADOS' | 'DATA_HEALTH_CHAMADOS'
   >(initialMacroTab || 'OPERATIONS');
@@ -611,6 +613,7 @@ export default function ServiceDeskTab({
   const [listPageLimit, setListPageLimit] = useState(TICKET_LIST_PAGE_SIZE);
   useEffect(() => {
     setListPageLimit(TICKET_LIST_PAGE_SIZE);
+    setKanbanVisible({});
   }, [searchQuery, priorityFilter, slaFilter, queueFilter, categoryFilter, pipelineFilter, linkedOsOnlyFilter, viewMode]);
   const pagedTickets = filteredTickets.slice(0, listPageLimit);
   const ticketsPageFooter =
@@ -1687,7 +1690,9 @@ export default function ServiceDeskTab({
                 })}
               </div>
 
-              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
+              {/* 18/12: colunas com largura mínima (rolagem lateral quando a tela é estreita)
+                  e rolagem própria, no padrão do quadro do HubSpot. */}
+              <div className="grid grid-cols-1 md:grid-cols-none md:grid-flow-col md:auto-cols-[minmax(240px,1fr)] gap-4 md:overflow-x-auto md:pb-2 items-start">
                 {statusColumns.filter(
                   (col) => mobileStatusFilter === 'ALL' || col.id === mobileStatusFilter
                 ).map((col) => {
@@ -1705,39 +1710,42 @@ export default function ServiceDeskTab({
                         String(a.createdAt || '').localeCompare(String(b.createdAt || ''))
                     );
                   }
+                  const visibleCount = kanbanVisible[col.id] ?? TICKET_LIST_PAGE_SIZE;
+                  const shownTickets = colTickets.slice(0, visibleCount);
+                  const hiddenCount = colTickets.length - shownTickets.length;
                   return (
                     <div
                       key={col.id}
-                      className={`rounded-2xl border-t-4 border border-slate-200 p-3 space-y-3 bg-white shadow-sm ${col.color}`}
+                      className={`min-w-0 flex flex-col rounded-2xl border-t-4 border border-slate-200 bg-white shadow-sm md:max-h-[calc(100vh-220px)] ${col.color}`}
                     >
-                      <div className="flex items-center justify-between px-1">
-                        <span className="text-xs font-semibold text-slate-800">{col.label}</span>
-                        <span className="px-2 py-0.5 rounded-full bg-slate-900 text-white text-[10px] font-semibold">
+                      <div className="flex items-center justify-between gap-2 px-4 pt-3 pb-2 shrink-0">
+                        <span className="text-xs font-semibold text-slate-800 truncate">{col.label}</span>
+                        <span className="shrink-0 px-2 py-0.5 rounded-full bg-slate-900 text-white text-[10px] font-semibold">
                           {colTickets.length}
                         </span>
                       </div>
 
-                      <div className="space-y-2.5">
-                        {colTickets.map((t) => {
+                      <div className="space-y-2.5 px-3 pb-3 md:overflow-y-auto min-h-0">
+                        {shownTickets.map((t) => {
                           const isSelected = activeTicket?.id === t.id;
                           return (
                             <div
                               key={t.id}
                               onClick={() => setSelectedTicketId(t.id)}
-                              className={`p-3.5 rounded-xl border bg-white cursor-pointer transition space-y-2 ${
+                              className={`min-w-0 p-3.5 rounded-xl border bg-white cursor-pointer transition space-y-2 ${
                                 isSelected
                                   ? 'border-accent ring-2 ring-accent/20 shadow-md'
                                   : 'border-slate-200 hover:border-slate-300 shadow-sm'
                               }`}
                             >
                               <div className="flex items-center justify-between gap-1">
-                                <span className="font-mono text-[11px] font-semibold text-indigo-700 bg-indigo-50 px-2 py-0.5 rounded">
+                                <span className="shrink-0 font-mono text-[11px] font-semibold text-indigo-700 bg-indigo-50 px-2 py-0.5 rounded">
                                   {t.key}
                                 </span>
                                 {getPriorityBadge(t.priority)}
                               </div>
 
-                              <h4 className="text-xs font-semibold text-slate-900 leading-snug">
+                              <h4 className="text-xs font-semibold text-slate-900 leading-snug break-words line-clamp-3">
                                 {displayTicketSubject(t.subject)}
                               </h4>
 
@@ -1761,7 +1769,7 @@ export default function ServiceDeskTab({
                                 </div>
                               )}
 
-                              <div className="flex items-center justify-between pt-2 border-t border-slate-100 gap-1">
+                              <div className="flex flex-wrap items-center justify-between pt-2 border-t border-slate-100 gap-1.5">
                                 {renderRealtimeSlaBadge(t, true)}
                                 <select
                                   aria-label={`Mudar status de ${t.key}`}
@@ -1771,7 +1779,7 @@ export default function ServiceDeskTab({
                                     e.stopPropagation();
                                     void handleStatusSelect(t, e.target.value);
                                   }}
-                                  className="px-1.5 py-0.5 rounded border border-slate-200 bg-slate-50 text-[10px] text-slate-700"
+                                  className="ml-auto max-w-full min-w-0 px-1.5 py-0.5 rounded border border-slate-200 bg-slate-50 text-[10px] text-slate-700 cursor-pointer"
                                 >
                                   <option value="OPEN">Aberto</option>
                                   <option value="IN_PROGRESS">Atendimento</option>
@@ -1783,6 +1791,18 @@ export default function ServiceDeskTab({
                             </div>
                           );
                         })}
+
+                        {hiddenCount > 0 && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setKanbanVisible((prev) => ({ ...prev, [col.id]: visibleCount + TICKET_LIST_PAGE_SIZE }))
+                            }
+                            className="w-full py-2 rounded-lg border border-dashed border-slate-300 text-[11px] font-semibold text-slate-600 hover:bg-slate-50 cursor-pointer"
+                          >
+                            Mostrar mais {Math.min(TICKET_LIST_PAGE_SIZE, hiddenCount)} (faltam {hiddenCount})
+                          </button>
+                        )}
 
                         {colTickets.length === 0 && (
                           <div className="py-8 text-center text-xs text-slate-400">
