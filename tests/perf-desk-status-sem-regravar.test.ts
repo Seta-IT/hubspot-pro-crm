@@ -6,7 +6,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { createInMemoryRepository } from '../src/db/repository';
-import { CrmApiRouter, TRUSTED_INTERNAL_CONTEXT, shouldSkipUnchangedStatePersist } from '../src/api/router';
+import { CrmApiRouter, TRUSTED_INTERNAL_CONTEXT, shouldSkipUnchangedStatePersist, shouldSnapshotStateForWrite } from '../src/api/router';
 import { kvPersistPayloadText } from '../src/db/postgres';
 import type { CrmDatabaseState } from '../src/db/types';
 
@@ -28,16 +28,13 @@ function storeRouter() {
   return { router, tickets, writes: () => writes };
 }
 
-describe('Perf 18/12: escrita de chamado so grava o estado se ele mudou', () => {
-  it('rotas de escrita de chamado usam a impressao digital; leituras e outras rotas nao', () => {
-    assert.equal(shouldSkipUnchangedStatePersist('PATCH', '/api/tickets/JSM-101'), true);
-    assert.equal(shouldSkipUnchangedStatePersist('POST', '/api/tickets/JSM-101/comments'), true);
-    assert.equal(shouldSkipUnchangedStatePersist('POST', '/api/tickets'), true);
-    assert.equal(shouldSkipUnchangedStatePersist('DELETE', '/api/tickets/JSM-101'), true);
-    assert.equal(shouldSkipUnchangedStatePersist('GET', '/api/tickets/JSM-101'), false);
-    assert.equal(shouldSkipUnchangedStatePersist('PATCH', '/api/deals/d1'), false);
-    assert.equal(shouldSkipUnchangedStatePersist('POST', '/api/ticketsx'), false);
+describe('Perf 18/12: escritas so gravam o crm_state_v1 se ele mudou', () => {
+  it('toda escrita tira a foto do estado; leituras nao', () => {
+    for (const m of ['POST', 'PUT', 'PATCH', 'DELETE', 'patch']) assert.equal(shouldSnapshotStateForWrite(m), true, m);
+    for (const m of ['GET', 'HEAD', 'OPTIONS']) assert.equal(shouldSnapshotStateForWrite(m), false, m);
+    // A impressao digital canonica (mais cara) continua so na abertura/login.
     assert.equal(shouldSkipUnchangedStatePersist('POST', '/api/bootstrap'), true);
+    assert.equal(shouldSkipUnchangedStatePersist('PATCH', '/api/tickets/JSM-101'), false);
   });
 
   it('PATCH de status nao regrava o crm_state_v1', async () => {
@@ -56,5 +53,21 @@ describe('Perf 18/12: escrita de chamado so grava o estado se ele mudou', () => 
     assert.equal(res.status, 200, JSON.stringify(res.body));
     assert.equal((res.body as { data?: { status?: string } }).data?.status, next);
     assert.equal(writes(), before, 'estado igual ao do banco => nao grava');
+  });
+
+  it('escrita que muda o estado (negocio) continua gravando', async () => {
+    const { router, writes } = storeRouter();
+    const deal = (router as unknown as { repo: { listDeals: () => Array<{ id: string; title: string }> } }).repo.listDeals()[0];
+    assert.ok(deal, 'seed tem negocios');
+    const before = writes();
+    const res = await router.dispatch({
+      method: 'PATCH',
+      path: `/api/deals/${deal.id}`,
+      query: {},
+      body: { title: `${deal.title} (editado)` },
+      context: TRUSTED_INTERNAL_CONTEXT,
+    });
+    assert.equal(res.status, 200, JSON.stringify(res.body));
+    assert.equal(writes(), before + 1, 'mudanca real => grava');
   });
 });
