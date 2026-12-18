@@ -50,6 +50,7 @@ import {
   type TimelineAssociations,
 } from '../../lib/email-composer';
 import { EMAIL_OUTLOOK_FALLBACK_NOTICE } from '../../lib/client-email-send-ui';
+import { EMAIL_MERGE_FIELD_GROUPS } from '../../lib/email-merge-fields';
 import {
   BTN_PRIMARY,
   mailboxApi,
@@ -80,7 +81,7 @@ export interface CrmEmailComposerModalProps {
   suggestions?: string[];
   recordLabel?: string;
   contact?: ComposerContactInput | null;
-  company?: { id: string; name?: string | null; domain?: string | null } | null;
+  company?: { id: string; name?: string | null; domain?: string | null; cnpj?: string | null } | null;
   deal?: { id: string; title?: string | null; value?: number | null } | null;
   associatedContacts?: ComposerContactInput[];
   canSendEmail?: boolean;
@@ -255,8 +256,12 @@ export function CrmEmailComposerModal({
       contact: contact || (recipients[0] ? { firstName: recipients[0].name.split(' ')[0], email: recipients[0].email, name: recipients[0].name } : null),
       company,
       deal,
+      sender: (() => {
+        const acc = status?.accounts.find((a) => a.id === accountId);
+        return acc ? { name: acc.displayName, email: acc.mailboxAddress } : null;
+      })(),
     }),
-    [contact, company, deal, recipients]
+    [contact, company, deal, recipients, status, accountId]
   );
 
   useEffect(() => {
@@ -1098,24 +1103,27 @@ export function CrmEmailComposerModal({
             </button>
             {showInsert && (
               <div className="absolute bottom-full left-0 mb-1 z-20 w-56 max-h-56 overflow-y-auto rounded-lg border border-slate-200 bg-white shadow-xl p-1">
-                <p className="px-2 py-1 text-[10px] font-semibold uppercase text-slate-400">Variáveis do registro</p>
-                {[
-                  ['contact.firstName', 'Nome do contato'],
-                  ['contact.email', 'E-mail do contato'],
-                  ['company.name', 'Empresa'],
-                  ['deal.title', 'Negócio'],
-                ].map(([key, label]) => (
-                  <button
-                    key={key}
-                    type="button"
-                    onClick={() => {
-                      insertText(fillTemplateVars(`{{${key}}}`, varCtx) || `{{${key}}}`);
-                      setShowInsert(false);
-                    }}
-                    className="w-full text-left px-2 py-1.5 text-xs text-slate-700 hover:bg-slate-50 cursor-pointer"
-                  >
-                    {label}
-                  </button>
+                {EMAIL_MERGE_FIELD_GROUPS.filter((g) => g.id !== 'proposal').map((g) => (
+                  <div key={g.id}>
+                    <p className="px-2 py-1 text-[10px] font-semibold uppercase text-slate-400">{g.label}</p>
+                    {g.fields.map((f) => (
+                      <button
+                        key={f.key}
+                        type="button"
+                        data-testid={`crm-mail-field-${f.key}`}
+                        onClick={() => {
+                          // Valor do registro entra direto; sem valor, entra o campo {{chave}}.
+                          const token = `{{${f.key}}}`;
+                          const filled = fillTemplateVars(token, varCtx);
+                          insertText(filled && filled.trim() ? filled : token);
+                          setShowInsert(false);
+                        }}
+                        className="w-full text-left px-2 py-1.5 text-xs text-slate-700 hover:bg-slate-50 cursor-pointer"
+                      >
+                        {f.label}
+                      </button>
+                    ))}
+                  </div>
                 ))}
                 <p className="px-2 py-1 text-[10px] font-semibold uppercase text-slate-400">Modelos</p>
                 {templates.slice(0, 6).map((tpl) => (

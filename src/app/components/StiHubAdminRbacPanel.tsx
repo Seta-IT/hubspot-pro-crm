@@ -11,7 +11,9 @@ function sanitizeIamUserPatch(patch: Record<string, unknown>): Record<string, un
   if (pw) out.password = pw;
   return out;
 }
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
+import { MergeFieldPicker } from './email/MergeFieldPicker';
+import { insertAtCursor, type EmailMergeField } from '../lib/email-merge-fields';
 import CertificateA1UploadCard from './CertificateA1UploadCard';
 import ErpGeneralSettingsPage from './ErpGeneralSettingsPage';
 import { useErpConfigAccess } from './useErpConfigAccess';
@@ -265,13 +267,26 @@ export default function StiHubAdminRbacPanel({
   const [lastTestProtocol, setLastTestProtocol] = useState<string | null>(null);
   const [tplName, setTplName] = useState('');
   const [tplCategory, setTplCategory] = useState<CrmEmailTemplateCategory>('PROPOSTA');
-  const [tplSubject, setTplSubject] = useState(
-    '[Seta Telecom] Proposta Comercial {{deal.title}} — {{company.name}}'
-  );
-  const [tplBody, setTplBody] = useState(
-    'Olá {{contact.firstName}},\n\nSegue o link oficial da Proposta Comercial em PDF A4 da Seta Telecom para {{company.name}} (isenta de ISS conforme Súmula Vinculante 31 STF):\n{{proposta.link_pdf}}\n\nAtenciosamente,\n{{sender.name}}'
-  );
+  const [tplSubject, setTplSubject] = useState('');
+  const [tplBody, setTplBody] = useState('');
   const [savingTpl, setSavingTpl] = useState(false);
+  // Edição de um modelo já salvo (PUT); null = criando um novo.
+  const [editingTplId, setEditingTplId] = useState<string | null>(null);
+  const tplSubjectRef = useRef<HTMLInputElement | null>(null);
+  const tplBodyRef = useRef<HTMLTextAreaElement | null>(null);
+  const insertTplField = (target: 'subject' | 'body', field: EmailMergeField) => {
+    const token = `{{${field.key}}}`;
+    const el = target === 'subject' ? tplSubjectRef.current : tplBodyRef.current;
+    const current = target === 'subject' ? tplSubject : tplBody;
+    const { value, cursor } = insertAtCursor(current, token, el?.selectionStart, el?.selectionEnd);
+    if (target === 'subject') setTplSubject(value);
+    else setTplBody(value);
+    requestAnimationFrame(() => {
+      if (!el) return;
+      el.focus();
+      el.setSelectionRange(cursor, cursor);
+    });
+  };
 
   // User Edit Modal State
   const [editingUser, setEditingUser] = useState<StiHubUserRecord | null>(null);
@@ -973,21 +988,32 @@ export default function StiHubAdminRbacPanel({
     if (!tplName.trim() || !tplSubject.trim() || !tplBody.trim()) return;
     setSavingTpl(true);
     try {
-      const res = await fetch('/api/email-templates', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          name: tplName.trim(),
-          category: tplCategory,
-          subject: tplSubject.trim(),
-          body: tplBody,
-          createdBy: activeUser?.name || 'Marcelo Lopes Mira',
-        }),
-      });
+      const editing = editingTplId;
+      const res = await fetch(
+        editing ? `/api/email-templates/${encodeURIComponent(editing)}` : '/api/email-templates',
+        {
+          method: editing ? 'PUT' : 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            name: tplName.trim(),
+            category: tplCategory,
+            subject: tplSubject.trim(),
+            body: tplBody,
+          }),
+        }
+      );
       if (res.ok) {
         setTplName('');
-        onShowToast(`Modelo dinâmico "${tplName}" salvo na biblioteca STI-hub!`);
+        setEditingTplId(null);
+        onShowToast(editing ? `Modelo "${tplName}" atualizado.` : `Modelo "${tplName}" salvo na biblioteca.`);
         await onRefresh();
+      } else {
+        let msg = 'Não foi possível salvar o modelo.';
+        try {
+          const j = await res.json();
+          if (j?.error) msg = String(j.error);
+        } catch {}
+        onShowToast(msg);
       }
     } finally {
       setSavingTpl(false);
@@ -1481,8 +1507,22 @@ export default function StiHubAdminRbacPanel({
             </div>
 
             <form onSubmit={handleCreateEmailTemplate} className="space-y-3 pt-2 border-t border-slate-200 text-xs">
-              <div className="font-semibold text-slate-900">
-                + Criar Novo Modelo Dinâmico de E-mail
+              <div className="flex items-center justify-between gap-2">
+                <div className="font-semibold text-slate-900">
+                  {editingTplId ? 'Editar modelo de e-mail' : '+ Criar novo modelo de e-mail'}
+                </div>
+                {editingTplId && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditingTplId(null);
+                      setTplName('');
+                    }}
+                    className="text-[11px] font-semibold text-slate-500 hover:text-slate-800 cursor-pointer"
+                  >
+                    Cancelar edição
+                  </button>
+                )}
               </div>
               <div className="grid grid-cols-2 gap-2">
                 <input
@@ -1505,16 +1545,36 @@ export default function StiHubAdminRbacPanel({
                   <option value="RENOVACAO">RENOVAÇÃO CONTRATUAL</option>
                 </select>
               </div>
-              <input
-                type="text"
-                required
-                value={tplSubject}
-                onChange={(e) => setTplSubject(e.target.value)}
-                placeholder="Assunto com variáveis {{company.name}}"
-                className="w-full px-3 py-2 rounded-lg border border-slate-300"
-              />
+              <div className="flex items-center gap-2">
+                <input
+                  ref={tplSubjectRef}
+                  type="text"
+                  required
+                  value={tplSubject}
+                  onChange={(e) => setTplSubject(e.target.value)}
+                  placeholder="Assunto"
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300"
+                />
+                <MergeFieldPicker
+                  label="Campo"
+                  align="right"
+                  onPick={(f) => insertTplField('subject', f)}
+                  testId="tpl-subject-field"
+                />
+              </div>
+              <div className="flex items-center justify-between">
+                <span className="text-[11px] text-slate-500">
+                  Os campos entram como {'{{campo}}'} e viram o dado do cliente ao abrir o e-mail.
+                </span>
+                <MergeFieldPicker
+                  align="right"
+                  onPick={(f) => insertTplField('body', f)}
+                  testId="tpl-body-field"
+                />
+              </div>
               <textarea
-                rows={4}
+                ref={tplBodyRef}
+                rows={10}
                 required
                 value={tplBody}
                 onChange={(e) => setTplBody(e.target.value)}
@@ -1525,7 +1585,7 @@ export default function StiHubAdminRbacPanel({
                 disabled={savingTpl}
                 className="w-full py-2.5 rounded-lg bg-[#0d2b4e] hover:bg-[#1e3a6e] text-white font-semibold cursor-pointer"
               >
-                {savingTpl ? 'Salvando...' : 'Salvar Modelo na Biblioteca'}
+                {savingTpl ? 'Salvando...' : editingTplId ? 'Salvar alterações' : 'Salvar modelo na biblioteca'}
               </button>
             </form>
           </div>
@@ -1542,8 +1602,7 @@ export default function StiHubAdminRbacPanel({
                 </h3>
               </div>
               <span className="text-[11px] text-slate-500">
-                Variáveis: <code>{'{{contact.firstName}}'}</code>, <code>{'{{company.name}}'}</code>,{' '}
-                <code>{'{{proposta.link_pdf}}'}</code>
+                Use &quot;Inserir campo&quot; para colocar nome, empresa, proposta ou vendedor.
               </span>
             </div>
 
@@ -1560,8 +1619,24 @@ export default function StiHubAdminRbacPanel({
                       </span>
                       <strong className="text-sm text-slate-900">{tpl.name}</strong>
                     </div>
-                    <span className="text-[11px] text-slate-500">
-                      Usos: <strong>{tpl.usageCount}</strong> • Autor: {tpl.createdBy}
+                    <span className="flex items-center gap-3 text-[11px] text-slate-500">
+                      <span>
+                        Usos: <strong>{tpl.usageCount}</strong> • Autor: {tpl.createdBy}
+                      </span>
+                      <button
+                        type="button"
+                        data-testid={`tpl-edit-${tpl.id}`}
+                        onClick={() => {
+                          setEditingTplId(tpl.id);
+                          setTplName(tpl.name);
+                          setTplCategory(tpl.category);
+                          setTplSubject(tpl.subject);
+                          setTplBody(tpl.body);
+                        }}
+                        className="font-semibold text-[#1e3a6e] hover:underline cursor-pointer"
+                      >
+                        Editar
+                      </button>
                     </span>
                   </div>
                   <div className="font-semibold text-[#1e3a6e]">Assunto: {tpl.subject}</div>

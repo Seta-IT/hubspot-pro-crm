@@ -23,6 +23,7 @@ import { DEFAULT_PROPOSAL_INTRODUCTION, displayProposalTitle } from '../app/lib/
 import { applyProposalCommercialNotesDefault, proposalNoteDefaultTypeKey } from '../app/lib/proposal-note-defaults';
 import { calendarDaysBetween, parseIsoDate } from '../app/lib/br-date';
 import { resolveProposalValidityForSave } from '../app/lib/proposal-validity';
+import { PROPOSAL_EMAIL_TEMPLATES } from '../app/lib/proposal-email-template-defs';
 import { buildDefaultTechnicalSupportClauses, isTechnicalSupportProposal } from '../app/lib/proposal-technical-clauses';
 import { burnPasswordVerification, hashPasswordScrypt, isScryptPasswordHash, LOGIN_GENERIC_ERROR, verifyStoredPassword } from './password-hash';
 import fs from 'fs';
@@ -8801,6 +8802,7 @@ export class CrmRepository {
     if (!Array.isArray(this.state.emailTemplates)) {
       this.state.emailTemplates = createInitialSeedState().emailTemplates || [];
     }
+    this.seedProposalEmailTemplates();
     if (!Array.isArray(this.state.snippets)) {
       this.state.snippets = createInitialSeedState().snippets || [];
     }
@@ -8981,6 +8983,38 @@ export class CrmRepository {
       return true;
     }
     return false;
+  }
+
+  /**
+   * E-mail de proposta por tipo de orçamento (18/12/2026): grava os 5 modelos padrão em
+   * Modelos de e-mail uma única vez. Se a equipe editar, vale a edição; se excluir, não volta.
+   */
+  private seedProposalEmailTemplates(): void {
+    const seeded = new Set(this.state.seededEmailTemplateIds || []);
+    const list = this.state.emailTemplates!;
+    const now = new Date().toISOString();
+    let changed = false;
+    for (const def of PROPOSAL_EMAIL_TEMPLATES) {
+      if (seeded.has(def.id)) continue;
+      seeded.add(def.id);
+      changed = true;
+      if (list.some((t) => t.id === def.id)) continue;
+      list.push({
+        id: def.id,
+        name: def.name,
+        category: "PROPOSTA",
+        subject: def.subject,
+        body: def.body,
+        createdBy: "Sistema STI-hub",
+        usageCount: 0,
+        createdAt: now,
+        updatedAt: now,
+      });
+    }
+    if (changed) {
+      this.state.seededEmailTemplateIds = [...seeded];
+      this.save();
+    }
   }
 
   listEmailTemplates(): CrmEmailTemplate[] {

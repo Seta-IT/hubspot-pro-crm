@@ -2778,6 +2778,8 @@ export interface CrmDatabaseState {
   /** Foto de cada merge de empresas (antes/depois e o que foi movido), base do desfazer. */
   companyMergeSnapshots?: CrmCompanyMergeSnapshot[];
   emailTemplates?: CrmEmailTemplate[];
+  /** Modelos padrão já gravados uma vez (não voltam se a equipe excluir). */
+  seededEmailTemplateIds?: string[];
   proposalFollowupEnrollments?: ProposalFollowupEnrollment[];
   snippets?: CrmSnippet[];
   marketingEmails?: MarketingEmailBroadcast[];

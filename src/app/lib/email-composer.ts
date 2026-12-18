@@ -2,6 +2,7 @@
 // Sem I/O: dias úteis da tarefa, destinatários por tipo de registro e associação na timeline.
 
 import { FOLLOWUP_HOLIDAYS } from '../../modules/deals/proposal-followup-config';
+import { renderEmailMergeFields } from './email-merge-fields';
 
 export const COMPOSER_TIMEZONE = 'America/Sao_Paulo';
 
@@ -292,9 +293,9 @@ export interface TemplateVarContext {
     name?: string | null;
     jobTitle?: string | null;
   } | null;
-  company?: { name?: string | null; domain?: string | null } | null;
+  company?: { name?: string | null; domain?: string | null; cnpj?: string | null } | null;
   deal?: { title?: string | null; value?: number | null } | null;
-  sender?: { name?: string | null; email?: string | null } | null;
+  sender?: { name?: string | null; email?: string | null; phone?: string | null } | null;
 }
 
 export function fillTemplateVars(text: string, ctx: TemplateVarContext): string {
@@ -311,15 +312,19 @@ export function fillTemplateVars(text: string, ctx: TemplateVarContext): string 
     'company.name': String(ctx.company?.name || ''),
     companyName: String(ctx.company?.name || ''),
     'company.domain': String(ctx.company?.domain || ''),
+    'company.cnpj': String(ctx.company?.cnpj || ''),
     'deal.title': String(ctx.deal?.title || ''),
     'deal.name': String(ctx.deal?.title || ''),
     'deal.value': ctx.deal?.value != null ? String(ctx.deal.value) : '',
     'sender.name': String(ctx.sender?.name || ''),
     'sender.email': String(ctx.sender?.email || ''),
+    'sender.phone': String(ctx.sender?.phone || ''),
   };
-  return String(text || '').replace(/\{\{\s*([a-zA-Z0-9_.]+)\s*\}\}/g, (_, key: string) => {
-    return Object.prototype.hasOwnProperty.call(vars, key) ? vars[key] : `{{${key}}}`;
-  });
+  if (ctx.deal?.value != null) {
+    vars['deal.value'] = Number(ctx.deal.value).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
+  }
+  // Catálogo único de campos chave (email-merge-fields): aceita também os nomes antigos.
+  return renderEmailMergeFields(String(text || ''), vars);
 }
 
 export function canSendCrmEmailFromPermissions(
