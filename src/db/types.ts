@@ -2783,6 +2783,8 @@ export interface CrmDatabaseState {
   companyAliases?: CrmCompanyAlias[];
   /** Foto de cada merge de empresas (antes/depois e o que foi movido), base do desfazer. */
   companyMergeSnapshots?: CrmCompanyMergeSnapshot[];
+  /** Foto de cada merge de contatos (18/12): base do desfazer pela ficha. */
+  contactMergeSnapshots?: CrmContactMergeSnapshot[];
   emailTemplates?: CrmEmailTemplate[];
   /** Modelos padrão já gravados uma vez (não voltam se a equipe excluir). */
   seededEmailTemplateIds?: string[];
@@ -2873,6 +2875,23 @@ export interface CrmCompanyMergeSuggestionNote {
   score: number;
   band: string | null;
   note: string;
+}
+
+export interface CrmContactMergeSnapshot {
+  id: string;
+  status: 'ACTIVE' | 'UNDONE';
+  mergedAt: string;
+  actorName: string;
+  actorEmail: string | null;
+  keptId: string;
+  mergedId: string;
+  /** Contato que ficou, como era antes do merge. */
+  keptBefore: Contact;
+  /** Contato removido, inteiro. */
+  merged: Contact;
+  moved: { timelineEventIds: string[]; dealIds: string[]; enrollmentIds: string[] };
+  undoneAt?: string;
+  undoneBy?: string;
 }
 
 export interface CrmCompanyMergeSnapshot {

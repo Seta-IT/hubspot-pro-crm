@@ -28,6 +28,8 @@ import AssociationSidePanel from '../AssociationSidePanel';
 import AssociatedRecordsListPanel from '../AssociatedRecordsListPanel';
 import DealInlineProperty from '../DealInlineProperty';
 import CrmRecordAuditHistory from '../CrmRecordAuditHistory';
+import CompanyMergesPanel from '../company-record/CompanyMergesPanel';
+import { MergeRecordModal, RecordActionsMenu } from '../record-page/RecordActionsMenu';
 import { HubSpotCardEmailComposer, HubSpotRecordTasksSection } from '../HubSpotEmailAndTasksPanel';
 import { CrmEmailComposerModal } from '../email/CrmEmailComposerModal';
 import { mailboxApi, type TimelineEmailView } from '../email/mailbox-client';
@@ -70,6 +72,8 @@ export type ContactRecordDeal = Deal & { stageName?: string | null };
 export interface ContactRecordPermissions {
   canEdit: boolean;
   canDelete: boolean;
+  /** Alçada de mesclar + editar contatos (servidor). */
+  canMerge?: boolean;
   canViewCompanies: boolean;
   canViewDeals: boolean;
   canEditCompanies?: boolean;
@@ -175,6 +179,7 @@ export default function ContactRecordPage(props: ContactRecordPageProps) {
   const [agenda, setAgenda] = useState<AgendaItem[]>([]);
   const [assocPicker, setAssocPicker] = useState<AssociationKind | null>(null);
   const [viewAll, setViewAll] = useState<'companies' | 'deals' | null>(null);
+  const [mergeOpen, setMergeOpen] = useState(false);
   const [enriching, setEnriching] = useState(false);
   const [enrichFeedback, setEnrichFeedback] = useState<string | null>(null);
 
@@ -287,6 +292,31 @@ export default function ContactRecordPage(props: ContactRecordPageProps) {
   const usage = contactUsage ? contactUsage(data) : { inUse: false, usageText: '' };
   const presentedContact: Contact = { ...data, email: primaryEmail };
   const linkedContacts = data.companyId ? contacts.filter((c) => c.companyId === data.companyId && c.id !== data.id) : [];
+
+  const mergeContacts = async (keepId: string, mergeId: string) => {
+    if (!f) throw new Error('Sem conexão.');
+    const res = await f('/api/data-health/merge', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ entityType: 'CONTACT', primaryId: keepId, duplicateId: mergeId }),
+    });
+    const json = (await res.json().catch(() => ({}))) as { error?: string };
+    if (!res.ok) throw new Error(json.error || 'Não foi possível mesclar os contatos.');
+    onShowToast?.('Contatos mesclados. Dá para desfazer em Unificações.');
+    await reload();
+  };
+  const deleteContact = async () => {
+    if (usage.inUse) {
+      onShowToast?.(usage.usageText || 'Este contato está em uso e não pode ser excluído.');
+      return;
+    }
+    if (!window.confirm(`Excluir o contato "${name}"? Esta ação não pode ser desfeita.`)) return;
+    try {
+      await onDeleteContact(data.id);
+    } catch {
+      /* a mensagem já saiu no aviso */
+    }
+  };
 
   const saveField = async (patch: Record<string, unknown>) => {
     if (!canEdit) throw new Error('Seu perfil não pode editar este contato.');
@@ -429,8 +459,27 @@ export default function ContactRecordPage(props: ContactRecordPageProps) {
         <button type="button" onClick={onBack} className="inline-flex items-center gap-1 text-xs font-semibold text-sky-700 hover:underline cursor-pointer" data-testid="contact-record-back">
           <ArrowLeft className="w-3.5 h-3.5" /> Contatos
         </button>
-        <div className="text-xs font-semibold text-slate-500 truncate">{name}</div>
+        <div className="flex items-center gap-2 min-w-0">
+          <div className="text-xs font-semibold text-slate-500 truncate">{name}</div>
+          <RecordActionsMenu
+            testId="contact-record-actions"
+            canMerge={Boolean(perms.canMerge)}
+            canDelete={Boolean(perms.canDelete)}
+            onMerge={() => setMergeOpen(true)}
+            onDelete={() => void deleteContact()}
+          />
+        </div>
       </div>
+      {mergeOpen ? (
+        <MergeRecordModal
+          kind="contact"
+          current={data}
+          candidates={contacts}
+          companyName={(id) => (id ? companies.find((c) => c.id === id)?.name || '' : 'Sem empresa')}
+          onConfirm={mergeContacts}
+          onClose={() => setMergeOpen(false)}
+        />
+      ) : null}
 
       <div className="grid grid-cols-1 lg:grid-cols-12 flex-1 min-h-0">
         {/* ESQUERDA */}
@@ -490,6 +539,7 @@ export default function ContactRecordPage(props: ContactRecordPageProps) {
               ))}
               {moreOpen ? (
                 <MoreActivitiesMenu
+                  stretch
                   onPick={(id) => (id === 'MEETING' ? openActivity('MEETING') : openActivity('LOG', id))}
                   onClose={() => setMoreOpen(false)}
                   extra={[
@@ -644,6 +694,7 @@ export default function ContactRecordPage(props: ContactRecordPageProps) {
                   initialTasks={data.tasks}
                   onTasksChanged={() => void reload()}
                 />
+                <CompanyMergesPanel kind="contact" companyId={data.id} fetcher={f} onShowToast={onShowToast} onChanged={() => void reload()} />
                 <CrmRecordAuditHistory entityType="CONTACT" entityId={data.id} refreshKey={data} />
               </div>
             ) : centerTab === 'ACTIVITIES' ? (

@@ -32,6 +32,7 @@ import AssociatedRecordsListPanel from '../AssociatedRecordsListPanel';
 import DealInlineProperty from '../DealInlineProperty';
 import CrmRecordAuditHistory from '../CrmRecordAuditHistory';
 import CompanyMergesPanel from './CompanyMergesPanel';
+import { MergeRecordModal, RecordActionsMenu } from '../record-page/RecordActionsMenu';
 import { HubSpotCardEmailComposer, HubSpotRecordTasksSection } from '../HubSpotEmailAndTasksPanel';
 import { CrmEmailComposerModal } from '../email/CrmEmailComposerModal';
 import { mailboxApi, type TimelineEmailView } from '../email/mailbox-client';
@@ -75,6 +76,8 @@ export type CompanyRecordTicket = { id: string; key: string; subject: string; st
 export interface CompanyRecordPermissions {
   canEdit: boolean;
   canDelete: boolean;
+  /** Alçada de mesclar + editar empresas (servidor). */
+  canMerge?: boolean;
   canViewContacts: boolean;
   canViewDeals: boolean;
   canEditContacts?: boolean;
@@ -138,6 +141,8 @@ export interface CompanyRecordPageProps {
   onOpenDeal?: (id: string) => void;
   onOpenTicket?: (id: string) => void;
   onUpdateCompany: (companyId: string, patch: Record<string, unknown>) => Promise<void>;
+  /** Excluir pela ficha (Ações > Excluir); sem ele o item não aparece. */
+  onDeleteCompany?: (companyId: string) => Promise<void>;
   onUpdateContact?: (contactId: string, patch: Record<string, unknown>) => Promise<void>;
   onUpdateDeal?: (dealId: string, patch: Record<string, unknown>, options?: { silent?: boolean }) => Promise<void>;
   onEnrichCompany?: (companyId: string) => Promise<{ fieldsUpdated: string[]; domain?: string | null; source: string | null } | null>;
@@ -172,6 +177,7 @@ export default function CompanyRecordPage(props: CompanyRecordPageProps) {
     onOpenDeal,
     onOpenTicket,
     onUpdateCompany,
+    onDeleteCompany,
     onUpdateContact,
     onUpdateDeal,
     onEnrichCompany,
@@ -200,6 +206,7 @@ export default function CompanyRecordPage(props: CompanyRecordPageProps) {
   const [enriching, setEnriching] = useState(false);
   const [enrichFeedback, setEnrichFeedback] = useState<string | null>(null);
   const [linkingIds, setLinkingIds] = useState<string[]>([]);
+  const [mergeOpen, setMergeOpen] = useState(false);
 
   const reload = useCallback(async () => {
     if (!f) return;
@@ -464,6 +471,34 @@ export default function CompanyRecordPage(props: CompanyRecordPageProps) {
     </div>
   );
 
+  const mergeCompanies = async (keepId: string, mergeId: string) => {
+    if (!f) throw new Error('Sem conexão.');
+    const res = await f('/api/companies/merge', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ primaryId: keepId, duplicateId: mergeId, confirmMissingCnpj: true }),
+    });
+    const json = (await res.json().catch(() => ({}))) as { error?: string; data?: { primaryId?: string } };
+    if (!res.ok) throw new Error(json.error || 'Não foi possível mesclar as empresas.');
+    const keptId = json.data?.primaryId || keepId;
+    onShowToast?.('Empresas mescladas. Dá para desfazer em Unificações.');
+    if (keptId !== data.id && onOpenCompany) onOpenCompany(keptId);
+    else await reload();
+  };
+  const deleteCompany = async () => {
+    if (!onDeleteCompany) return;
+    const n = data.contacts.length;
+    const d = data.deals.length;
+    const extra = n || d ? `\n\nEla tem ${n} contato(s) e ${d} negócio(s) associados.` : '';
+    if (!window.confirm(`Excluir a empresa "${name}"? Esta ação não pode ser desfeita.${extra}`)) return;
+    try {
+      await onDeleteCompany(data.id);
+      onBack();
+    } catch {
+      /* a mensagem já saiu no aviso */
+    }
+  };
+
   const suggestions = data.suggestedContacts || [];
   const duplicates = data.duplicateCompanies || [];
   const canLink = Boolean(perms.canEditContacts && onUpdateContact);
@@ -644,7 +679,16 @@ export default function CompanyRecordPage(props: CompanyRecordPageProps) {
         <button type="button" onClick={onBack} className="inline-flex items-center gap-1 text-xs font-semibold text-sky-700 hover:underline cursor-pointer" data-testid="company-record-back">
           <ArrowLeft className="w-3.5 h-3.5" /> Empresas
         </button>
-        <div className="text-xs font-semibold text-slate-500 truncate">{name}</div>
+        <div className="flex items-center gap-2 min-w-0">
+          <div className="text-xs font-semibold text-slate-500 truncate">{name}</div>
+          <RecordActionsMenu
+            testId="company-record-actions"
+            canMerge={Boolean(perms.canMerge)}
+            canDelete={Boolean(perms.canDelete && onDeleteCompany)}
+            onMerge={() => setMergeOpen(true)}
+            onDelete={() => void deleteCompany()}
+          />
+        </div>
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-12 flex-1 min-h-0">
@@ -700,6 +744,7 @@ export default function CompanyRecordPage(props: CompanyRecordPageProps) {
               ))}
               {moreOpen ? (
                 <MoreActivitiesMenu
+                  stretch
                   onPick={(id) => (id === 'MEETING' ? openActivity('MEETING') : openActivity('LOG', id))}
                   onClose={() => setMoreOpen(false)}
                   extra={[
@@ -967,6 +1012,10 @@ export default function CompanyRecordPage(props: CompanyRecordPageProps) {
             />
           </div>
         </div>
+      ) : null}
+
+      {mergeOpen ? (
+        <MergeRecordModal kind="company" current={data} candidates={companies || []} onConfirm={mergeCompanies} onClose={() => setMergeOpen(false)} />
       ) : null}
 
       {assocPicker ? (

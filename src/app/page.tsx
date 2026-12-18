@@ -3115,6 +3115,10 @@ export default function HubSpotProCrmApp() {
                       setActiveModule('SERVICE_DESK');
                     }}
                     onUpdateCompany={updateCompanyFromRecord}
+                    onDeleteCompany={async (id) => {
+                      await handleDeleteCompany(id);
+                      setCompanyRecordId(null);
+                    }}
                     onUpdateContact={handleUpdateContact}
                     onUpdateDeal={handleUpdateDeal}
                     onEnrichCompany={handleEnrichCompany}

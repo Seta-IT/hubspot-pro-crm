@@ -6121,6 +6121,65 @@ export class CrmApiRouter {
     };
   }
 
+  /** GET /api/contacts/:id/merges — mesclagens em que o contato ficou (base do botão Desfazer). */
+  private contactMergesRoute(rawId: string, query: Record<string, string | undefined>, ctx: { trustedInternal: boolean; serviceAccount?: boolean }): ApiResponse {
+    const headers = this.noStoreHeaders();
+    const guard = this.crmActivityRowGuard(query, ctx, {});
+    if (!guard.ok) return { status: guard.status, body: guard.body, headers };
+    const perm = this.sessionCrmItemPermission(query, ctx, 'crm.contacts');
+    if (!perm.view) return { status: 403, headers, body: { error: 'Seu perfil não tem permissão para ver contatos.', code: 'CRM_CONTACTS_FORBIDDEN' } };
+    const safe = sanitizeContactRecordId(rawId);
+    const contact = safe ? this.repo.getContactById(safe) : undefined;
+    if (!contact || !guard.canSee({ contactId: contact.id })) return { status: 404, headers, body: { error: 'Contato não encontrado.' } };
+    const canMerge = this.hubspotPendingCanDecide(query, ctx);
+    const me = String(guard.actor?.email || '').toLowerCase();
+    const data = this.repo
+      .listContactMergeSnapshots({ contactId: contact.id })
+      .filter((s) => s.keptId === contact.id)
+      .slice(0, 50)
+      .map((s) => ({
+        id: s.id,
+        status: s.status,
+        mergedAt: s.mergedAt,
+        actorName: s.actorName,
+        keptId: s.keptId,
+        mergedId: s.mergedId,
+        mergedName: `${s.merged.firstName || ''} ${s.merged.lastName || ''}`.trim() || s.merged.email || '',
+        undoneAt: s.undoneAt || null,
+        canUndo: s.status === 'ACTIVE' && perm.edit && (canMerge || (Boolean(me) && String(s.actorEmail || '').toLowerCase() === me)),
+      }));
+    return { status: 200, headers, body: { data } };
+  }
+
+  /** POST /api/contacts/merge/undo { mergeId } — alçada de mesclar (ou quem mesclou) + editar contatos. */
+  private undoContactMergeRoute(body: Record<string, unknown>, query: Record<string, string | undefined>, ctx: { trustedInternal: boolean; serviceAccount?: boolean }): ApiResponse {
+    const headers = this.noStoreHeaders();
+    const guard = this.crmActivityRowGuard(query, ctx, {});
+    if (!guard.ok) return { status: guard.status, body: guard.body, headers };
+    const mergeId = typeof body.mergeId === 'string' ? body.mergeId.trim().slice(0, 80) : '';
+    if (!mergeId) return { status: 400, headers, body: { error: 'Informe o mergeId.', code: 'MERGE_ID_REQUIRED' } };
+    const snap = this.repo.getContactMergeSnapshot(mergeId);
+    if (!snap || !guard.canSee({ contactId: snap.keptId })) return { status: 404, headers, body: { error: 'Mesclagem não encontrada.', code: 'MERGE_NOT_FOUND' } };
+    const me = String(guard.actor?.email || '').toLowerCase();
+    const canEdit = this.sessionCrmItemPermission(query, ctx, 'crm.contacts').edit;
+    const sameActor = Boolean(me) && String(snap.actorEmail || '').toLowerCase() === me;
+    if (!canEdit || (!this.hubspotPendingCanDecide(query, ctx) && !sameActor)) {
+      return { status: 403, headers, body: { error: 'Permissão negada: desfazer a mesclagem exige a alçada de mesclar ou ter feito esta mesclagem.', code: 'CRM_MERGE_FORBIDDEN' } };
+    }
+    const actor = this.sessionAuditActor(query);
+    const result = this.repo.undoContactMerge(mergeId, actor.name);
+    if (!result.ok) return { status: result.status, headers, body: { error: result.error, code: result.code } };
+    this.auditCrmRecord(query, {
+      action: 'UNMERGE',
+      entityType: 'CONTACT',
+      entityId: result.kept.id,
+      entityLabel: `${result.kept.firstName || ''} ${result.kept.lastName || ''}`.trim() || result.kept.email,
+      details: 'Mesclagem ' + mergeId + ' desfeita: contato ' + result.restored.id + ' voltou para a base.',
+      metadata: { mergeId, keptId: result.kept.id, restoredId: result.restored.id },
+    });
+    return { status: 200, headers, body: { data: { keptId: result.kept.id, restoredId: result.restored.id } } };
+  }
+
   /** GET /api/companies/:id/merges — unificações em que a empresa participou (base do botão Desfazer). */
   private companyMergesRoute(rawId: string, query: Record<string, string | undefined>, ctx: { trustedInternal: boolean; serviceAccount?: boolean }): ApiResponse {
     const headers = this.noStoreHeaders();
@@ -6662,6 +6721,7 @@ export class CrmApiRouter {
           permissions: {
             canEdit: contactPerm.edit,
             canDelete: contactPerm.delete,
+            canMerge: contactPerm.edit && this.hubspotPendingCanDecide(query, ctx),
             canViewCompanies: companyPerm.view,
             canViewDeals: dealPerm.view,
             canEditCompanies: companyPerm.edit,
@@ -7354,6 +7414,7 @@ export class CrmApiRouter {
           permissions: {
             canEdit: companyPerm.edit,
             canDelete: companyPerm.delete,
+            canMerge: companyPerm.edit && this.hubspotPendingCanDecide(query, ctx),
             canViewContacts: contactPerm.view,
             canViewDeals: dealPerm.view,
             canEditContacts: contactPerm.edit,
@@ -9838,6 +9899,20 @@ export class CrmApiRouter {
       // Página completa do contato (estilo HubSpot): contato + empresas + negócios + atividades.
       // RBAC fail-closed: exige crm.contacts.view e o contato dentro da carteira (escopo
       // PROPRIOS/EQUIPE); empresas e negócios só entram se o perfil os enxerga.
+      // Merge de contatos pela ficha (18/12): lista do que pode ser desfeito e o desfazer.
+      if (cleanPath === '/api/contacts/merge/undo' && method === 'POST') {
+        return this.undoContactMergeRoute(body, query, ctx);
+      }
+      const contactMergesMatch = cleanPath.match(/^\/api\/contacts\/([^/]+)\/merges$/);
+      if (contactMergesMatch && method === 'GET') {
+        let rawCm = '';
+        try {
+          rawCm = decodeURIComponent(contactMergesMatch[1]);
+        } catch {
+          rawCm = '';
+        }
+        return this.contactMergesRoute(rawCm, query, ctx);
+      }
       const contactRecordMatch = cleanPath.match(/^\/api\/contacts\/([^/]+)\/record$/);
       if (contactRecordMatch && method === 'GET') {
         let rawId = contactRecordMatch[1];

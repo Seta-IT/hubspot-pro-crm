@@ -639,11 +639,17 @@ export class DataHealthService {
         ...(params.fieldOverrides || {}),
       } as Partial<Contact>;
 
+      // Foto para o desfazer (18/12): os dois contatos como eram e o que foi movido.
+      const keptBefore = structuredClone(primary);
+      const mergedCopy = structuredClone(duplicate);
+      const moved = { timelineEventIds: [] as string[], dealIds: [] as string[], enrollmentIds: [] as string[] };
+
       // Reassign timeline events from duplicate to primary
       let timelineEventsMoved = 0;
       for (const evt of state.timelineEvents) {
         if (evt.contactId === duplicate.id) {
           evt.contactId = primary.id;
+          moved.timelineEventIds.push(evt.id);
           timelineEventsMoved++;
         }
       }
@@ -653,6 +659,7 @@ export class DataHealthService {
       for (const deal of state.deals) {
         if (deal.contactId === duplicate.id) {
           deal.contactId = primary.id;
+          moved.dealIds.push(deal.id);
           dealsMoved++;
         }
       }
@@ -661,6 +668,7 @@ export class DataHealthService {
       for (const enr of state.sequenceEnrollments) {
         if (enr.contactId === duplicate.id) {
           enr.contactId = primary.id;
+          moved.enrollmentIds.push(enr.id);
         }
       }
 
@@ -700,9 +708,24 @@ export class DataHealthService {
         actor: 'Motor Data Health',
       });
 
+      const contactMergeId = `cmerge-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+      repo.appendContactMergeSnapshot({
+        id: contactMergeId,
+        status: 'ACTIVE',
+        mergedAt: new Date().toISOString(),
+        actorName: params.actor?.name || 'Sistema STI-hub',
+        actorEmail: params.actor?.email ?? null,
+        keptId: updatedPrimary.id,
+        mergedId: duplicate.id,
+        keptBefore,
+        merged: mergedCopy,
+        moved,
+      });
+
       return {
         success: true,
         entityType: 'CONTACT',
+        mergeId: contactMergeId,
         primaryId: updatedPrimary.id,
         removedDuplicateId: duplicate.id,
         mergedRecord: updatedPrimary,
