@@ -3,7 +3,9 @@
 import { requestDelete } from '../lib/list-delete-sync';
 import { useCurrentUserName } from './useCurrentUserName';
 import { taskAssigneeOptions } from '../lib/owner-options';
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
+import { MergeFieldPicker } from './email/MergeFieldPicker';
+import { insertAtCursor, renderEmailMergeFields, type EmailMergeField } from '../lib/email-merge-fields';
 import {
   Mail,
   Send,
@@ -315,6 +317,34 @@ export function HubSpotCardEmailComposer({
     }
   };
 
+  const subjectInputRef = useRef<HTMLInputElement | null>(null);
+  const bodyTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const insertField = (target: 'subject' | 'body', field: EmailMergeField) => {
+    const token = `{{${field.key}}}`;
+    const el = target === 'subject' ? subjectInputRef.current : bodyTextareaRef.current;
+    const current = target === 'subject' ? subject : body;
+    const { value, cursor } = insertAtCursor(current, token, el?.selectionStart, el?.selectionEnd);
+    if (target === 'subject') setSubject(value);
+    else setBody(value);
+    requestAnimationFrame(() => {
+      if (!el) return;
+      el.focus();
+      el.setSelectionRange(cursor, cursor);
+    });
+  };
+  /** Troca os campos {{...}} pelo dado do registro na hora de enviar. */
+  const fillFields = (text: string) => {
+    const contact = primaryContact || linkedContacts[0] || null;
+    const filled = interpolateEmailTemplateText(text, { contact, company: company || null, deal: deal || null, senderName });
+    return renderEmailMergeFields(filled, {
+      'contact.name': contact ? `${contact.firstName || ''} ${contact.lastName || ''}`.trim() : '',
+      'contact.email': contact?.email || '',
+      'company.cnpj': company?.cnpj || '',
+      'deal.value':
+        deal?.value != null ? Number(deal.value).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' }) : '',
+    });
+  };
+
   const handleSendEmailSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!toEmails.trim() || !subject.trim() || !body.trim()) return;
@@ -334,8 +364,8 @@ export function HubSpotCardEmailComposer({
           to: toEmails.trim(),
           cc: ccEmails.trim() || undefined,
           bcc: bccEmails.trim() || undefined,
-          subject: subject.trim(),
-          body,
+          subject: fillFields(subject.trim()),
+          body: fillFields(body),
           senderName,
           contactId: primaryContact?.id || null,
           companyId: company?.id || primaryContact?.companyId || null,
@@ -683,14 +713,24 @@ export function HubSpotCardEmailComposer({
           <label className="block text-[10px] font-semibold uppercase text-[#516f90] mb-1">
             Assunto do E-mail *
           </label>
-          <input
-            type="text"
-            required
-            value={subject}
-            onChange={(e) => setSubject(e.target.value)}
-            placeholder="Ex: [Seta Telecom] Proposta Comercial & SLA Dedicado"
-            className="w-full px-3 py-1.5 rounded-lg border border-[#cbd6e2] bg-white text-xs text-[#33475b]"
-          />
+          <div className="flex items-center gap-2">
+            <input
+              ref={subjectInputRef}
+              type="text"
+              required
+              value={subject}
+              onChange={(e) => setSubject(e.target.value)}
+              placeholder="Ex: [Seta Telecom] Proposta Comercial & SLA Dedicado"
+              className="w-full px-3 py-1.5 rounded-lg border border-[#cbd6e2] bg-white text-xs text-[#33475b]"
+            />
+            <MergeFieldPicker
+              label="Campo"
+              align="right"
+              groups={['contact', 'company', 'deal', 'sender']}
+              onPick={(f) => insertField('subject', f)}
+              testId="card-email-subject-field"
+            />
+          </div>
         </div>
 
         <div>
@@ -698,11 +738,15 @@ export function HubSpotCardEmailComposer({
             <label className="text-[10px] font-semibold uppercase text-[#516f90]">
               Mensagem (Suporta Snippets digitando #atalho + espaço) *
             </label>
-            <span className="text-[10px] text-[#516f90]">
-              Variáveis: {'{{contact.firstName}}'}, {'{{company.name}}'}, {'{{sender.name}}'}
-            </span>
+            <MergeFieldPicker
+              align="right"
+              groups={['contact', 'company', 'deal', 'sender']}
+              onPick={(f) => insertField('body', f)}
+              testId="card-email-body-field"
+            />
           </div>
           <textarea
+            ref={bodyTextareaRef}
             rows={6}
             required
             value={body}

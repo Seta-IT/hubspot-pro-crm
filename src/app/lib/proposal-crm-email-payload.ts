@@ -1,10 +1,11 @@
 import type { Company, Contact, Deal, ErpCommercialProposal } from '../../db/types';
 import type { ClientEmailInitialPayload } from '../components/ClientEmailComposerModal';
 import { resolveDealLinkedProposal } from '../../modules/deals/proposal-deal-link';
+import { buildProposalEmailMergeValues, proposalEmailBudgetType } from './proposal-email-templates';
 
 export function buildProposalCrmEmailPayload(input: {
   proposal: ErpCommercialProposal;
-  deal?: Pick<Deal, 'id' | 'value' | 'companyId' | 'contactId'> | null;
+  deal?: (Pick<Deal, 'id' | 'value' | 'companyId' | 'contactId'> & { title?: string }) | null;
   contact?: Pick<Contact, 'id' | 'email' | 'firstName' | 'lastName'> | null;
   company?: Pick<Company, 'id' | 'name' | 'cnpj'> | null;
 }): ClientEmailInitialPayload {
@@ -26,6 +27,19 @@ export function buildProposalCrmEmailPayload(input: {
     contactId: contact?.id || proposal.contactId,
     companyId: company?.id || proposal.companyId,
     proposalId: proposal.id,
+    proposalEmail: {
+      budgetType: proposalEmailBudgetType(proposal),
+      // proposal.link entra no compositor (link assinado gerado lá).
+      mergeValues: buildProposalEmailMergeValues(proposal, {
+        contactFirstName: contact?.firstName || null,
+        contactName: contactName && contactName !== (company?.name || proposal.companyName) ? contactName : null,
+        contactEmail: contact?.email || null,
+        companyName: company?.name || null,
+        companyCnpj: company?.cnpj || null,
+        dealTitle: deal?.title || null,
+        dealValue: deal?.value ?? null,
+      }),
+    },
   };
 }
 
