@@ -107,6 +107,7 @@ import { canManageSetaDeskPipelines, parseSetaDeskPipelineWrite } from './setade
 import {
   isPortalTicketLookupRoute,
   isSetaDeskTrashLoadRoute,
+  setaDeskDetailKeyForRoute,
   matchTicketPurgePath,
   matchTicketRestorePath,
   paginateTickets,
@@ -2508,7 +2509,10 @@ export class CrmApiRouter {
       (ticketRoute || (bootstrapPath && chamadosAccess) || (routePlan && !routePlan.usageCheck))
     ) {
       try {
-        const loadOptions = ticketRoute
+        const detailKey = ticketRoute ? setaDeskDetailKeyForRoute(method, cleanPath) : null;
+        const loadOptions = detailKey
+          ? { reconcileLegacy: false, deleted: 'exclude' as const, keys: [detailKey] }
+          : ticketRoute
           ? { reconcileLegacy: false, deleted: isSetaDeskTrashLoadRoute(method, cleanPath) ? ('only' as const) : ('exclude' as const) }
           : bootstrapPath
             ? { includeComments: false, reconcileLegacy: false }
