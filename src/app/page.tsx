@@ -391,10 +391,13 @@ export default function HubSpotProCrmApp() {
     activeModule === 'DATA_HEALTH' ||
     (activeModule === 'CONTACTS_COMPANIES' && (contactsInitialSubView === 'TASKS' || Boolean(contactRecordId) || Boolean(companyRecordId)));
   useEffect(() => {
-    if (!contactsFullListNeeded || contactsLoadedOnceRef.current) return;
+    // Perf 18/12/2026: a lista completa (~8 mil contatos, 17 páginas) só começa depois da carga
+    // inicial. Antes as páginas disputavam o servidor com o /api/bootstrap e a tela (ex.: ERP,
+    // "Carregando STI HUB ERP...") esperava mais.
+    if (loadingAll || !contactsFullListNeeded || contactsLoadedOnceRef.current) return;
     void loadContactsInBackground();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [contactsFullListNeeded, activeModule]);
+  }, [contactsFullListNeeded, activeModule, loadingAll]);
   const loadContactsInBackground = useCallback(async (): Promise<boolean> => {
     const my = ++contactsLoadSeq.current;
     let pages: Awaited<ReturnType<typeof fetchAllContactPages>>;
