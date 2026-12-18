@@ -613,9 +613,13 @@ import { resolveProposalEmailLinks } from '../modules/deals/proposal-deal-link';
 import { checkDealPlacement, sanitizeDealWriteBody } from '../modules/deals/deal-proposal-fields';
 import { proposalOutcomeForStatus, syncDealStageForProposalStatus } from '../modules/deals/proposal-deal-stage-sync';
 import {
+  buildWonWorkflowNotifier,
   getDefaultWonWorkflowStore,
   MemoryWonWorkflowStore,
-  resolveWonWorkflowNotifier,
+  resolveWonWorkflowResponsaveis,
+  safePublicLink,
+  WON_WORKFLOW_ATTACHMENT_KINDS,
+  type WonWorkflowAttachmentKind,
   WonWorkflowError,
   WonWorkflowService,
   WonWorkflowStoreUnavailableError,
@@ -676,6 +680,7 @@ export { isSessionTokenRevoked, revokeSessionTokenBestEffort } from '../app/lib/
 import { isSessionTokenRevoked, revokeSessionTokenBestEffort } from '../app/lib/session-revocation';
 import { comFilaDeNotificacoes, enfileirarNotificacao, entregarNotificacoes, type EventoNotificacao } from '../modules/notificacoes/fila';
 import { mencoesNoTexto } from '../modules/notificacoes/destinatarios';
+import { getChatStore, MemoryChatStore } from '../modules/chat-interno/store';
 import type { LinkNotificacao } from '../modules/notificacoes/tipos';
 import { nextServiceOrderCode, normalizeServiceOrderStatus, validateDuplicateServiceOrderInput } from '../modules/erp/service-order-workflow';
 import {
@@ -1404,9 +1409,26 @@ export class CrmApiRouter {
     this.sefazOptions = options?.sefaz || {};
     // Workflow de negócio ganho + chat do negócio (02/12/2026). Postgres só com a migração 0008
     // aplicada; Slack desligado por padrão (resolveWonWorkflowNotifier).
+    // 18/12: avisos também no sino e no grupo "Negócios Fechados" do chat interno (como no ClickUp).
+    const testChat = repo ? new MemoryChatStore() : null;
     this.wonWorkflow = new WonWorkflowService(
       options?.wonWorkflow?.store || (!repo ? getDefaultWonWorkflowStore() : new MemoryWonWorkflowStore()),
-      options?.wonWorkflow?.notifier || resolveWonWorkflowNotifier()
+      options?.wonWorkflow?.notifier ||
+        buildWonWorkflowNotifier({
+          usuarios: () => this.usuariosNotificaveis(),
+          entregarSino: (usuarios, eventos) => entregarNotificacoes(usuarios, eventos),
+          chat: () => testChat || getChatStore(),
+        }),
+      undefined,
+      {
+        responsaveis: (wf) => {
+          const r = resolveWonWorkflowResponsaveis(this.usuariosNotificaveis(), { id: wf.ownerId, name: wf.ownerName });
+          return { VENDEDOR: r.VENDEDOR.name, OPERACAO: r.OPERACAO.name, FINANCEIRO: r.FINANCEIRO.name, GESTAO: r.GESTAO.name };
+        },
+        onStageChanged: (wf) => {
+          this.repo.syncClosedDealCardForWorkflow(wf.dealId, wf.stage);
+        },
+      }
     );
   }
 
@@ -6326,8 +6348,13 @@ export class CrmApiRouter {
     if (linkedTo && linkedTo !== proposal.id) {
       throw new WonWorkflowError('DEAL_PROPOSAL_MISMATCH', 'O negócio pertence a outra proposta.', 409);
     }
+    const cp = (deal.customProperties || {}) as Record<string, unknown>;
+    const contact = deal.contactId ? this.repo.getContactById(deal.contactId) : undefined;
     return this.wonWorkflow.startForProposal({
       dealId: deal.id,
+      // Link público gravado no negócio (campo "Link da Proposta"), só https.
+      publicProposalLink: safePublicLink(cp.link_da_proposta ?? cp.proposalLink ?? cp.link_proposta),
+      client: contact ? { email: contact.email || null, phone: contact.phone || null } : null,
       proposal: {
         id: proposal.id,
         code: proposal.code,
@@ -6340,7 +6367,7 @@ export class CrmApiRouter {
       owner: { id: deal.ownerId, name: deal.ownerName || proposal.sellerName || 'Vendedor não informado' },
       proposalLink: CrmApiRouter.internalProposalLink(proposal),
       actor,
-      channel: opts.channel === 'MERCADO_LIVRE' ? 'MERCADO_LIVRE' : 'PADRAO',
+      channel: opts.channel === 'MERCADO_LIVRE' || opts.channel === 'DISTRIBUIDOR' ? opts.channel : 'PADRAO',
       ...(typeof opts.needsPurchase === 'boolean' ? { needsPurchase: opts.needsPurchase } : {}),
     });
   }
@@ -6378,7 +6405,13 @@ export class CrmApiRouter {
       if (outcome === 'WON') {
         await this.startWonWorkflowForProposal(linked, this.sessionActorName(query));
       } else if (linked.dealId) {
-        await this.wonWorkflow.notifyRejection({ dealId: linked.dealId, proposalCode: linked.code, company: linked.companyName });
+        const rejectedDeal = this.repo.getDealById(linked.dealId);
+        await this.wonWorkflow.notifyRejection({
+          dealId: linked.dealId,
+          proposalCode: linked.code,
+          company: linked.companyName,
+          owner: rejectedDeal ? { id: rejectedDeal.ownerId ?? null, name: rejectedDeal.ownerName || '' } : null,
+        });
       }
     } catch (err) {
       // Sem a migração 0008 o fluxo não abre; a aprovação segue valendo.
@@ -6448,7 +6481,7 @@ export class CrmApiRouter {
         throw err;
       }
     }
-    const m = cleanPath.match(/^\/api\/deals\/([^/]+)\/(won-workflow|chat)(?:\/(stage|fields|tasks)(?:\/([^/]+))?)?$/);
+    const m = cleanPath.match(/^\/api\/deals\/([^/]+)\/(won-workflow|chat)(?:\/(stage|fields|tasks|attachments)(?:\/([^/]+))?)?$/);
     if (!m) return null;
     const noStore = { 'Cache-Control': 'no-store, no-cache, must-revalidate, max-age=0', Pragma: 'no-cache' };
     const reply = (status: number, b: Record<string, unknown>): ApiResponse => ({ status, body: b, headers: noStore });
@@ -6543,6 +6576,42 @@ export class CrmApiRouter {
         }
         if (sub === 'tasks' && taskId && method === 'PATCH') {
           return reply(200, { data: await this.wonWorkflow.setTaskDone(dealId, taskId, body.done, actor) });
+        }
+        if (sub === 'attachments' && !taskId && method === 'POST') {
+          // Campos "Nota Fiscal" e "Anexos Técnicos" do ClickUp: o arquivo fica guardado no negócio
+          // (mesmo armazenamento dos anexos de e-mail) e o fluxo guarda só a referência.
+          const kind = String(body.kind || '').toUpperCase() as WonWorkflowAttachmentKind;
+          if (!(WON_WORKFLOW_ATTACHMENT_KINDS as readonly string[]).includes(kind)) return reply(400, { error: 'Tipo de anexo inválido.', code: 'INVALID_ATTACHMENT_KIND' });
+          const wfNow = await this.wonWorkflow.getWorkflow(dealId);
+          if (!wfNow) return reply(404, { error: 'Este negócio ainda não tem fluxo de negócio ganho.', code: 'WORKFLOW_NOT_FOUND' });
+          if (wfNow.stage === 'CONCLUIDO' || wfNow.stage === 'CANCELADO') return reply(409, { error: 'O fluxo já foi encerrado.', code: 'WORKFLOW_CLOSED' });
+          const parsed = parseMailboxAttachments([body.file]);
+          if (!parsed.ok || parsed.attachments.length !== 1) return reply(400, { error: parsed.ok ? 'Envie um arquivo.' : parsed.error, code: parsed.ok ? 'ATTACHMENT_REQUIRED' : parsed.code });
+          const file = parsed.attachments[0];
+          const sess = this.sessionAuthor(query);
+          const sessEmail = (() => {
+            try {
+              const r = query._sessionToken ? this.repo.resolveSessionFromToken(query._sessionToken) : null;
+              return r?.authenticated ? String(r.user?.email || '').toLowerCase() : '';
+            } catch {
+              return '';
+            }
+          })();
+          const [meta] = await this.sentAttachmentStore.save({
+            module: 'CRM',
+            emailRef: `won-workflow:${wfNow.id}`,
+            subject: `Fluxo de ganho: ${kind === 'NOTA_FISCAL' ? 'nota fiscal' : 'anexo técnico'}`,
+            sentBy: sessEmail || sess.name,
+            links: { dealId },
+            files: [{ filename: file.filename, contentType: file.contentType, contentBase64: file.contentBytes }],
+          });
+          if (!meta) return reply(500, { error: 'Não foi possível guardar o arquivo.' });
+          return reply(201, {
+            data: await this.wonWorkflow.addAttachment(dealId, { id: meta.id, kind, filename: meta.filename, sizeBytes: meta.sizeBytes }, actor),
+          });
+        }
+        if (sub === 'attachments' && taskId && method === 'DELETE') {
+          return reply(200, { data: await this.wonWorkflow.removeAttachment(dealId, taskId, actor) });
         }
       }
       return reply(405, { error: 'Método não permitido.' });

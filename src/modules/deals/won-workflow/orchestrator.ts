@@ -1,9 +1,19 @@
 // Orquestra regras puras + store + aviso. Usado pelo router; testável com o store em memória.
 import { buildDealMessage, buildDealTimeline, type CrmTimelineEventLike, type DealTimelineItem } from './chat';
-import { WON_WORKFLOW_STAGE_LABELS, WON_WORKFLOW_STAGES, type WonWorkflowSaleChannel } from './definition';
+import {
+  WON_WORKFLOW_STAGE_LABELS,
+  WON_WORKFLOW_STAGES,
+  wonWorkflowFlowStagesFor,
+  type WonWorkflowAssigneeRole,
+  type WonWorkflowAttachmentKind,
+  type WonWorkflowSaleChannel,
+  type WonWorkflowStage,
+} from './definition';
 import type { WonWorkflowNotifier } from './notifier';
 import { DisabledWonWorkflowNotifier } from './notifier';
 import {
+  addWonWorkflowAttachment,
+  removeWonWorkflowAttachment,
   buildWonWorkflowFromProposal,
   defaultIdGen,
   moveWonWorkflowStage,
@@ -28,13 +38,25 @@ export interface WonWorkflowView {
   tasks: WonWorkflowTask[];
   delay: ReturnType<typeof wonWorkflowDelay>;
   stages: Array<{ id: string; label: string }>;
+  /** Etapas do fluxo na ordem, para este tipo de entrega e compra. */
+  flowStages: WonWorkflowStage[];
+  /** Nome de quem responde por cada papel (null = ninguém configurado). */
+  responsaveis: Record<WonWorkflowAssigneeRole, string | null>;
+}
+
+export interface WonWorkflowHooks {
+  /** Nome por papel (vendedor = dono do negócio). */
+  responsaveis?: (wf: WonWorkflow) => Partial<Record<WonWorkflowAssigneeRole, string | null>>;
+  /** Depois de mudar de etapa (ex.: mover o card do funil Negócios Fechados). Nunca derruba a operação. */
+  onStageChanged?: (wf: WonWorkflow) => void | Promise<void>;
 }
 
 export class WonWorkflowService {
   constructor(
     private readonly store: WonWorkflowStore,
     private readonly notifier: WonWorkflowNotifier = new DisabledWonWorkflowNotifier(),
-    private readonly idGen: IdGen = defaultIdGen
+    private readonly idGen: IdGen = defaultIdGen,
+    private readonly hooks: WonWorkflowHooks = {}
   ) {}
 
   private async dispatch(notifications: WonWorkflowNotification[]): Promise<void> {
@@ -76,6 +98,8 @@ export class WonWorkflowService {
     proposal: WonWorkflowProposalInput;
     owner: { id: string | null; name: string };
     proposalLink: string;
+    publicProposalLink?: string | null;
+    client?: { email?: string | null; phone?: string | null } | null;
     actor: string;
     channel?: WonWorkflowSaleChannel;
     needsPurchase?: boolean;
@@ -93,18 +117,58 @@ export class WonWorkflowService {
   async view(dealId: string, now: string = new Date().toISOString()): Promise<WonWorkflowView | null> {
     const workflow = await this.store.getByDeal(dealId);
     if (!workflow) return null;
+    let names: Partial<Record<WonWorkflowAssigneeRole, string | null>> = {};
+    try {
+      names = this.hooks.responsaveis?.(workflow) || {};
+    } catch {
+      names = {};
+    }
     return {
       workflow,
       tasks: await this.store.listTasks(workflow.id),
       delay: wonWorkflowDelay(workflow, now),
       stages: WON_WORKFLOW_STAGES.map((id) => ({ id, label: WON_WORKFLOW_STAGE_LABELS[id] })),
+      flowStages: wonWorkflowFlowStagesFor(workflow),
+      responsaveis: {
+        VENDEDOR: names.VENDEDOR ?? workflow.ownerName ?? null,
+        OPERACAO: names.OPERACAO ?? null,
+        FINANCEIRO: names.FINANCEIRO ?? null,
+        GESTAO: names.GESTAO ?? null,
+      },
     };
   }
 
   async moveStage(dealId: string, to: unknown, reason: unknown, actor: string): Promise<WonWorkflowView> {
     const { workflow, tasks } = await this.load(dealId);
-    await this.persist(workflow, moveWonWorkflowStage(workflow, tasks, { to, reason, actor, idGen: this.idGen }), false);
+    const change = moveWonWorkflowStage(workflow, tasks, { to, reason, actor, idGen: this.idGen });
+    await this.persist(workflow, change, change.tasks !== tasks);
+    try {
+      await this.hooks.onStageChanged?.(change.workflow);
+    } catch {
+      // o card do funil é espelho; a etapa do fluxo já foi gravada
+    }
     return (await this.view(dealId))!;
+  }
+
+  async addAttachment(
+    dealId: string,
+    attachment: { id: string; kind: WonWorkflowAttachmentKind; filename: string; sizeBytes: number },
+    actor: string
+  ): Promise<WonWorkflowView> {
+    const { workflow, tasks } = await this.load(dealId);
+    await this.persist(workflow, addWonWorkflowAttachment(workflow, tasks, { attachment, actor, idGen: this.idGen }), false);
+    return (await this.view(dealId))!;
+  }
+
+  async removeAttachment(dealId: string, attachmentId: string, actor: string): Promise<WonWorkflowView> {
+    const { workflow, tasks } = await this.load(dealId);
+    await this.persist(workflow, removeWonWorkflowAttachment(workflow, tasks, { attachmentId, actor, idGen: this.idGen }), false);
+    return (await this.view(dealId))!;
+  }
+
+  /** Só para conferir se o fluxo existe e está aberto antes de guardar um arquivo. */
+  async getWorkflow(dealId: string): Promise<WonWorkflow | null> {
+    return this.store.getByDeal(dealId);
   }
 
   async setTaskDone(dealId: string, taskId: string, done: unknown, actor: string): Promise<WonWorkflowView> {
@@ -133,7 +197,13 @@ export class WonWorkflowService {
     return { items: buildDealTimeline({ messages, events, crmEvents, limit }), messages };
   }
 
-  async notifyRejection(input: { dealId: string; proposalCode: string; company?: string | null; reason?: string | null }): Promise<void> {
+  async notifyRejection(input: {
+    dealId: string;
+    proposalCode: string;
+    company?: string | null;
+    reason?: string | null;
+    owner?: { id: string | null; name: string } | null;
+  }): Promise<void> {
     await this.dispatch([rejectionNotification({ ...input, idGen: this.idGen })]);
   }
 

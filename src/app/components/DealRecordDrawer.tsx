@@ -1595,6 +1595,30 @@ export default function DealRecordDrawer({
                   canEdit={canEdit}
                   hasLinkedProposal={Boolean(linkedProposal || dealLinkedProposalId(deal))}
                   dealWon={Boolean(currentStage?.isWon) || deal.status === 'WON'}
+                  onMarkWon={
+                    canEditRecord && stageOptions.some((s) => s.isWon)
+                      ? async () => {
+                          const won = stageOptions.find((s) => s.isWon);
+                          if (!won) return false;
+                          try {
+                            await saveStage(won.id);
+                            return true;
+                          } catch {
+                            return false;
+                          }
+                        }
+                      : undefined
+                  }
+                  onComposeEmail={
+                    canSendEmail
+                      ? (draft) => {
+                          setEmailDraft(draft);
+                          setEmailTarget(null);
+                          setEmailOpen(true);
+                          setCenterTab('ACTIVITIES');
+                        }
+                      : undefined
+                  }
                   onShowToast={onShowToast}
                 />
               ) : centerTab === 'CHAT' ? (
