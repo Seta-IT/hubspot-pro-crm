@@ -1187,7 +1187,15 @@ const UNCHANGED_STATE_SKIP_PATHS = new Set([
 ]);
 
 export function shouldSkipUnchangedStatePersist(method: string, cleanPath: string): boolean {
-  return method === "POST" && UNCHANGED_STATE_SKIP_PATHS.has(cleanPath);
+  if (method === "POST" && UNCHANGED_STATE_SKIP_PATHS.has(cleanPath)) return true;
+  // Perf 18/12 (Marcelo: mudar status no Desk levava 20-30 s): chamados vivem nas tabelas
+  // setadesk_*; a escrita de um chamado quase nunca muda o crm_state_v1 (~23 MB), mas o regravava
+  // inteiro (media de 7 s no Neon, em fila com as outras gravacoes). Com a impressao digital da
+  // carga, so grava quando algo do estado mudou de fato (ex.: O.S. gerada, auditoria da lixeira).
+  if (["POST", "PUT", "PATCH", "DELETE"].includes(method) && (cleanPath === "/api/tickets" || cleanPath.startsWith("/api/tickets/"))) {
+    return true;
+  }
+  return false;
 }
 
 let unchangedStateSkips = 0;

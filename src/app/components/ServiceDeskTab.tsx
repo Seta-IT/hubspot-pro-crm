@@ -691,7 +691,9 @@ export default function ServiceDeskTab({
     return () => {
       cancelled = true;
     };
-  }, [selectedTicketId, tickets]);
+    // Perf 18/12: rebusca o detalhe quando ESTE chamado muda na lista (updatedAt), não a cada
+    // mudança de qualquer chamado (antes cada troca de status no kanban rebuscava o detalhe aberto).
+  }, [selectedTicketId, listedTicket?.updatedAt]);
 
   useEffect(() => {
     const q = searchQuery.trim();
