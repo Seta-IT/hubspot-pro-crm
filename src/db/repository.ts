@@ -3149,6 +3149,30 @@ export class CrmRepository {
     return list.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
   }
 
+  /**
+   * Importação do HubSpot (regra 17/12): completa um evento existente em vez de duplicar.
+   * Só preenche o texto se estiver vazio e grava o id do HubSpot no metadata; nada é apagado.
+   */
+  complementTimelineEvent(id: string, patch: { body?: string; metadata?: Record<string, unknown> }): TimelineEvent | null {
+    const evt = this.state.timelineEvents.find((e) => e.id === id);
+    if (!evt) return null;
+    let changed = false;
+    if (patch.body && !String(evt.body || '').trim()) {
+      evt.body = patch.body;
+      changed = true;
+    }
+    for (const [k, v] of Object.entries(patch.metadata || {})) {
+      if (v === undefined || v === null || v === '') continue;
+      const md = (evt.metadata || (evt.metadata = {})) as Record<string, unknown>;
+      if (md[k] === undefined || md[k] === null || md[k] === '') {
+        md[k] = v;
+        changed = true;
+      }
+    }
+    if (changed) this.save();
+    return evt;
+  }
+
   createTimelineEvent(
     input: Partial<TimelineEvent> & { type: TimelineEvent['type']; title: string }
   ): TimelineEvent {
@@ -4747,11 +4771,12 @@ export class CrmRepository {
       new Date(now.getTime() + slaSpec.resolveHours * 60 * 60 * 1000).toISOString();
 
     const defaultAssigneeMap: Record<string, string> = {
-      INCIDENT: 'NOC N2 - Voz SIP, PABX IP & SD-WAN',
-      BUG: 'NOC N3 - Engenharia Core & Entroncamento E1',
-      BILLING: 'Financeiro & Faturamento Telecom',
-      FEATURE_REQUEST: 'Field Service - RMA & Substituição de Locação',
-      SUPPORT: 'NOC N1 - Triagem & Monitoramento Zabbix',
+      // Filas de 17/12 (pedido do Marcelo).
+      INCIDENT: 'Suporte N2',
+      BUG: 'Suporte N2',
+      BILLING: 'Financeiro Geral',
+      FEATURE_REQUEST: 'Instalação e Configuração',
+      SUPPORT: 'Suporte N1 - RMA',
     };
 
     const category = input.category || 'SUPPORT';
@@ -4760,7 +4785,7 @@ export class CrmRepository {
       id: input.id || `tkt-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       key: nextKey,
       subject: input.subject.trim(),
-      description: (input.description || 'Chamado registrado no STI HUB Desk Service.').trim(),
+      description: (input.description || 'Chamado registrado no Desk Service.').trim(),
       category,
       priority,
       status: input.status || 'OPEN',
@@ -4768,7 +4793,7 @@ export class CrmRepository {
       contactId: input.contactId ?? null,
       companyId: input.companyId ?? null,
       dealId: input.dealId ?? null,
-      assignee: input.assignee || defaultAssigneeMap[category] || 'NOC N1 - Triagem & Monitoramento Zabbix',
+      assignee: input.assignee || defaultAssigneeMap[category] || 'Suporte N1 - RMA',
       contractId: input.contractId ?? null,
       serviceOrderId: input.serviceOrderId ?? null,
       equipmentSerial: input.equipmentSerial ?? null,
@@ -4807,7 +4832,7 @@ export class CrmRepository {
       companyId: ticket.companyId,
       dealId: ticket.dealId,
       metadata: { ticketId: ticket.id, ticketKey: ticket.key, priority: ticket.priority },
-      actor: 'STI HUB Desk Service (NOC Seta Telecom)',
+      actor: 'Desk Service (NOC Seta Telecom)',
     });
 
     this.save();

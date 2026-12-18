@@ -1,4 +1,4 @@
-// Cabecalho + menu por sistema (CRM laranja claro, Chamados verde, ERP azul) e parecer CISO 04/11.
+// Cabecalho + menu por sistema (CRM azul-escuro com accent laranja desde 17/12, Chamados verde, ERP azul) e parecer CISO 04/11.
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -22,8 +22,8 @@ function contrastWhite(h: string) {
 }
 
 describe('Cabecalho e menu por sistema (t139u/t140u/t141u)', () => {
-  it('cores sólidas sem degradê (t215u): CRM #D9541E; Chamados verde; ERP azul', () => {
-    assert.match(css, /--sti-header-crm:\s*linear-gradient\(#D9541E, #D9541E\)/i);
+  it('cores sólidas sem degradê (t215u): CRM azul-escuro #213343 (17/12); Chamados verde; ERP azul', () => {
+    assert.match(css, /--sti-header-crm:\s*linear-gradient\(#213343, #213343\)/i);
     assert.match(css, /--sti-header-service:\s*linear-gradient\(#047857, #047857\)/);
     assert.match(css, /--sti-header-erp:\s*linear-gradient\(#1e3a6e, #1e3a6e\)/);
     for (const sys of ['crm', 'service', 'erp']) {
@@ -43,11 +43,16 @@ describe('Cabecalho e menu por sistema (t139u/t140u/t141u)', () => {
       for (const h of hexes) assert.ok(contrastWhite(h) >= 3, `${sys} ${h} = ${contrastWhite(h).toFixed(2)}`);
     });
   }
-  it('token --sti-header-crm: #D9541E sólido; branco em #D9541E opção E (t222u)', () => {
+  it('token --sti-header-crm: #213343 sólido (17/12); laranja #D9541E segue como accent', () => {
     const m = css.match(/--sti-header-crm:\s*([^;]+);/);
     assert.ok(m);
     const hexes = (m![1].match(/#[0-9a-f]{6}/gi) || []).map((h) => h.toUpperCase());
-    assert.ok(hexes.includes('#D9541E'));
+    assert.ok(hexes.includes('#213343'));
+    assert.ok(contrastWhite('#213343') >= 4.5, `CRM ${contrastWhite('#213343').toFixed(2)}`);
+    // Menu lateral do CRM: token proprio, um tom acima do cabecalho, texto branco AA.
+    const side = css.match(/--sti-sidebar-crm:\s*(#[0-9a-f]{6})/i);
+    assert.ok(side);
+    assert.ok(contrastWhite(side![1]) >= 4.5, `menu ${contrastWhite(side![1]).toFixed(2)}`);
     assert.ok(contrastWhite('#BC4718') >= 3, `hover ${contrastWhite('#BC4718').toFixed(2)}`);
     // t219u: 30% mais escuro que #F47B3C; texto branco passa AA.
     assert.ok(contrastWhite('#D9541E') >= 3.5, `CRM ${contrastWhite('#D9541E').toFixed(2)}`);

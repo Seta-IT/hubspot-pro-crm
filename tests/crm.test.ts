@@ -1247,7 +1247,7 @@ describe('11. Pacotes NOC Telecom Seta: Filas N1/N2/N3, Conversão em O.S. ERP, 
     const createdFull = repo.getServiceTicketById(createdKey)!;
     assert.equal(createdFull.priority, 'CRITICAL');
     assert.equal(createdFull.equipmentSerial, 'SN-SETA-PABX-BM01');
-    assert.ok(createdFull.assignee.includes('NOC N2'));
+    assert.ok(createdFull.assignee === 'Suporte N2');
 
     // 3. Cliente responde em chamado que estava WAITING_CUSTOMER (JSM-103) -> volta para IN_PROGRESS
     const replyRes = await router.dispatch({
@@ -2381,8 +2381,9 @@ describe('15. Hardening CISO: 2FA Real (Google Authenticator RFC 6238 TOTP + E-m
     assert.equal(crmDashSrc.includes('Acompanhe o <span className="text-[#1e3a6e]">fluxo de caixa</span>'), false);
     assert.equal(crmDashSrc.includes('344 Contratos'), false);
     assert.equal(crmDashSrc.includes('2.077 Orçamentos'), false);
-    assert.ok(crmDashSrc.includes('Pipeline Total em Aberto (CRM)'));
-    assert.ok(crmDashSrc.includes('Forecast Ponderado (Sales Hub)'));
+    // 17/12: títulos sem jargão "(CRM)" / "(Sales Hub)".
+    assert.ok(crmDashSrc.includes('Pipeline em aberto'));
+    assert.ok(crmDashSrc.includes('Previsão ponderada'));
     assert.ok(crmDashSrc.includes('+ Novo Negócio (Deal)'));
 
     // 2. Sidebar do CRM não contém "Auditoria Base ERP" e Sidebar do ERP contém "Data Health (ERP)"
@@ -2393,8 +2394,8 @@ describe('15. Hardening CISO: 2FA Real (Google Authenticator RFC 6238 TOTP + E-m
     // 3. DataHealthTab suporta systemScope individual ('crm' | 'erp' | 'chamados') e ServiceDeskTab tem Dashboard Chamados e Data Health (Chamados)
     assert.ok(dhSrc.includes("resolvedScope === 'CHAMADOS'"));
     assert.ok(dhSrc.includes("resolvedScope === 'ERP'"));
-    assert.ok(sdSrc.includes('Visão Geral (Dashboard Chamados)'));
-    assert.ok(sdSrc.includes('Data Health (Chamados)'));
+    assert.ok(sdSrc.includes("label: 'Painel',"));
+    assert.ok(sdSrc.includes("label: 'Data Health',"));
 
     // 4. GlobalHeaderSearch estilo HubSpot com seletor de sistema (Todos | CRM | ERP | Chamados), pílulas de categoria, Limpar filtros e Resultados selecionados recentemente
     assert.ok(globalSearchSrc.includes('Todos os Sistemas'));
@@ -3760,8 +3761,9 @@ describe("Padronização da Arquitetura de Navegação nos 3 Sistemas (CRM, ERP 
     const sdSrc = fs.readFileSync(path.join(rootDir, "src/app/components/ServiceDeskTab.tsx"), "utf8");
 
     // 1. Indicadores de topo 100% contextuais por sistema ativo
-    assert.ok(pageSrc.includes("Forecast CRM:"));
-    assert.ok(pageSrc.includes("Saúde CRM:"));
+    // 17/12: Forecast e Saúde do CRM saíram do topo (ficam no Início e no Data Health).
+    assert.ok(!pageSrc.includes("Forecast CRM:"));
+    assert.ok(!pageSrc.includes("Saúde CRM:"));
     assert.ok(pageSrc.includes("Valor mensal:") || pageSrc.includes("MRR Locação:"));
     assert.ok(pageSrc.includes("Saúde ERP:"));
     assert.ok(pageSrc.includes("SLA no Prazo:"));
@@ -3778,11 +3780,11 @@ describe("Padronização da Arquitetura de Navegação nos 3 Sistemas (CRM, ERP 
     assert.ok(crmSidebarSrc.includes("MARKETING &amp; AUTOMAÇÃO"));
     assert.ok(crmSidebarSrc.includes("GOVERNANÇA CRM"));
 
-    assert.ok(sdSrc.includes("MÓDULO • STI HUB DESK SERVICE"));
+    assert.ok(sdSrc.includes("MÓDULO • DESK SERVICE"));
     assert.ok(sdSrc.includes("ATENDIMENTO E FILAS"));
     assert.ok(sdSrc.includes("QUALIDADE &amp; AUDITORIA"));
-    assert.ok(sdSrc.includes("Fila de Chamados (5 Visões)"));
-    assert.ok(sdSrc.includes("Ordens de Serviço Vinculadas"));
+    assert.ok(sdSrc.includes('<span className="truncate">Fila de Chamados</span>'));
+    assert.ok(sdSrc.includes("Chamados com O.S."));
 
     // 3. Navegação cruzada 1-clique no ERP (Orçamentos <-> Contratos <-> Fiscal <-> Cliente)
     assert.ok(erpTabSrc.includes("handleOpenErpCustomerByCompany"));
@@ -4511,7 +4513,7 @@ describe('Busca global: orçamentos pelo número (fonte da tela) e ranking por c
   });
 });
 
-describe('Textos visíveis: só STI HUB ERP / STI HUB CRM / STI HUB Desk Service', () => {
+describe('Textos visíveis: só STI HUB ERP / STI HUB CRM / Desk Service', () => {
   it('a busca global ainda aceita "GC-ORC-4709" (código gravado não muda)', () => {
     const e = buildProposalSearchEntry({ id: 'prop-gc-55', code: 'GC-ORC-4709', companyName: 'A3CLOUD.IT LTDA', title: 'Proposta', totalContractValue: 1, monthlyRecurringTotal: 1, status: 'ENVIADA' } as any);
     const res = filterGlobalSearchEntries({ allEntries: [e], query: 'GC-ORC-4709', systemFilter: 'ALL', selectedCategories: ['PROPOSALS'] });
@@ -4532,18 +4534,18 @@ describe('Textos visíveis: só STI HUB ERP / STI HUB CRM / STI HUB Desk Service
   });
 });
 
-describe('Rótulo do módulo de chamados: STI HUB Desk Service', () => {
-  it('menu, seletor "BUSCAR EM", tela inicial e IAM usam STI HUB Desk Service; ids e chaves não mudam', () => {
+describe('Rótulo do módulo de chamados: Desk Service', () => {
+  it('menu, seletor "BUSCAR EM", tela inicial e IAM usam Desk Service; ids e chaves não mudam', () => {
     const fsx = require('node:fs') as typeof import('node:fs');
     const page = fsx.readFileSync('src/app/page.tsx', 'utf8');
-    assert.ok(page.includes("id: 'SERVICE_DESK',\n            label: 'STI HUB Desk Service',"));
+    assert.ok(page.includes("id: 'SERVICE_DESK',\n            label: 'Desk Service',"));
     const search = fsx.readFileSync('src/app/components/GlobalHeaderSearch.tsx', 'utf8');
-    assert.ok(search.includes("{ id: 'CHAMADOS', label: 'STI HUB Desk Service' }"));
+    assert.ok(search.includes("{ id: 'CHAMADOS', label: 'Desk Service' }"));
     assert.ok(search.includes("label: 'Chamados / Tickets'"), 'pill do registro continua "Chamados / Tickets"');
     const home = fsx.readFileSync('src/app/lib/home-screen.ts', 'utf8');
-    assert.ok(home.includes("{ id: 'CHAMADOS', label: 'STI HUB Desk Service',"));
+    assert.ok(home.includes("{ id: 'CHAMADOS', label: 'Desk Service',"));
     const iam = fsx.readFileSync('src/app/components/StiHubAdminRbacPanel.tsx', 'utf8');
-    assert.ok(iam.includes("'Módulo 3: STI HUB Desk Service'"));
+    assert.ok(iam.includes("'Módulo 3: Desk Service'"));
     assert.ok(!iam.includes("'Módulo 3: Sistema de Chamados'"));
   });
 });

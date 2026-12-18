@@ -214,6 +214,8 @@ export interface IntegrationStore {
   /** Revoga o token se ainda ativo; retorna true se esta chamada revogou (rotacao atomica). */
   revokeTokenIfActive(id: string, at: string): Promise<boolean>;
   revokeTokensForGrant(clientId: string, userId: string, at: string): Promise<number>;
+  /** Tokens OAuth nao revogados e ainda utilizaveis (acesso ou refresh validos em `now`), para a tela de aplicativos conectados. */
+  listActiveOAuthTokens(now: string): Promise<OAuthTokenRecord[]>;
   // --- Lote 3: confirmacao em duas etapas ---
   insertConfirmation(rec: ConfirmationTokenRecord): Promise<void>;
   /**

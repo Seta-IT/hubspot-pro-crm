@@ -53,7 +53,7 @@ export default function HubspotHistoryImportPanel() {
         const label = KINDS.find((k) => k.id === kind)?.label || kind;
         setMsg(
           `${label}: ${d.read || 0} lidos, ${d.imported || 0} ${dryRun ? 'seriam importados' : 'importados'}` +
-            `${d.duplicates ? `, ${d.duplicates} já existiam` : ''}${d.skippedUnlinked ? `, ${d.skippedUnlinked} sem contato/empresa/negócio no STI-hub` : ''}` +
+            `${d.complemented ? `, ${d.complemented} já estavam no STI-hub e ${dryRun ? 'seriam complementadas' : 'foram complementadas'}` : ''}${d.duplicates ? `, ${d.duplicates} já importadas antes` : ''}${d.skippedUnlinked ? `, ${d.skippedUnlinked} sem contato/empresa/negócio no STI-hub` : ''}` +
             `${d.done ? '. Tudo lido.' : '. Ainda há mais: clique de novo para o próximo lote.'}`
         );
       }

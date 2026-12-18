@@ -19,6 +19,7 @@ import { canOpenAdminCentral, gestaoClickDeniedMessage, type ErpConfigAccess } f
 import ContactFieldListsSettings from './ContactFieldListsSettings';
 import CrmPropertiesSettings from './CrmPropertiesSettings';
 import McpIntegrationsPanel from './McpIntegrationsPanel';
+import ConnectedAppsPanel from './ConnectedAppsPanel';
 import ContactFieldSelect from './ContactFieldSelect';
 import { CONTACT_DEPARTMENT_KIND, CONTACT_POSITION_KIND } from '../lib/contact-field-lists';
 import {
@@ -59,6 +60,7 @@ import {
   Mail,
   Globe,
   Plug,
+  AppWindow,
   Database,
   Sliders,
   CheckCircle2,
@@ -124,7 +126,8 @@ export type AdminSubView =
   | 'MIGRATION_CHECKLIST'
   | 'SUBDOMAIN_SECURITY'
   | 'CONTACT_FIELD_LISTS'
-  | 'MCP_INTEGRATIONS';
+  | 'MCP_INTEGRATIONS'
+  | 'CONNECTED_APPS';
 
 interface StiHubAdminRbacPanelProps {
   rbacState: StiHubRbacState | null;
@@ -656,7 +659,7 @@ export default function StiHubAdminRbacPanel({
       }
       onShowToast(
         screenId
-          ? `Tela inicial de ${user.name}: ${getHomeScreen(screenId).system === 'CHAMADOS' ? 'STI HUB Desk Service' : getHomeScreen(screenId).system} - ${getHomeScreen(screenId).label}.`
+          ? `Tela inicial de ${user.name}: ${getHomeScreen(screenId).system === 'CHAMADOS' ? 'Desk Service' : getHomeScreen(screenId).system} - ${getHomeScreen(screenId).label}.`
           : `Tela inicial de ${user.name} restaurada para o padrão do sistema.`
       );
       await onRefresh();
@@ -800,7 +803,7 @@ export default function StiHubAdminRbacPanel({
     const exists = current.includes(mod);
     const next = exists ? current.filter((m) => m !== mod) : [...current, mod];
     if (next.length === 0) {
-      onShowToast('O usuário deve ter ao menos 1 módulo habilitado (CRM, ERP ou STI HUB Desk Service).');
+      onShowToast('O usuário deve ter ao menos 1 módulo habilitado (CRM, ERP ou Desk Service).');
       return;
     }
     await handleUpdateUserInline(user, {
@@ -1113,8 +1116,13 @@ export default function StiHubAdminRbacPanel({
           },
           {
             id: 'MCP_INTEGRATIONS' as const,
-            label: 'MCP e chaves de API',
+            label: 'API e MCP',
             icon: Plug,
+          },
+          {
+            id: 'CONNECTED_APPS' as const,
+            label: 'Aplicativos conectados',
+            icon: AppWindow,
           },
         ].map((tab) => {
           const Icon = tab.icon;
@@ -1252,7 +1260,7 @@ export default function StiHubAdminRbacPanel({
                           </span>
                           {chamadosFull && (
                             <span className="px-2 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10px] font-semibold">
-                              STI HUB Desk Service: Full Control
+                              Desk Service: Full Control
                             </span>
                           )}
                         </div>
@@ -1262,7 +1270,7 @@ export default function StiHubAdminRbacPanel({
                           const saved = isHomeScreenId(u.homeScreen) ? u.homeScreen : null;
                           const savedAllowed = saved ? systemHasAccess(getHomeScreen(saved).system, moduleAccessFromUser(u)) : false;
                           const savedLabel = saved
-                            ? `${getHomeScreen(saved).system === 'CHAMADOS' ? 'STI HUB Desk Service' : getHomeScreen(saved).system} - ${getHomeScreen(saved).label}`
+                            ? `${getHomeScreen(saved).system === 'CHAMADOS' ? 'Desk Service' : getHomeScreen(saved).system} - ${getHomeScreen(saved).label}`
                             : 'Padrão do sistema';
                           if (!canAdminHomeScreen) {
                             return <span className="text-[11px] font-semibold text-slate-600">{savedLabel}</span>;
@@ -1285,7 +1293,7 @@ export default function StiHubAdminRbacPanel({
                                   const group = options.filter((o) => o.system === sys);
                                   if (group.length === 0) return null;
                                   return (
-                                    <optgroup key={sys} label={sys === 'CHAMADOS' ? 'STI HUB Desk Service' : sys}>
+                                    <optgroup key={sys} label={sys === 'CHAMADOS' ? 'Desk Service' : sys}>
                                       {group.map((o) => (
                                         <option key={o.id} value={o.id}>
                                           {o.label}
@@ -1607,6 +1615,10 @@ export default function StiHubAdminRbacPanel({
       {/* ====================================================================
           SUB-VIEW 4: CORPORATE SECURITY MFA, ROUTE PROTECTION & SUBDOMAIN
       ==================================================================== */}
+      {subView === 'CONNECTED_APPS' && (
+        <ConnectedAppsPanel users={rbacState?.users || []} onShowToast={onShowToast} onOpenApiKeys={() => setSubView('MCP_INTEGRATIONS')} />
+      )}
+
       {subView === 'MCP_INTEGRATIONS' && (
         <McpIntegrationsPanel users={rbacState?.users || []} activeUser={activeUser} onShowToast={onShowToast} />
       )}
@@ -2664,7 +2676,7 @@ export default function StiHubAdminRbacPanel({
                         onClick={() => setMods(['CHAMADOS'])}
                         className="px-2 py-1 rounded bg-white border border-slate-300 text-[10px] font-semibold hover:bg-slate-100 cursor-pointer"
                       >
-                        Apenas STI HUB Desk Service
+                        Apenas Desk Service
                       </button>
                       <button
                         type="button"
@@ -2691,8 +2703,8 @@ export default function StiHubAdminRbacPanel({
                         },
                         {
                           id: 'CHAMADOS' as const,
-                          title: 'Módulo 3: STI HUB Desk Service',
-                          desc: 'STI HUB Desk Service: NOC N1/N2/N3, SLA Dinâmico & Atendimento',
+                          title: 'Módulo 3: Desk Service',
+                          desc: 'Desk Service: filas de suporte e financeiro, SLA e atendimento',
                         },
                       ]
                     ).map((m) => {
@@ -2733,7 +2745,7 @@ export default function StiHubAdminRbacPanel({
                   <div className="rounded-xl border border-slate-200 p-4 space-y-2.5 bg-slate-50/50">
                     <div className="font-semibold text-[#0d2b4e] border-b border-slate-200 pb-2 flex flex-wrap items-center justify-between gap-2">
                       <div className="flex items-center gap-2">
-                        <span className="font-semibold">Painel 1: Permissões CRM &amp; STI HUB Desk Service</span>
+                        <span className="font-semibold">Painel 1: Permissões CRM &amp; Desk Service</span>
                         {isModuleFullControl(editingUser, 'CRM') && (
                           <span className="px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[10px] font-semibold">
                             Full Control CRM Ativo
@@ -2761,7 +2773,7 @@ export default function StiHubAdminRbacPanel({
                           }}
                           className="px-2.5 py-1 rounded bg-emerald-600 hover:bg-emerald-700 text-white text-[10px] font-semibold cursor-pointer"
                         >
-                          Full Control — STI HUB Desk Service
+                          Full Control — Desk Service
                         </button>
                       </div>
                     </div>
@@ -3037,7 +3049,7 @@ export default function StiHubAdminRbacPanel({
                       <div className="grid grid-cols-1 md:grid-cols-2 gap-3 p-3.5 rounded-xl bg-slate-100 border border-slate-200">
                         <div>
                           <label className="block font-semibold text-[#0d2b4e] mb-1">
-                            Tipo de Conta no Sistema CRM &amp; STI HUB Desk Service:
+                            Tipo de Conta no Sistema CRM &amp; Desk Service:
                           </label>
                           <select
                             value={effCrmRole}
@@ -3092,7 +3104,7 @@ export default function StiHubAdminRbacPanel({
                         {/* Tabela Sistema CRM & Chamados */}
                         <div className="border border-slate-200 rounded-xl overflow-hidden">
                           <div className="bg-[#0d2b4e] text-white px-3.5 py-2 font-semibold flex items-center justify-between">
-                            <span>Permissões no CRM &amp; STI HUB Desk Service ({CRM_MODULE_ITEMS_CATALOG.length} itens)</span>
+                            <span>Permissões no CRM &amp; Desk Service ({CRM_MODULE_ITEMS_CATALOG.length} itens)</span>
                             <span className="text-[10px] text-orange-300">{effCrmRole}</span>
                           </div>
                           <div className="max-h-72 overflow-y-auto divide-y divide-slate-200">
@@ -3233,7 +3245,7 @@ export default function StiHubAdminRbacPanel({
                   IAM SETA TELECOM • NOVO COLABORADOR COM ESCOPO MODULAR &amp; 2FA
                 </span>
                 <h3 className="text-base font-semibold text-slate-900">
-                  + Cadastrar Novo Usuário na Matriz IAM (CRM, ERP &amp; STI HUB Desk Service)
+                  + Cadastrar Novo Usuário na Matriz IAM (CRM, ERP &amp; Desk Service)
                 </h3>
               </div>
               <button
@@ -3344,7 +3356,7 @@ export default function StiHubAdminRbacPanel({
               <div className="grid grid-cols-1 md:grid-cols-2 gap-3 p-3.5 rounded-xl bg-blue-50/50 border border-blue-200">
                 <div>
                   <label className="block font-semibold text-[#0d2b4e] mb-1">
-                    Tipo de Conta no CRM (Exclusivo CRM &amp; STI HUB Desk Service):
+                    Tipo de Conta no CRM (Exclusivo CRM &amp; Desk Service):
                   </label>
                   <select
                     value={newUserCrmRole}
@@ -3438,14 +3450,14 @@ export default function StiHubAdminRbacPanel({
                       onClick={() => setNewUserModules(['CHAMADOS'])}
                       className="px-2 py-1 rounded bg-white border border-slate-300 text-[10px] font-semibold cursor-pointer"
                     >
-                      Apenas STI HUB Desk Service
+                      Apenas Desk Service
                     </button>
                     <button
                       type="button"
                       onClick={() => setNewUserModules(['CRM', 'ERP', 'CHAMADOS'])}
                       className="px-2 py-1 rounded bg-[#0d2b4e] text-white text-[10px] font-semibold cursor-pointer"
                     >
-                      CRM + ERP + STI HUB Desk Service
+                      CRM + ERP + Desk Service
                     </button>
                   </div>
                 </div>
@@ -3476,7 +3488,7 @@ export default function StiHubAdminRbacPanel({
                             ? 'STI HUB CRM'
                             : mod === 'ERP'
                               ? 'STI HUB ERP'
-                              : 'STI HUB Desk Service'}
+                              : 'Desk Service'}
                         </span>
                       </label>
                     );

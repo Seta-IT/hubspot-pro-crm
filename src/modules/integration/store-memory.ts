@@ -165,6 +165,11 @@ export class TestOnlyMemoryIntegrationStore implements IntegrationStore {
     t.revokedAt = at;
     return true;
   }
+  async listActiveOAuthTokens(now: string) {
+    return [...this.tokens.values()]
+      .filter((t) => !t.revokedAt && (t.expiresAt > now || (t.refreshExpiresAt !== null && t.refreshExpiresAt > now)))
+      .map((t) => clone(t));
+  }
   async revokeTokensForGrant(clientId: string, userId: string, at: string) {
     let n = 0;
     for (const t of this.tokens.values()) {
