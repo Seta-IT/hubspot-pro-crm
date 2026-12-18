@@ -240,7 +240,8 @@ export const erpProposalsCreate = defineUseCase({
   summary: 'Criar orcamento/proposta',
   description:
     'Cria um orcamento (RASCUNHO, EM_NEGOCIACAO ou RECUSADA). Vendedor = dono da credencial (outro so com carteira TODOS). Desconto limitado ao teto do usuario. ' +
-    'Sem aprovar/aceitar/converter, gerar link publico, enviar ou criar negocio no CRM. Idempotency-Key obrigatoria.',
+    'Sem aprovar/aceitar/converter, gerar link publico, enviar ou criar negocio no CRM. Idempotency-Key obrigatoria. ' +
+    'A resposta traz appUrl: link interno (com login) para o usuario abrir o orcamento no STI-hub e gerar ali o link do cliente.',
   requiredScope: 'erp:proposals:write',
   inputSchema: z.object({ title: text(200).min(1), items: ProposalItems, ...proposalFields() }).strict(),
   outputSchema: one(ProposalDto),

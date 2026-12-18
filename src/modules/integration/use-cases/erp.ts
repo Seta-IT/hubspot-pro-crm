@@ -180,7 +180,21 @@ export const ProposalSummaryDto = z.object({
   convertedContractId: z.string().nullable(),
   createdAt: z.string(),
   updatedAt: z.string(),
+  /** Link INTERNO (exige login no STI-hub) para abrir o orcamento na tela de edicao; nao e o link do cliente. */
+  appUrl: z.string().nullable(),
 });
+
+/** Origem publica do STI-hub (STI_HUB_APP_ORIGIN), padrao o dominio de producao. */
+export function stiHubAppOrigin(env: NodeJS.ProcessEnv = process.env): string {
+  const raw = String(env.STI_HUB_APP_ORIGIN || '').trim().replace(/\/+$/, '');
+  return /^https?:\/\/[A-Za-z0-9.-]+(:\d+)?$/.test(raw) ? raw : 'https://sti-hub.setatelecom.com.br';
+}
+/** Mesmo destino do botao Editar do painel do Chatwoot (tela=ERP_PROPOSALS&acao=editar&proposta=ID). */
+export function proposalAppUrl(id: string): string | null {
+  if (!/^[A-Za-z0-9._-]{1,120}$/.test(id)) return null;
+  const q = new URLSearchParams({ tela: 'ERP_PROPOSALS', acao: 'editar', proposta: id });
+  return `${stiHubAppOrigin()}/?${q.toString()}`;
+}
 const toProposalSummary = (p: ErpCommercialProposal): z.infer<typeof ProposalSummaryDto> => ({
   id: str(p.id),
   code: str(p.code),
@@ -203,6 +217,7 @@ const toProposalSummary = (p: ErpCommercialProposal): z.infer<typeof ProposalSum
   convertedContractId: strOrNull(p.convertedContractId),
   createdAt: str(p.createdAt),
   updatedAt: str(p.updatedAt || p.createdAt),
+  appUrl: proposalAppUrl(str(p.id)),
 });
 
 export const ProposalDto = ProposalSummaryDto.extend({

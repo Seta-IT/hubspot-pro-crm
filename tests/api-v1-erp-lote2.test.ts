@@ -610,6 +610,13 @@ describe('MCP em clientes de chat (ChatGPT/Claude): idempotencyKey como argument
     const first = body(await call(1, args)).result;
     assert.equal(first.isError, false, JSON.stringify(first));
     assert.equal(first.structuredContent.data.status, 'RASCUNHO');
+    // Link interno (com login) para o usuario abrir e gerar ali o link do cliente.
+    const appUrl = String(first.structuredContent.data.appUrl);
+    assert.ok(appUrl.startsWith('https://sti-hub.setatelecom.com.br/?'), appUrl);
+    const q = new URL(appUrl).searchParams;
+    assert.equal(q.get('tela'), 'ERP_PROPOSALS');
+    assert.equal(q.get('acao'), 'editar');
+    assert.equal(q.get('proposta'), first.structuredContent.data.id);
     const again = body(await call(2, args)).result;
     assert.equal(again.structuredContent.data.id, first.structuredContent.data.id);
     assert.equal(env.repo.getErpState().proposals.filter((p: any) => p.title === 'Orc via ChatGPT').length, 1);
