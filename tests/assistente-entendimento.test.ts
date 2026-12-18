@@ -34,6 +34,8 @@ const CATALOGO = [
 ];
 const FOXCONN = { id: 'co-fox', name: 'FOXCONN BRASIL INDUSTRIA E COMERCIO LTDA', cnpj: '08.285.374/0001-02' };
 const JACUZZI = { id: 'co-jac', name: 'JACUZZI DO BRASIL INDUSTRIA E COMERCIO LTDA', cnpj: '59.105.007/0001-10' };
+/** Cliente fictício para os exemplos inventados (Spare Parts, itens livres). */
+const ACME = { id: 'co-acme', name: 'ACME COMERCIO DE EXEMPLO LTDA', cnpj: '00.000.000/0001-91' };
 
 /** LPU de teste: mediana de 7 orçamentos para o switch e a fonte. */
 const LPU: ConsultaPrecos = async (codigos, modalidade) =>
@@ -54,7 +56,7 @@ function fakeApi() {
     const k = `${r.method} ${r.path.split('?')[0]}`;
     if (k === 'GET /api/companies') {
       const q = decodeURIComponent(new URL(`http://x${r.path}`).searchParams.get('search') || '').toLowerCase();
-      return { status: 200, body: { data: [FOXCONN, JACUZZI].filter((e) => !q || e.name.toLowerCase().includes(q.split(' ')[0])) } };
+      return { status: 200, body: { data: [FOXCONN, JACUZZI, ACME].filter((e) => !q || e.name.toLowerCase().includes(q.split(' ')[0])) } };
     }
     if (k === 'GET /api/erp/catalog') return { status: 200, body: { data: CATALOGO } };
     if (k === 'POST /api/erp/proposals') return { status: 201, body: { data: { id: 'prop-ent', code: '4900', status: 'RASCUNHO', ...(r.body as any) } } };
@@ -163,11 +165,11 @@ describe('caso real #4728 — locação para a Foxconn não sai mais com mensali
 });
 
 describe('Spare Parts segue a LPU (locação menos 45%), no formato de Spare Parts do ERP', () => {
-  it('fontes para a Foxconn: sugestão spare da LPU, cartão de Spare Parts e gravação SPARE_PARTS com prazo 1', async () => {
+  it('fontes para um cliente fictício (Acme): sugestão spare da LPU, cartão de Spare Parts e gravação SPARE_PARTS com prazo 1', async () => {
     const { api, calls } = fakeApi();
     const d = deps(api);
     const c = conversa(d);
-    const r1 = await c.diz('proposta de spare parts de 2 fontes 715W para foxconn');
+    const r1 = await c.diz('proposta de spare parts de 2 fontes 715W para acme');
     assert.equal(c.fluxo?.tipo, 'spare_parts', JSON.stringify(r1));
     assert.match(r1.texto, /Falta o valor de 1 item \(preço unitário\):\n1\. 2 x PWR-C1-715WAC: sugestão R\$\s?33,00 \(LPU spare = locação −45%, 7 orçamentos/);
     const r2 = await c.diz('ok');
@@ -190,17 +192,17 @@ describe('Spare Parts segue a LPU (locação menos 45%), no formato de Spare Par
   it('sem LPU: preço de locação do cadastro menos 45%', async () => {
     const { api } = fakeApi();
     const c = conversa(deps(api, null));
-    await c.diz('proposta de spare parts de 1 WS-C3850-48F-S para foxconn');
+    await c.diz('proposta de spare parts de 1 WS-C3850-48F-S para acme');
     assert.equal(c.fluxo?.itens[0]?.valor, 206.25, 'R$ 375,00 x 0,55');
   });
 });
 
 describe('caminho do modelo (itens livres): valor também é perguntado antes do cartão', () => {
-  const ARGS = { cliente: 'Foxconn', tipo_proposta: 'locacao', prazo_meses: 12, itens: [{ descricao: 'Notebook Dell Latitude', quantidade: 3 }], frete_a_definir: true, prazo_entrega_padrao: true };
+  const ARGS = { cliente: 'Acme', tipo_proposta: 'locacao', prazo_meses: 12, itens: [{ descricao: 'Notebook Dell Latitude', quantidade: 3 }], frete_a_definir: true, prazo_entrega_padrao: true };
   it('sem valor => pergunta; "a definir" na resposta => cartão; número => valor no item', async () => {
     const { api } = fakeApi();
     const d = deps(api, LPU, [{ name: 'criar_rascunho_proposta', args: ARGS }]);
-    const m: M[] = [{ papel: 'usuario', texto: 'proposta de locação de 3 notebooks dell latitude para a Foxconn por 12 meses' }];
+    const m: M[] = [{ papel: 'usuario', texto: 'proposta de locação de 3 notebooks dell latitude para a Acme por 12 meses' }];
     const r1 = await handleChat({ mensagens: m }, d);
     assert.equal(r1.body.tipo, 'texto', JSON.stringify(r1.body));
     assert.match(String(r1.body.texto), /^Antes do rascunho, informe o valor \(mensalidade por unidade\) de:\n1\. 3 x Notebook Dell Latitude/);
@@ -230,7 +232,7 @@ const CASOS: Array<[string, Esperado]> = [
   ['faz um orçamento de 3 switches 3850 pra jacuzzi', { rascunho: true, pergunta: /qual é o tipo da proposta/i }],
   ['preciso de uma proposta pra foxconn', { rascunho: true, pergunta: /qual é o tipo da proposta/i }],
   ['proposta de venda de 2 switch 3850 para foxconn', { rascunho: true }],
-  ['proposta de spare parts de 2 fontes 715W para foxconn', { rascunho: true }],
+  ['proposta de spare parts de 2 fontes 715W para acme', { rascunho: true }],
   // Preço de item: cadastro + LPU, sem o modelo (antes: busca pelo número 3850)
   ['qual o preço médio de locação do switch 3850?', { texto: /WS-C3850-48T-L: locação: R\$\s?420,00\/mês na LPU/, semModelo: true }],
   ['quanto custa a locação do WS-C3850-48F-S?', { texto: /WS-C3850-48F-S: locação: R\$\s?375,00\/mês no cadastro/, semModelo: true }],
