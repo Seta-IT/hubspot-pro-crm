@@ -606,9 +606,12 @@ export function MoreActivitiesMenu({
   onPick,
   onClose,
   extra = [],
+  stretch = false,
 }: {
   onPick: (id: MoreOptionId) => void;
   onClose: () => void;
+  /** Fichas (18/12): ocupa a largura da linha de ações em vez de 288px à direita (não corta na coluna estreita). */
+  stretch?: boolean;
   /** Acoes da ficha que ja existiam no botao (ex.: Gerar proposta). */
   extra?: Array<{ id: string; label: string; onClick: () => void }>;
 }) {
@@ -628,7 +631,7 @@ export function MoreActivitiesMenu({
   }, [onClose]);
   const list = filterMoreOptions(q);
   return (
-    <div ref={ref} className="absolute z-[66] top-full mt-2 right-0 w-72 bg-white border border-slate-200 rounded-md shadow-xl" data-testid="more-activities-menu">
+    <div ref={ref} className={`absolute z-[66] top-full mt-2 ${stretch ? 'left-0 right-0 min-w-0' : 'right-0 w-72'} bg-white border border-slate-200 rounded-md shadow-xl`} data-testid="more-activities-menu">
       <div className="p-2 border-b border-slate-100 relative">
         <input autoFocus value={q} onChange={(e) => setQ(e.target.value)} placeholder="Pesquisar" className="w-full pl-2.5 pr-8 py-1.5 rounded-md border border-slate-300 text-sm" />
         <Search className="w-4 h-4 text-slate-500 absolute right-4 top-1/2 -translate-y-1/2" />

@@ -48,12 +48,15 @@ type LoadState = { kind: 'loading' } | { kind: 'ready' } | { kind: 'error'; mess
 
 export default function CompanyMergesPanel({
   companyId,
+  kind = 'company',
   fetcher,
   onShowToast,
   onChanged,
   confirmFn,
 }: {
   companyId: string;
+  /** 18/12: o mesmo painel serve à ficha do contato (mesclagens de contatos). */
+  kind?: 'company' | 'contact';
   fetcher?: typeof fetch;
   onShowToast?: (msg: string) => void;
   onChanged?: () => void;
@@ -68,7 +71,7 @@ export default function CompanyMergesPanel({
     if (!fetcher) return;
     setLoad({ kind: 'loading' });
     try {
-      const r = await fetcher(`/api/companies/${encodeURIComponent(companyId)}/merges`, { cache: 'no-store' });
+      const r = await fetcher(`/api/${kind === 'contact' ? 'contacts' : 'companies'}/${encodeURIComponent(companyId)}/merges`, { cache: 'no-store' });
       if (!r.ok) {
         setLoad({ kind: 'error', message: mergesLoadErrorText(r.status) });
         return;
@@ -79,7 +82,7 @@ export default function CompanyMergesPanel({
     } catch {
       setLoad({ kind: 'error', message: mergesLoadErrorText(null) });
     }
-  }, [companyId, fetcher]);
+  }, [companyId, fetcher, kind]);
 
   useEffect(() => {
     void reload();
@@ -88,11 +91,12 @@ export default function CompanyMergesPanel({
   const undo = async (row: CompanyMergeRow) => {
     if (!fetcher) return;
     const ask = confirmFn || ((m: string) => (typeof window !== 'undefined' ? window.confirm(m) : false));
-    if (!ask(`Desfazer a unificação com "${row.mergedName}"? A empresa volta para a base e os registros movidos retornam a ela.`)) return;
+    const what = kind === 'contact' ? 'O contato volta para a base e as atividades e negócios movidos retornam a ele.' : 'A empresa volta para a base e os registros movidos retornam a ela.';
+    if (!ask(`Desfazer a unificação com "${row.mergedName}"? ${what}`)) return;
     setBusy(row.id);
     setError(null);
     try {
-      const r = await fetcher('/api/companies/merge/undo', {
+      const r = await fetcher(kind === 'contact' ? '/api/contacts/merge/undo' : '/api/companies/merge/undo', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ mergeId: row.id }),
@@ -138,7 +142,8 @@ export default function CompanyMergesPanel({
           <div key={row.id} className="rounded-[3px] border border-[#cbd6e2] bg-white p-2 space-y-1 text-xs text-[#33475b]" data-testid="company-merge-row" data-status={row.status}>
             <div className="font-semibold break-words">{row.mergedName || row.mergedId}</div>
             <div className="text-[11px] text-[#516f90]">
-              {row.actorName || 'Sistema'} {MERGE_ORIGIN_LABEL[row.origin || ''] || ''} · {new Date(row.mergedAt).toLocaleString('pt-BR')} · {movedSummary(row.movedCounts)}
+              {row.actorName || 'Sistema'} {MERGE_ORIGIN_LABEL[row.origin || ''] || ''} · {new Date(row.mergedAt).toLocaleString('pt-BR')}
+              {row.movedCounts ? ` · ${movedSummary(row.movedCounts)}` : ''}
             </div>
             {row.status === 'UNDONE' ? (
               <div className="text-[11px] text-[#516f90]">Desfeita{row.undoneAt ? ` em ${new Date(row.undoneAt).toLocaleString('pt-BR')}` : ''}</div>

@@ -179,7 +179,7 @@ import { cleanTrashReason, isTicketTrashed } from './setadesk-trash';
 import { assertUniquePipelineMailbox } from '../api/setadesk-pipeline-guards';
 import { omitMaskedTicketOverwrite } from '../app/lib/setadesk-ticket-search';
 import type { SetaDeskPipeline } from './types';
-import type { CrmCompanyAlias, CrmCompanyMergeSnapshot } from './types';
+import type { CrmCompanyAlias, CrmCompanyMergeSnapshot, CrmContactMergeSnapshot } from './types';
 import type { SalesGoal } from './types';
 import { mergePropertyDefinitions, type CrmPropertyDefinition } from '../modules/properties/property-definitions';
 import {
@@ -2465,6 +2465,58 @@ export class CrmRepository {
     list.push(alias);
     this.save();
     return alias;
+  }
+
+  // ---- merge de contatos: foto e desfazer (18/12) ----
+  listContactMergeSnapshots(filter: { contactId?: string; status?: 'ACTIVE' | 'UNDONE' } = {}): CrmContactMergeSnapshot[] {
+    return (this.state.contactMergeSnapshots || []).filter(
+      (s) => (!filter.contactId || s.keptId === filter.contactId || s.mergedId === filter.contactId) && (!filter.status || s.status === filter.status)
+    );
+  }
+
+  getContactMergeSnapshot(id: string): CrmContactMergeSnapshot | undefined {
+    return (this.state.contactMergeSnapshots || []).find((s) => s.id === id);
+  }
+
+  appendContactMergeSnapshot(snapshot: CrmContactMergeSnapshot): CrmContactMergeSnapshot {
+    const list = (this.state.contactMergeSnapshots ||= []);
+    list.unshift(snapshot);
+    trimMergeSnapshotsPreservingActive(list, COMPANY_MERGE_SNAPSHOT_MAX);
+    this.save();
+    return snapshot;
+  }
+
+  /**
+   * Desfaz um merge de contatos: devolve o contato removido (e tira o tombstone), restaura os
+   * campos do que ficou e devolve atividades, negócios e cadências que tinham sido movidos.
+   */
+  undoContactMerge(id: string, by: string): { ok: true; kept: Contact; restored: Contact } | { ok: false; status: number; code: string; error: string } {
+    const snap = this.getContactMergeSnapshot(id);
+    if (!snap) return { ok: false, status: 404, code: 'MERGE_NOT_FOUND', error: 'Mesclagem não encontrada.' };
+    if (snap.status !== 'ACTIVE') return { ok: false, status: 409, code: 'MERGE_ALREADY_UNDONE', error: 'Esta mesclagem já foi desfeita.' };
+    const keptIdx = this.state.contacts.findIndex((c) => c.id === snap.keptId);
+    if (keptIdx < 0) return { ok: false, status: 409, code: 'MERGE_KEPT_MISSING', error: 'O contato que ficou não existe mais; não dá para desfazer.' };
+    if (this.state.contacts.some((c) => c.id === snap.mergedId)) {
+      return { ok: false, status: 409, code: 'MERGE_ID_TAKEN', error: 'Já existe um contato com o id do contato mesclado.' };
+    }
+    const now = new Date().toISOString();
+    const kept: Contact = { ...snap.keptBefore, updatedAt: now };
+    this.state.contacts[keptIdx] = kept;
+    const restored: Contact = { ...snap.merged, updatedAt: now };
+    this.state.contacts.unshift(restored);
+    const bucket = this.state.recordTombstones?.contacts;
+    if (bucket && Object.prototype.hasOwnProperty.call(bucket, restored.id)) delete bucket[restored.id];
+    const ev = new Set(snap.moved.timelineEventIds);
+    for (const e of this.state.timelineEvents) if (ev.has(e.id) && e.contactId === snap.keptId) e.contactId = restored.id;
+    const dl = new Set(snap.moved.dealIds);
+    for (const d of this.state.deals) if (dl.has(d.id) && d.contactId === snap.keptId) d.contactId = restored.id;
+    const en = new Set(snap.moved.enrollmentIds);
+    for (const e of this.state.sequenceEnrollments) if (en.has(e.id) && e.contactId === snap.keptId) e.contactId = restored.id;
+    snap.status = 'UNDONE';
+    snap.undoneAt = now;
+    snap.undoneBy = by;
+    this.save();
+    return { ok: true, kept, restored };
   }
 
   /** Desfazer do merge: devolve a empresa arquivada para a lista e remove o alias/tombstone. */
