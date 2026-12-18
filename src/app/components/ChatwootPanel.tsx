@@ -41,6 +41,7 @@ interface Contexto {
   empresa: Empresa | null;
   empresasCandidatas: Empresa[];
   empresaSugerida: { nome: string; dominio: string } | null;
+  buscaAutomatica?: ResultadoBusca | null;
   propostas: Proposta[];
   pedidoIa: string;
   avisos: string[];
@@ -198,20 +199,22 @@ interface ResultadoBusca {
   termo: string;
   cnpj: string | null;
   empresas: EmpresaAchada[];
-  sugestao: { nome: string; razaoSocial: string; cnpj: string; cidade: string; uf: string; situacao: string } | null;
+  sugestao: { nome: string; razaoSocial: string; cnpj: string; cidade: string; uf: string; situacao: string; dominio?: string } | null;
   foraDaCarteira: boolean;
   aviso: string;
+  origem?: 'contato' | 'mensagem';
 }
 
 // Busca por CNPJ ou nome (18/12): empresa que existe liga com confirmação; CNPJ que não existe
 // vem com os dados da Receita para criar, também só depois do "Confirmar".
-function BuscaEmpresa({ contato, onPronto }: { contato: Contato; onPronto: () => void }) {
-  const [termo, setTermo] = useState('');
+function BuscaEmpresa({ contato, inicial, onPronto }: { contato: Contato; inicial?: ResultadoBusca | null; onPronto: () => void }) {
+  // Busca automática (18/12): o CNPJ achado na conversa já chega resolvido, só falta confirmar.
+  const [termo, setTermo] = useState(inicial?.cnpj || '');
   const [buscando, setBuscando] = useState(false);
-  const [res, setRes] = useState<ResultadoBusca | null>(null);
+  const [res, setRes] = useState<ResultadoBusca | null>(inicial || null);
   const [erro, setErro] = useState('');
   const [confirmar, setConfirmar] = useState<EmpresaAchada | null>(null);
-  const [nomeNova, setNomeNova] = useState('');
+  const [nomeNova, setNomeNova] = useState(inicial?.sugestao?.nome || '');
   const [criarPorNome, setCriarPorNome] = useState(false);
   const [ocupado, setOcupado] = useState(false);
 
@@ -248,6 +251,7 @@ function BuscaEmpresa({ contato, onPronto }: { contato: Contato; onPronto: () =>
       contactId: contato.id,
       nome: nomeNova.trim(),
       cnpj: s?.cnpj || '',
+      dominio: s?.dominio || '',
       cidade: s?.cidade || '',
       uf: s?.uf || '',
       confirmado: true,
@@ -280,6 +284,11 @@ function BuscaEmpresa({ contato, onPronto }: { contato: Contato; onPronto: () =>
       {erro && <p className="text-red-700">{erro}</p>}
       {res && (
         <div className="space-y-1.5">
+          {res.origem && (
+            <p className="text-slate-500">
+              CNPJ {res.cnpj} achado {res.origem === 'contato' ? 'no cadastro do contato no Chatwoot' : 'nas mensagens do cliente'}.
+            </p>
+          )}
           {res.empresas.map((e) => (
             <div key={e.id} className="rounded border border-slate-100 p-2">
               <div className="flex items-center justify-between gap-2">
@@ -574,10 +583,10 @@ export default function ChatwootPanel({ chatwootOrigin }: { chatwootOrigin: stri
                       {ocupado === 'criar' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <CheckCircle2 className="w-3.5 h-3.5" />} Confirmar e criar
                     </button>
                   </div>
-                ) : (
+                ) : ctx.buscaAutomatica ? null : (
                   <p className="text-slate-500">Contato sem empresa. Busque pelo CNPJ ou pelo nome para ligar.</p>
                 )}
-                {!ctx.empresa && <BuscaEmpresa key={ctx.contato.id} contato={ctx.contato} onPronto={recarregar} />}
+                {!ctx.empresa && <BuscaEmpresa key={`${ctx.contato.id}:${ctx.buscaAutomatica?.cnpj || ''}`} contato={ctx.contato} inicial={ctx.buscaAutomatica} onPronto={recarregar} />}
               </section>
             )}
 

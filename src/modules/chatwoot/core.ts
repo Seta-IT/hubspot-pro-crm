@@ -120,6 +120,50 @@ export function sugestaoEmpresaNova(cw: Pick<CwContact, 'email' | 'companyName'>
   return { nome: nome.slice(0, 200), dominio };
 }
 
+/** CNPJ com dígitos verificadores certos (Mod-11); rejeita sequências repetidas. */
+export function cnpjValido(v: unknown): boolean {
+  const d = soDigitos(v);
+  if (d.length !== 14 || /^(\d)\1{13}$/.test(d)) return false;
+  const dv = (base: string) => {
+    let soma = 0;
+    let peso = base.length - 7;
+    for (const c of base) {
+      soma += Number(c) * peso;
+      peso = peso === 2 ? 9 : peso - 1;
+    }
+    const r = soma % 11;
+    return r < 2 ? 0 : 11 - r;
+  };
+  return dv(d.slice(0, 12)) === Number(d[12]) && dv(d.slice(0, 13)) === Number(d[13]);
+}
+
+/** CNPJs válidos num texto (com ou sem pontuação), na ordem em que aparecem, sem repetir. */
+export function cnpjsNoTexto(texto: unknown): string[] {
+  const out: string[] = [];
+  const re = /(?<!\d)(\d{2}[.\s]?\d{3}[.\s]?\d{3}[\/\s]?\d{4}[-\s]?\d{2})(?!\d)/g;
+  for (const m of String(texto ?? '').matchAll(re)) {
+    const d = soDigitos(m[1]);
+    if (cnpjValido(d) && !out.includes(d)) out.push(d);
+  }
+  return out;
+}
+
+/**
+ * CNPJ do cliente para buscar a empresa sozinho (18/12): primeiro o atributo do contato no
+ * Chatwoot; depois as mensagens do CLIENTE (recebidas, não privadas), da mais nova para a mais
+ * antiga. Mensagens do agente ficam de fora (podem trazer o CNPJ da própria Seta).
+ */
+export function cnpjDaConversa(cw: Pick<CwContact, 'documento'> | null, mensagens: CwMessage[]): { cnpj: string; origem: 'contato' | 'mensagem' } | null {
+  const doContato = cnpjsNoTexto(cw?.documento || '')[0];
+  if (doContato) return { cnpj: doContato, origem: 'contato' };
+  const recebidas = mensagens.filter((m) => m.messageType === 0 && !m.privada).sort((a, b) => b.createdAt - a.createdAt);
+  for (const m of recebidas) {
+    const achado = cnpjsNoTexto(m.content)[0];
+    if (achado) return { cnpj: achado, origem: 'mensagem' };
+  }
+  return null;
+}
+
 /** Mensagem pública na conversa: só o link do cliente (sem token na timeline). */
 export function mensagemLinkProposta(p: { code?: string; title?: string }, url: string, contato?: string): string {
   const saud = contato ? `Olá, ${contato.split(/\s+/)[0]}!` : 'Olá!';
