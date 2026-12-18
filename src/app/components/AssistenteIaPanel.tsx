@@ -13,6 +13,7 @@ import { requestSignedProposalLink } from '../lib/proposal-link-client';
 import { requestSignedInvoiceLink } from '../lib/invoice-link-client';
 import { downloadInternalProposalPdf } from '../lib/internal-proposal-pdf';
 import type { InternalProposalSummaryModel } from '../lib/internal-proposal-summary';
+import { PAINEL_DIREITO_EVENT } from './ChatInternoPanel';
 import { ASSISTENTE_PERGUNTAR_EVENT, copiarTexto, tabelaParaTsv, textoDoCartao, textoDoResultado, urlAbsoluta } from '../lib/assistente-chat-texto';
 
 type HeaderSystem = 'crm' | 'erp' | 'service';
@@ -458,6 +459,18 @@ export default function AssistenteIaPanel({
     setMostrarLista(false);
     setTimeout(() => inputRef.current?.focus(), 30);
   }, []);
+
+  // Painéis da direita: abrir o chat da equipe fecha este, e abrir este fecha o chat.
+  useEffect(() => {
+    const f = (e: Event) => {
+      if ((e as CustomEvent).detail !== 'assistente') setOpen(false);
+    };
+    window.addEventListener(PAINEL_DIREITO_EVENT, f);
+    return () => window.removeEventListener(PAINEL_DIREITO_EVENT, f);
+  }, []);
+  useEffect(() => {
+    if (open) window.dispatchEvent(new CustomEvent(PAINEL_DIREITO_EVENT, { detail: 'assistente' }));
+  }, [open]);
 
   useEffect(() => {
     if (!open) return;

@@ -88,6 +88,7 @@ import { canDeleteCrmItemFromPermissions, canExportCrmDataFromUser } from './lib
 import { canSendCrmEmailFromPermissions } from './lib/email-composer';
 import ClientEmailComposerModal, { ClientEmailInitialPayload } from './components/ClientEmailComposerModal';
 import AssistenteIaPanel from './components/AssistenteIaPanel';
+import ChatInternoPanel from './components/ChatInternoPanel';
 import { ALVO_SECAO_ERP } from './lib/assistente-chat-texto';
 import {
   CRM_LISTING_URL,
@@ -2139,6 +2140,8 @@ export default function HubSpotProCrmApp() {
                 setActiveModule('ERP_GESTAOCLICK');
               }}
             />
+            {/* Chat interno da equipe: painel recolhível à direita (18/12). */}
+            <ChatInternoPanel system={headerSystem} />
             {/* Forecast e Saúde do CRM ficam no Início e no Data Health (limpeza visual 17/12). */}
 
             {activeModule === "ERP_GESTAOCLICK" && (
