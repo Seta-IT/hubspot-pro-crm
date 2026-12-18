@@ -488,7 +488,7 @@ describe('assistente — cliente OmniRoute', () => {
       () => now,
     );
     (globalThis as any).setTimeout = (fn: () => void, ms: number) => {
-      timeouts.push({ model: timeouts.length ? 'm2' : 'm1', ms });
+      timeouts.push({ model: ['m1', 'm1 sem raciocínio'][timeouts.length] || 'm2', ms });
       return realSetTimeout(fn, 0x7fffffff);
     };
     try {
@@ -497,7 +497,38 @@ describe('assistente — cliente OmniRoute', () => {
     } finally {
       (globalThis as any).setTimeout = realSetTimeout;
     }
-    assert.deepEqual(timeouts, [{ model: 'm1', ms: 25_000 }, { model: 'm2', ms: 55_000 }]);
+    // 18/12: timeout no principal repete o principal sem raciocínio antes do reserva.
+    assert.deepEqual(timeouts, [{ model: 'm1', ms: 25_000 }, { model: 'm1 sem raciocínio', ms: 25_000 }, { model: 'm2', ms: 30_000 }]);
+  });
+
+  it('caso Cesar 18/12 18:30: principal estoura o tempo, a repetição sem raciocínio responde; reserva (502) nem é chamado', async () => {
+    const chamadas: string[] = [];
+    const client = createOmniRouteClient(cfg, async (_u, init) => {
+      const body = JSON.parse(String(init.body));
+      const semPensar = String(body.messages[0]?.content || '').startsWith('/no_think');
+      chamadas.push(`${body.model}${semPensar ? ' direto' : ''}`);
+      if (body.model === 'm2') return new Response('bad gateway', { status: 502 });
+      if (!semPensar) {
+        const e = new Error('aborted');
+        e.name = 'AbortError';
+        throw e;
+      }
+      return new Response(JSON.stringify({ choices: [{ message: { content: '', tool_calls: [{ function: { name: 'criar_rascunho_proposta', arguments: '{}' } }] } }] }), { status: 200 });
+    });
+    const r = await client.complete([{ role: 'system', content: 'S' }, { role: 'user', content: 'x' }], []);
+    assert.deepEqual(chamadas, ['m1', 'm1 direto']);
+    assert.equal(r.toolCalls[0].name, 'criar_rascunho_proposta');
+  });
+
+  it('pedido direto (conversa longa do Chatwoot) já começa sem raciocínio', async () => {
+    const chamadas: string[] = [];
+    const client = createOmniRouteClient(cfg, async (_u, init) => {
+      const body = JSON.parse(String(init.body));
+      chamadas.push(`${body.model}${String(body.messages[0]?.content || '').startsWith('/no_think') ? ' direto' : ''}`);
+      return new Response(JSON.stringify({ choices: [{ message: { content: 'ok' } }] }), { status: 200 });
+    });
+    await client.complete([{ role: 'system', content: 'S' }, { role: 'user', content: 'x' }], [], { direto: true });
+    assert.deepEqual(chamadas, ['m1 direto']);
   });
 
   it('resposta cortada só com raciocínio (finish_reason=length, sem conteúdo) cai para o reserva', async () => {

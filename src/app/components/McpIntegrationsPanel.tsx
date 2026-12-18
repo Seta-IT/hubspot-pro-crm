@@ -302,12 +302,15 @@ export default function McpIntegrationsPanel({
             <div className="font-semibold text-slate-900">Claude e ChatGPT (sem chave, com login)</div>
             <ol className="list-decimal pl-4 space-y-1 text-slate-600">
               <li>
-                No Claude: Configurações, Conectores, Adicionar conector personalizado. No ChatGPT: Configurações, Conectores, Criar.
+                No Claude: Configurações, Conectores, Adicionar conector personalizado. No ChatGPT: Configurações, Aplicativos e conectores, Avançado, ligue o Modo desenvolvedor e clique em Criar (autenticação OAuth).
               </li>
               <li>Cole o endereço acima e salve.</li>
               <li>Clique em Conectar. O STI-hub abre, pede login com 2FA e mostra o que o assistente poderá fazer.</li>
             </ol>
-            <p className="text-slate-500">O acesso segue o seu perfil. Para cortar, desconecte no próprio assistente.</p>
+            <p className="text-slate-500">
+              O acesso segue o seu perfil. Para criar orçamentos, marque Orçamentos (escrita) no consentimento. Para cortar, desconecte no
+              assistente ou em Aplicativos conectados.
+            </p>
           </div>
           <div className="rounded-lg border border-slate-200 p-3.5 space-y-1.5">
             <div className="font-semibold text-slate-900">Claude Code, Cursor, n8n e scripts (com chave)</div>

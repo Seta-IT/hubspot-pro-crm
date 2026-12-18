@@ -1205,8 +1205,15 @@ export default function HubSpotProCrmApp() {
       return next;
     });
   }, []);
+  // Várias mudanças seguidas (ex.: arrastar status no kanban) viram UM recarregamento da lista,
+  // 1,5 s depois da última: antes cada mudança disparava o seu e eles disputavam o servidor.
+  const ticketsRefreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const refreshTicketsInBackground = useCallback(() => {
-    void refreshCrmListing('tickets').catch(() => undefined);
+    if (ticketsRefreshTimerRef.current) clearTimeout(ticketsRefreshTimerRef.current);
+    ticketsRefreshTimerRef.current = setTimeout(() => {
+      ticketsRefreshTimerRef.current = null;
+      void refreshCrmListing('tickets').catch(() => undefined);
+    }, 1500);
   }, [refreshCrmListing]);
 
   const handleCreateTicket = async (payload: {
@@ -1240,11 +1247,35 @@ export default function HubSpotProCrmApp() {
     ticketIdOrKey: string,
     patch: Partial<ServiceTicket>
   ) => {
-    const res = await fetch(`/api/tickets/${ticketIdOrKey}`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(patch),
+    // Perf 18/12 (Marcelo: mudar status ainda demorava): a tela muda na hora (status, fila,
+    // prioridade) e a gravação segue por trás. Se o servidor recusar, volta ao que era e avisa.
+    let previous: EnrichedServiceTicket | null = null;
+    setTickets((prev) => {
+      const idx = prev.findIndex((t) => t.id === ticketIdOrKey || t.key === ticketIdOrKey);
+      if (idx === -1) return prev;
+      previous = prev[idx];
+      const next = prev.slice();
+      next[idx] = { ...prev[idx], ...patch, updatedAt: new Date().toISOString() } as EnrichedServiceTicket;
+      return next;
     });
+    const revert = (message: string) => {
+      const before = previous as EnrichedServiceTicket | null;
+      if (before) {
+        setTickets((prev) => prev.map((t) => (t.id === before.id ? before : t)));
+      }
+      showToast(message);
+    };
+    let res: Response;
+    try {
+      res = await fetch(`/api/tickets/${ticketIdOrKey}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(patch),
+      });
+    } catch {
+      revert('Não foi possível atualizar o chamado (sem conexão). Nada foi alterado.');
+      return;
+    }
     if (res.ok) {
       const json = await res.json();
       if (json.data) recordUpsertedTicket(json.data);
@@ -1259,6 +1290,9 @@ export default function HubSpotProCrmApp() {
               : 'Chamado atualizado com sucesso!'
       );
       refreshTicketsInBackground();
+    } else {
+      const err = await res.json().catch(() => null);
+      revert((err && typeof err.error === 'string' && err.error) || 'Não foi possível atualizar o chamado. Nada foi alterado.');
     }
   };
 

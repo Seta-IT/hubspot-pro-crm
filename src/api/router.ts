@@ -79,6 +79,8 @@ import {
   isPostgresEnabled,
   KvRecordVersionConflictError,
   kvPersistFingerprint,
+  kvStateJsonSnapshot,
+  kvStateJsonUnchanged,
   loadStateFromPostgres,
   syncStateToPostgres,
 } from '../db/postgres';
@@ -579,6 +581,7 @@ import {
   pauseFollowup,
   processDueFollowups,
   resumeFollowup,
+  startFollowupManually,
   stopFollowupForProposal,
   toPublicEnrollment,
 } from '../modules/deals/proposal-followup-service';
@@ -1188,6 +1191,15 @@ const UNCHANGED_STATE_SKIP_PATHS = new Set([
 
 export function shouldSkipUnchangedStatePersist(method: string, cleanPath: string): boolean {
   return method === "POST" && UNCHANGED_STATE_SKIP_PATHS.has(cleanPath);
+}
+
+/**
+ * Perf 18/12 (Marcelo: "usar a regra para todo o sistema"): toda requisicao de escrita tira a foto
+ * barata do estado logo depois da carga; na gravacao, se nada mudou, o crm_state_v1 nao e regravado.
+ * Ex.: chamados (tabelas setadesk_*), e-mails, Chatwoot, sequencias, ou uma edicao que nao mudou nada.
+ */
+export function shouldSnapshotStateForWrite(method: string): boolean {
+  return ["POST", "PUT", "PATCH", "DELETE"].includes(String(method || "").toUpperCase());
 }
 
 let unchangedStateSkips = 0;
@@ -2437,6 +2449,10 @@ export class CrmApiRouter {
           // Perf 18/12: loadStateFromStore devolve uma copia propria (ja alterada acima), sem
           // clonar de novo nem regravar o espelho em disco a cada leitura.
           this.repo.loadState(pgState, { owned: true, skipDiskMirror: true });
+          if (shouldSnapshotStateForWrite(method)) {
+            const sctx = currentStateRequestContext();
+            if (sctx) sctx.kvBaselineJson = kvStateJsonSnapshot(this.repo.getState(), isProposalsTableState(pgState));
+          }
           if (isProposalsTableState(pgState)) {
             this.proposalTableCtx = { hydrated: new Map(), strictInserts: false };
           }
@@ -2914,7 +2930,10 @@ export class CrmApiRouter {
     // Perf 25/11: depois de qualquer gravacao, a impressao digital da carga nao vale mais (nunca
     // pula uma gravacao seguinte comparando com um estado que ja nao e o do banco).
     const sctx = currentStateRequestContext();
-    if (sctx) sctx.kvBaselineFingerprint = undefined;
+    if (sctx) {
+      sctx.kvBaselineFingerprint = undefined;
+      sctx.kvBaselineJson = undefined;
+    }
   }
 
   /** Fase 2: grava o estado antes/depois de cada envio real da cadencia; falha => lanca (nao envia). */
@@ -3022,6 +3041,19 @@ export class CrmApiRouter {
    * Grava o estado e devolve o resultado DESTA chamada (CISO 19/11 (a): o journalAck e por
    * requisicao, nunca um campo da instancia compartilhado entre requisicoes concorrentes).
    */
+  /**
+   * O estado em memoria e o mesmo que foi carregado nesta requisicao? Foto JSON barata (toda escrita)
+   * ou, nas rotas de abertura/login, a impressao digital canonica tirada antes da carga.
+   */
+  private stateUnchangedSinceLoad(tableMode: boolean): boolean {
+    const sctx = currentStateRequestContext();
+    if (!sctx) return false;
+    const state = this.repo.getState();
+    if (sctx.kvBaselineJson && kvStateJsonUnchanged(sctx.kvBaselineJson, state, tableMode)) return true;
+    if (sctx.kvBaselineFingerprint && kvPersistFingerprint(state, tableMode) === sctx.kvBaselineFingerprint) return true;
+    return false;
+  }
+
   private async persistStateToPostgresDetailed(): Promise<{ response: ApiResponse | null; ok: boolean }> {
     if (!this.canPersistToPostgres()) return { response: null, ok: false };
     const ctx = this.proposalTableCtx;
@@ -3029,12 +3061,11 @@ export class CrmApiRouter {
     if ('response' in osPlan) return { response: osPlan.response, ok: false };
     const erpTables = osPlan.erpTables;
     const sctx = currentStateRequestContext();
-    const baseline = sctx?.kvBaselineFingerprint;
     // CISO 26/11 (Lote 2, 3): pre-condicoes de versao desta requisicao (CAS dentro da transacao).
     const recordPreconditions = sctx?.recordPreconditions?.length ? [...sctx.recordPreconditions] : undefined;
     const casOpts = recordPreconditions ? { recordPreconditions } : {};
     if (!ctx) {
-      if (!recordPreconditions && baseline && !erpTables.length && kvPersistFingerprint(this.repo.getState(), false) === baseline) {
+      if (!recordPreconditions && !erpTables.length && this.stateUnchangedSinceLoad(false)) {
         unchangedStateSkips++;
         return { response: null, ok: true };
       }
@@ -3052,11 +3083,10 @@ export class CrmApiRouter {
     const gcInserts = this.repo.takePendingGcProposalInserts();
     if (
       !recordPreconditions &&
-      baseline &&
       !erpTables.length &&
       isEmptyDiff(diff) &&
       !gcInserts.length &&
-      kvPersistFingerprint(this.repo.getState(), true) === baseline
+      this.stateUnchangedSinceLoad(true)
     ) {
       // Nada mudou (nem JSON, nem orcamentos, nem tabelas do ERP): o banco ja tem exatamente isto.
       unchangedStateSkips++;
@@ -10242,6 +10272,14 @@ export class CrmApiRouter {
             const enr = pauseFollowup(this.repo, dealId);
             return { status: 200, body: { data: getFollowupStatus(this.repo, dealId), enrollment: enr ? toPublicEnrollment(enr) : enr } };
           }
+          if (action === 'start') {
+            const sentAt = String((body as { sentAt?: string })?.sentAt || '').trim() || null;
+            const started = startFollowupManually(this.repo, dealId, sentAt);
+            if (!started.enrollment) {
+              return { status: 409, body: { error: started.error || 'Não foi possível iniciar a sequência.', code: 'FOLLOWUP_START_BLOCKED' } };
+            }
+            return { status: 200, body: { data: getFollowupStatus(this.repo, dealId), enrollment: toPublicEnrollment(started.enrollment) } };
+          }
           if (action === 'resume') {
             if (!isProposalFollowupEnabled()) {
               return { status: 409, body: { error: 'Sequência de follow-up indisponível', code: 'FOLLOWUP_DISABLED' } };
@@ -10249,7 +10287,7 @@ export class CrmApiRouter {
             const enr = resumeFollowup(this.repo, dealId);
             return { status: 200, body: { data: getFollowupStatus(this.repo, dealId), enrollment: enr ? toPublicEnrollment(enr) : enr } };
           }
-          return { status: 400, body: { error: 'Informe action: "pause" ou "resume".', code: 'FOLLOWUP_ACTION_INVALID' } };
+          return { status: 400, body: { error: 'Informe action: "start", "pause" ou "resume".', code: 'FOLLOWUP_ACTION_INVALID' } };
         }
       }
 
