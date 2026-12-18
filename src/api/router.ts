@@ -32,6 +32,7 @@ import { createHash } from 'crypto';
 import {
   BOOTSTRAP_HEALTH_ISSUES_MAX,
   BOOTSTRAP_HIDDEN_OPPORTUNITIES_MAX,
+  BOOTSTRAP_AI_LIST_MAX,
   linkedCompanyIds,
   paginate,
   projectBootstrapCompanies,
@@ -1995,7 +1996,8 @@ export class CrmApiRouter {
           weightedValue: Math.round(
             stageDeals.reduce((sum, d) => sum + d.value * (d.probability / 100), 0)
           ),
-          deals: stageDeals,
+          // Perf 18/12/2026: sem a copia dos negocios em cada etapa (~1,9 MB repetidos; a tela usa a
+          // lista "deals" do bootstrap). GET /api/pipelines continua trazendo as etapas com negocios.
         };
       }),
     }));
@@ -2093,6 +2095,10 @@ export class CrmApiRouter {
       ...aiReport,
       hiddenOpportunities: aiReport.hiddenOpportunities.slice(0, BOOTSTRAP_HIDDEN_OPPORTUNITIES_MAX),
       hiddenOpportunitiesTotal: aiReport.hiddenOpportunities.length,
+      atRiskDeals: aiReport.atRiskDeals.slice(0, BOOTSTRAP_AI_LIST_MAX),
+      atRiskDealsTotal: aiReport.atRiskDeals.length,
+      priorityFollowUps: aiReport.priorityFollowUps.slice(0, BOOTSTRAP_AI_LIST_MAX),
+      priorityFollowUpsTotal: aiReport.priorityFollowUps.length,
     };
     const healthSummaryLean = {
       ...healthSummary,
@@ -2559,11 +2565,9 @@ export class CrmApiRouter {
             // fonte e erp_proposals); nunca entram na memoria nem no diff (incidente 04/11).
             pgState.erp.proposals = [];
           }
-          if (shouldSkipUnchangedStatePersist(method, cleanPath)) {
-            // Antes do loadState (que clona): o documento como esta no banco, na forma da gravacao.
-            const sctx = currentStateRequestContext();
-            if (sctx) sctx.kvBaselineFingerprint = kvPersistFingerprint(pgState, isProposalsTableState(pgState));
-          }
+          // Perf 18/12/2026 (recarga lenta): a abertura/login nao calcula mais a impressao digital
+          // canonica do documento (~0,4 s de CPU para 23 MB, mais outro tanto na comparacao). Toda
+          // escrita (POST incluido) ja tira a foto JSON por chave logo abaixo, que e ~6x mais barata.
           // Perf 18/12: loadStateFromStore devolve uma copia propria (ja alterada acima), sem
           // clonar de novo nem regravar o espelho em disco a cada leitura.
           this.repo.loadState(pgState, { owned: true, skipDiskMirror: true });

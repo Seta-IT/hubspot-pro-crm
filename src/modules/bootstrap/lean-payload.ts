@@ -84,6 +84,12 @@ export function stripLeanMarker<T>(rec: T): T {
 }
 
 export const BOOTSTRAP_HIDDEN_OPPORTUNITIES_MAX = 25;
+/**
+ * Perf 18/12/2026 (recarga lenta): negocios em risco e follow-ups prioritarios vinham com um item por
+ * negocio aberto (~2,3 mil cada, ~3 MB no bootstrap) e a tela nao usa as listas. Vai o top N + total;
+ * a lista completa continua em GET /api/ai-insights.
+ */
+export const BOOTSTRAP_AI_LIST_MAX = 50;
 export const BOOTSTRAP_HEALTH_ISSUES_MAX = 100;
 /** Teto de alertas de Data Health guardados no estado persistido (os demais sao recalculados). */
 export const PERSISTED_HEALTH_ISSUES_MAX = 150;
