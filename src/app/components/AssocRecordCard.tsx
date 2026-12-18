@@ -78,7 +78,7 @@ function RecordName({
           e.stopPropagation();
           onOpen();
         }}
-        className="font-semibold text-sky-700 hover:underline text-left truncate cursor-pointer"
+        className="block max-w-full font-semibold text-sky-700 hover:underline text-left break-words line-clamp-2 cursor-pointer"
         title={`Abrir ${label}`}
       >
         {label}
@@ -86,7 +86,7 @@ function RecordName({
     );
   }
   return (
-    <span data-testid={testId} className="font-semibold text-slate-900 truncate">
+    <span data-testid={testId} className="block max-w-full font-semibold text-slate-900 break-words line-clamp-2" title={label}>
       {label}
     </span>
   );
@@ -129,14 +129,15 @@ export default function AssocRecordCard(props: AssocRecordCardProps) {
     const openName = Boolean(canOpen && onOpen);
     const openEmail = Boolean(canSendEmail && onEmail && email);
     return (
-      <div className="text-xs space-y-0.5" data-testid="assoc-card-contact" data-assoc-id={contact.id}>
+      <div className="text-xs space-y-1 min-w-0" data-testid="assoc-card-contact" data-assoc-id={contact.id}>
         <RecordName label={name} clickable={openName} onOpen={() => onOpen?.(contact.id)} testId="assoc-card-name" />
         {contact.jobTitle ? (
-          <div className="text-slate-500 font-semibold" data-testid="assoc-card-job">
+          <div className="text-slate-600" data-testid="assoc-card-job">
             {contact.jobTitle}
           </div>
         ) : null}
         <div className="flex items-center gap-1.5 min-w-0">
+          <span className="text-slate-500 shrink-0">E-mail:</span>
           {openEmail ? (
             <button
               type="button"
@@ -166,8 +167,14 @@ export default function AssocRecordCard(props: AssocRecordCardProps) {
             />
           ) : null}
         </div>
-        <div className="text-slate-500 font-semibold" data-testid="assoc-card-phone">
-          {phone}
+        <div className="flex items-center gap-1.5 min-w-0">
+          <span className="text-slate-500 shrink-0">Telefone:</span>
+          <span className="text-slate-700 font-semibold truncate" data-testid="assoc-card-phone">
+            {phone}
+          </span>
+          {phone && phone !== '--' ? (
+            <CopyButton value={phone} title="Copiar telefone" testId="assoc-card-copy-phone" onCopied={onCopied} successMessage="Telefone copiado." />
+          ) : null}
         </div>
       </div>
     );
@@ -244,14 +251,16 @@ export default function AssocRecordCard(props: AssocRecordCardProps) {
   const closeDate = formatAssocDate(deal.expectedCloseDate);
   const stage = dealStageLabel(deal);
   return (
-    <div className="text-xs space-y-0.5 rounded-md border border-slate-200 p-2" data-testid="assoc-card-deal" data-assoc-id={deal.id}>
+    <div className="text-xs space-y-1 rounded-lg border border-slate-200 bg-white p-3 shadow-sm min-w-0 overflow-hidden" data-testid="assoc-card-deal" data-assoc-id={deal.id}>
       <RecordName label={deal.title} clickable={openName} onOpen={() => onOpen?.(deal.id)} testId="assoc-card-name" />
-      <div className="text-slate-500 font-semibold">
-        <span data-testid="assoc-card-deal-value">{formatBRL(deal.value)}</span>
-        {' · '}
-        <span data-testid="assoc-card-deal-close">{closeDate}</span>
-        {' · '}
-        <span data-testid="assoc-card-deal-stage">{stage}</span>
+      <div className="text-slate-500">
+        Valor: <span className="font-semibold text-slate-700" data-testid="assoc-card-deal-value">{formatBRL(deal.value)}</span>
+      </div>
+      <div className="text-slate-500">
+        Data de fechamento: <span className="font-semibold text-slate-700" data-testid="assoc-card-deal-close">{closeDate}</span>
+      </div>
+      <div className="text-slate-500">
+        Etapa do negócio: <span className="font-semibold text-slate-700" data-testid="assoc-card-deal-stage">{stage}</span>
       </div>
     </div>
   );

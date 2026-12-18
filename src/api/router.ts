@@ -223,7 +223,9 @@ import {
   companyListCsv,
   contactsForCompany,
   dealsForCompany,
+  duplicateCompaniesForCompany,
   parseCompanyListQuery,
+  suggestContactsForCompany,
   sanitizeCompanyRecordId,
 } from '../app/lib/company-record';
 import { canSeeRecordInScope as canSeeCrmRecordInScope, companyIdsInScope, companyIdsOwnedBy, isMailboxScopeRestricted as isCrmScopeRestricted } from './mailbox-routes';
@@ -7288,6 +7290,18 @@ export class CrmApiRouter {
           .filter((x) => canSee('contactId', x.contact.id))
           .map((x) => ({ ...presentContactEmail(x.contact), primary: x.primary }))
       : [];
+    // Contatos do mesmo domínio ainda fora da empresa e cadastros secundários duplicados (18/12).
+    const suggestedContacts = contactPerm.view
+      ? suggestContactsForCompany(company, this.repo.listContacts(), (cid) => this.repo.getCompanyById(cid))
+          .filter((x) => canSee('contactId', x.contact.id))
+          .map((x) => ({
+            contact: presentContactEmail(x.contact),
+            currentCompany: x.currentCompany && canSee('companyId', x.currentCompany.id) ? x.currentCompany : x.currentCompany ? { ...x.currentCompany, id: '', name: 'Outra empresa' } : null,
+          }))
+      : [];
+    const duplicateCompanies = duplicateCompaniesForCompany(company, this.repo.listCompanies(), this.repo.listContacts()).filter((d) =>
+      canSee('companyId', d.id)
+    );
     const stageNames = new Map<string, string>();
     for (const p of this.repo.listPipelines()) for (const st of p.stages || []) stageNames.set(st.id, st.name);
     const deals = dealPerm.view
@@ -7329,6 +7343,8 @@ export class CrmApiRouter {
         data: {
           ...company,
           contacts,
+          suggestedContacts,
+          duplicateCompanies,
           deals,
           tickets,
           timeline,
