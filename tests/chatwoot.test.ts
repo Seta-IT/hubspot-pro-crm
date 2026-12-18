@@ -6,10 +6,13 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { NextResponse } from 'next/server';
 import { chatwootOriginFrom, readChatwootConfig } from '../src/modules/chatwoot/config';
-import { createChatwootClient, parseMessage, type ChatwootClient, type CwContact, type CwMessage } from '../src/modules/chatwoot/client';
+import { createChatwootClient, parseContact, parseMessage, type ChatwootClient, type CwContact, type CwMessage } from '../src/modules/chatwoot/client';
 import {
   candidatosEmpresa,
   chaveTelefone,
+  cnpjDaConversa,
+  cnpjsNoTexto,
+  cnpjValido,
   contatoCasa,
   conversaDoAppContext,
   dominioCorporativo,
@@ -156,6 +159,68 @@ describe('chatwoot — cliente HTTP', () => {
   it('message_type textual vira número', () => {
     assert.equal(parseMessage({ id: 1, message_type: 'incoming', content: 'a' })?.messageType, 0);
     assert.equal(parseMessage({ id: 1, message_type: 1, private: true, content: 'a' })?.privada, true);
+  });
+});
+
+describe('chatwoot — CNPJ achado sozinho na conversa (18/12)', () => {
+  it('acha CNPJ válido com ou sem pontuação e ignora dígito errado e sequência repetida', () => {
+    assert.equal(cnpjValido('85.906.329/0001-79'), true);
+    assert.equal(cnpjValido('85906329000178'), false);
+    assert.equal(cnpjValido('11111111111111'), false);
+    assert.deepEqual(cnpjsNoTexto('Nosso CNPJ é 85.906.329/0001-79, e o antigo 85906329000178.'), ['85906329000179']);
+    assert.deepEqual(cnpjsNoTexto('cnpj 85 906 329 0001 79'), ['85906329000179']);
+    assert.deepEqual(cnpjsNoTexto('pedido 1234567890123456'), []);
+  });
+
+  it('prefere o atributo do contato e só lê mensagens do cliente (não as do agente)', () => {
+    const msgs: CwMessage[] = [
+      { id: 1, messageType: 1, privada: false, content: 'Nosso CNPJ: 11.222.333/0001-81', createdAt: 300 },
+      { id: 2, messageType: 0, privada: false, content: 'segue: 85.906.329/0001-79', createdAt: 200 },
+    ];
+    assert.deepEqual(cnpjDaConversa({ documento: '' }, msgs), { cnpj: '85906329000179', origem: 'mensagem' });
+    assert.deepEqual(cnpjDaConversa({ documento: '11222333000181' }, msgs), { cnpj: '11222333000181', origem: 'contato' });
+    assert.equal(cnpjDaConversa(null, [msgs[0]]), null);
+  });
+
+  it('lê o CNPJ dos atributos do contato do Chatwoot', () => {
+    assert.equal(parseContact({ id: 3, custom_attributes: { cnpj: '85.906.329/0001-79' } })?.documento, '85.906.329/0001-79');
+    assert.equal(parseContact({ id: 3, additional_attributes: { company_name: 'X' } })?.documento, '');
+  });
+
+  it('contexto: CNPJ nas mensagens já traz a sugestão da Receita, uma caixa só e nada gravado', async () => {
+    const cw = fakeCw({
+      getConversation: async (id) => ({ id, inboxId: 1, status: 'open', contact: { id: 9, name: 'Cesar', email: 'cesar@cvg.ind.br', phone: '+554736461017', companyName: '' } }),
+      listMessages: async () => [{ id: 1, messageType: 0, privada: false, content: 'CNPJ 85.906.329/0001-79', createdAt: 100 }],
+    });
+    const { api, chamadas } = fakeApi({
+      'GET /api/contacts': () => ({ status: 200, body: { data: [{ id: 'ct-9', firstName: 'Cesar', phone: '+554736461017', companyId: null }] } }),
+      'GET /api/companies': () => ({ status: 200, body: { data: [] } }),
+      'GET /api/cnpj/lookup': () => ({ status: 200, body: { data: { razaoSocial: 'C.V.G.CIA VOLTA GRANDE DE PAPEL', cidade: 'RIO NEGRINHO', uf: 'SC', situacaoCadastral: 'ATIVA' } } }),
+    });
+    const r = await contexto(7, { ...deps(cw, api), empresaPorCnpj: async () => null });
+    const d: any = r.body.data;
+    assert.equal(d.empresaSugerida, null, 'sem a caixa duplicada pelo domínio');
+    assert.equal(d.buscaAutomatica.origem, 'mensagem');
+    assert.equal(d.buscaAutomatica.cnpj, '85.906.329/0001-79');
+    assert.equal(d.buscaAutomatica.sugestao.nome, 'C.V.G.CIA VOLTA GRANDE DE PAPEL');
+    assert.equal(d.buscaAutomatica.sugestao.dominio, 'cvg.ind.br');
+    assert.ok(!chamadas.some((c) => c.method !== 'GET'), 'nada é criado ou vinculado sem confirmar');
+  });
+
+  it('contexto: CNPJ que já existe aparece para vincular, com a do ERP primeiro', async () => {
+    const cw = fakeCw({ listMessages: async () => [{ id: 1, messageType: 0, privada: false, content: 'cnpj 85906329000179', createdAt: 100 }] });
+    const { api, chamadas } = fakeApi({
+      'GET /api/contacts': () => ({ status: 200, body: { data: [{ id: 'ct-1', firstName: 'Maria', email: 'maria@acme.com.br', companyId: null }] } }),
+      'GET /api/companies': (_b, path) =>
+        path.includes('85906329000179')
+          ? { status: 200, body: { data: [{ id: 'co-sec', name: 'CVG', cnpj: '85.906.329/0001-79' }, { id: 'co-erp', name: 'CVG ERP', cnpj: '85.906.329/0001-79', customProperties: { gestaoClickClientId: '7' } }] } }
+          : { status: 200, body: { data: [] } },
+    });
+    const r = await contexto(5, deps(cw, api));
+    const d: any = r.body.data;
+    assert.deepEqual(d.buscaAutomatica.empresas.map((e: any) => e.id), ['co-erp', 'co-sec']);
+    assert.equal(d.empresa, null);
+    assert.ok(!chamadas.some((c) => c.method !== 'GET'));
   });
 });
 
