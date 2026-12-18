@@ -5,3 +5,4 @@ export * from './chat';
 export * from './notifier';
 export * from './store';
 export * from './orchestrator';
+export * from './responsaveis';

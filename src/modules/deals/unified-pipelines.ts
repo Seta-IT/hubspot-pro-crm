@@ -440,6 +440,30 @@ export function ensureClosedDealCard(
   return { card, created: true };
 }
 
+/**
+ * Espelha a etapa do fluxo de ganho no card de Negócios Fechados (o card anda junto com o fluxo,
+ * como o status do card no ClickUp). Devolve o card alterado ou null quando não há card/etapa.
+ */
+export function syncClosedDealCardStage(
+  state: CrmDatabaseState,
+  sourceDealId: string,
+  stage: WonWorkflowStage,
+  nowIso: string = new Date().toISOString()
+): Deal | null {
+  const card = findClosedDealCard(state, sourceDealId);
+  if (!card) return null;
+  const pipe = state.pipelines.find((p) => p.id === CLOSED_DEALS_PIPELINE_ID);
+  const st = pipe?.stages.find((s) => s.id === closedStageIdForWonWorkflowStage(stage));
+  if (!st || card.stageId === st.id) return null;
+  card.stageId = st.id;
+  card.probability = st.defaultProbability;
+  card.status = st.isClosed ? (st.isWon ? 'WON' : 'LOST') : 'OPEN';
+  card.closedAt = st.isClosed ? nowIso : null;
+  card.stageEnteredAt = nowIso;
+  card.updatedAt = nowIso;
+  return card;
+}
+
 export function ensureClosedDealsPipeline(state: CrmDatabaseState, nowIso?: string): boolean {
   return upsertPipeline(
     state,

@@ -223,7 +223,8 @@ describe('Ficha do negócio (código-fonte)', () => {
     assert.match(drawer, /hasLinkedProposal=/);
     assert.match(drawer, /dealWon=/);
     const panel = src('src', 'app', 'components', 'DealWonWorkflowPanel.tsx');
-    assert.match(panel, /disabled=\{busy \|\| !openAvail\.enabled\}/);
+    assert.match(panel, /empty\.action === 'open'/);
+    assert.match(panel, /emptyFlowState\(\{ hasLinkedProposal, dealWon/);
   });
 });
 

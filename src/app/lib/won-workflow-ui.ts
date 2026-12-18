@@ -4,12 +4,24 @@
  * As permissões reais são do servidor (RBAC); aqui só se decide o que mostrar.
  */
 import {
-  WON_WORKFLOW_FLOW_STAGES,
+  WON_WORKFLOW_ATTACHMENT_KIND_LABELS,
+  WON_WORKFLOW_CHANNEL_LABELS,
   WON_WORKFLOW_FREIGHT_PAID_BY_OPTIONS,
+  WON_WORKFLOW_PENDING_FLAG_OPTIONS,
+  WON_WORKFLOW_PENDING_ITEM_KIND_LABELS,
+  WON_WORKFLOW_PRIORITY_OPTIONS,
+  WON_WORKFLOW_ROLE_LABELS,
+  WON_WORKFLOW_SALE_CHANNELS,
   WON_WORKFLOW_SHIPPING_OPTIONS,
+  WON_WORKFLOW_SOLUTION_OPTIONS,
   WON_WORKFLOW_STAGE_LABELS,
   WON_WORKFLOW_SUPPLIER_OPTIONS,
   nextWonWorkflowStage,
+  wonWorkflowFlowStagesFor,
+  type WonWorkflowAssigneeRole,
+  type WonWorkflowAttachmentKind,
+  type WonWorkflowPendingItemKind,
+  type WonWorkflowSaleChannel,
   type WonWorkflowStage,
 } from '../../modules/deals/won-workflow/definition';
 import {
@@ -19,8 +31,23 @@ import {
   type WonWorkflowTask,
 } from '../../modules/deals/won-workflow/types';
 
-export { WON_WORKFLOW_FREIGHT_PAID_BY_OPTIONS, WON_WORKFLOW_SHIPPING_OPTIONS, WON_WORKFLOW_SUPPLIER_OPTIONS, DEAL_MESSAGE_ACTIVITY_TYPES };
+export {
+  WON_WORKFLOW_ATTACHMENT_KIND_LABELS,
+  WON_WORKFLOW_CHANNEL_LABELS,
+  WON_WORKFLOW_FREIGHT_PAID_BY_OPTIONS,
+  WON_WORKFLOW_PENDING_FLAG_OPTIONS,
+  WON_WORKFLOW_PENDING_ITEM_KIND_LABELS,
+  WON_WORKFLOW_PRIORITY_OPTIONS,
+  WON_WORKFLOW_ROLE_LABELS,
+  WON_WORKFLOW_SALE_CHANNELS,
+  WON_WORKFLOW_SHIPPING_OPTIONS,
+  WON_WORKFLOW_SOLUTION_OPTIONS,
+  WON_WORKFLOW_SUPPLIER_OPTIONS,
+  DEAL_MESSAGE_ACTIVITY_TYPES,
+};
+export type { WonWorkflowAssigneeRole, WonWorkflowAttachmentKind, WonWorkflowPendingItemKind, WonWorkflowSaleChannel };
 export const WON_WORKFLOW_STAGE_LABEL = WON_WORKFLOW_STAGE_LABELS;
+const WON_WORKFLOW_FLOW_STAGES_ALL = wonWorkflowFlowStagesFor({ needsPurchase: true, channel: 'PADRAO' });
 
 export type FetchLike = (input: string, init?: { method?: string; headers?: Record<string, string>; body?: string; cache?: 'no-store' }) => Promise<{ ok: boolean; status: number; json: () => Promise<unknown> }>;
 
@@ -29,6 +56,16 @@ export interface WonWorkflowViewData {
   tasks: WonWorkflowTask[];
   delay: { delayed: boolean; daysInStage: number; slaDays: number | null };
   stages: Array<{ id: WonWorkflowStage; label: string }>;
+  /** Etapas do fluxo deste negócio (servidores antigos não mandam: a tela calcula). */
+  flowStages?: WonWorkflowStage[];
+  /** Nome de quem responde por cada papel. */
+  responsaveis?: Partial<Record<WonWorkflowAssigneeRole, string | null>>;
+}
+
+/** "Operação: Gustavo" (ou só o papel quando ninguém está configurado). */
+export function assigneeLabel(role: WonWorkflowAssigneeRole, responsaveis?: Partial<Record<WonWorkflowAssigneeRole, string | null>>): string {
+  const name = responsaveis?.[role];
+  return name ? `${WON_WORKFLOW_ROLE_LABELS[role]}: ${name}` : WON_WORKFLOW_ROLE_LABELS[role];
 }
 
 export interface DealTimelineEntry {
@@ -88,7 +125,12 @@ const base = (dealId: string) => `/api/deals/${encodeURIComponent(dealId)}`;
 export const wonWorkflowApi = {
   /** `data` null = o negócio ainda não tem fluxo. */
   load: (f: FetchLike, dealId: string) => call<WonWorkflowViewData | null>(f, `${base(dealId)}/won-workflow`),
-  open: (f: FetchLike, dealId: string) => call<WonWorkflowViewData>(f, `${base(dealId)}/won-workflow`, { method: 'POST', body: {} }),
+  open: (f: FetchLike, dealId: string, opts: { channel?: WonWorkflowSaleChannel } = {}) =>
+    call<WonWorkflowViewData>(f, `${base(dealId)}/won-workflow`, { method: 'POST', body: opts.channel ? { channel: opts.channel } : {} }),
+  addAttachment: (f: FetchLike, dealId: string, kind: WonWorkflowAttachmentKind, file: { filename: string; contentType: string; contentBase64: string }) =>
+    call<WonWorkflowViewData>(f, `${base(dealId)}/won-workflow/attachments`, { method: 'POST', body: { kind, file } }),
+  removeAttachment: (f: FetchLike, dealId: string, attachmentId: string) =>
+    call<WonWorkflowViewData>(f, `${base(dealId)}/won-workflow/attachments/${encodeURIComponent(attachmentId)}`, { method: 'DELETE' }),
   moveStage: (f: FetchLike, dealId: string, stage: WonWorkflowStage, reason?: string) =>
     call<WonWorkflowViewData>(f, `${base(dealId)}/won-workflow/stage`, { method: 'POST', body: { stage, ...(reason ? { reason } : {}) } }),
   setTask: (f: FetchLike, dealId: string, taskId: string, done: boolean) =>
@@ -125,6 +167,22 @@ export function openFlowAvailability(input: { hasLinkedProposal: boolean; dealWo
   return { enabled: true, guidance: null };
 }
 
+/** O que a tela mostra quando o negócio ainda não tem fluxo: um aviso só e, no máximo, uma ação. */
+export interface EmptyFlowState {
+  message: string;
+  action: 'open' | 'mark_won' | null;
+}
+
+export const WON_WORKFLOW_EMPTY_WON_MESSAGE = 'O negócio já está ganho, mas o fluxo de ganho ainda não foi aberto.';
+export const WON_WORKFLOW_EMPTY_NOT_WON_MESSAGE =
+  'O fluxo de ganho abre sozinho quando a proposta vinculada é aprovada. Se o cliente já fechou, marque o negócio como ganho.';
+
+export function emptyFlowState(input: { hasLinkedProposal: boolean; dealWon: boolean; canEdit: boolean; canMarkWon: boolean }): EmptyFlowState {
+  if (!input.hasLinkedProposal) return { message: WON_WORKFLOW_NO_PROPOSAL_GUIDANCE, action: null };
+  if (input.dealWon) return { message: WON_WORKFLOW_EMPTY_WON_MESSAGE, action: input.canEdit ? 'open' : null };
+  return { message: WON_WORKFLOW_EMPTY_NOT_WON_MESSAGE, action: input.canEdit && input.canMarkWon ? 'mark_won' : null };
+}
+
 // ---------------------------------------------------------------------------
 // Etapas
 // ---------------------------------------------------------------------------
@@ -134,9 +192,11 @@ export interface StepperStep {
   state: 'done' | 'current' | 'upcoming';
 }
 
-/** Barra de etapas do fluxo (Compra só aparece quando há aquisição). Fora do fluxo: Pendências/Pausado marcam a etapa de origem. */
-export function buildStepper(wf: Pick<WonWorkflow, 'stage' | 'resumeStage' | 'needsPurchase'>): StepperStep[] {
-  const flow = WON_WORKFLOW_FLOW_STAGES.filter((s) => wf.needsPurchase || s !== 'COMPRA');
+type FlowWf = Pick<WonWorkflow, 'stage' | 'resumeStage' | 'needsPurchase'> & { channel?: WonWorkflowSaleChannel };
+
+/** Barra de etapas do fluxo (Compra só com aquisição; Via distribuidor pula Separação e Expedição). Fora do fluxo: Pendências/Pausado marcam a etapa de origem. */
+export function buildStepper(wf: FlowWf): StepperStep[] {
+  const flow = wonWorkflowFlowStagesFor({ needsPurchase: wf.needsPurchase, channel: wf.channel });
   const anchor: WonWorkflowStage = wf.stage === 'CONCLUIDO' ? 'CONCLUIDO' : flow.includes(wf.stage as never) ? wf.stage : wf.resumeStage || flow[0];
   const anchorIdx = anchor === 'CONCLUIDO' ? flow.length : Math.max(0, flow.indexOf(anchor as never));
   return flow.map((id, i) => ({
@@ -158,7 +218,7 @@ export function isWorkflowClosed(wf: Pick<WonWorkflow, 'stage'>): boolean {
 }
 
 /** Movimentos possíveis a partir da etapa atual (todos pedem confirmação na tela). */
-export function stageMoveOptions(wf: Pick<WonWorkflow, 'stage' | 'resumeStage' | 'needsPurchase'>): StageMoveOption[] {
+export function stageMoveOptions(wf: FlowWf): StageMoveOption[] {
   if (isWorkflowClosed(wf)) return [];
   const out: StageMoveOption[] = [];
   const parked = wf.stage === 'PENDENCIAS' || wf.stage === 'PAUSADO';
@@ -166,7 +226,7 @@ export function stageMoveOptions(wf: Pick<WonWorkflow, 'stage' | 'resumeStage' |
     const back = wf.resumeStage || 'CONTRATO';
     out.push({ to: back, label: `Voltar para ${WON_WORKFLOW_STAGE_LABELS[back]}`, kind: 'resume', reasonRequired: false });
   } else {
-    const next = nextWonWorkflowStage(wf.stage, wf.needsPurchase);
+    const next = nextWonWorkflowStage(wf.stage, wf.needsPurchase, wf.channel || 'PADRAO');
     if (next) {
       out.push({
         to: next,
@@ -180,8 +240,8 @@ export function stageMoveOptions(wf: Pick<WonWorkflow, 'stage' | 'resumeStage' |
   if (wf.stage !== 'PAUSADO') out.push({ to: 'PAUSADO', label: 'Pausar', kind: 'side', reasonRequired: false });
   out.push({ to: 'CANCELADO', label: 'Cancelar negócio', kind: 'side', reasonRequired: true });
   // Mover para outra etapa do fluxo (voltar ou pular), exceto a atual e as já oferecidas.
-  for (const s of WON_WORKFLOW_FLOW_STAGES) {
-    if (s === wf.stage || (s === 'COMPRA' && !wf.needsPurchase) || out.some((o) => o.to === s)) continue;
+  for (const s of wonWorkflowFlowStagesFor({ needsPurchase: wf.needsPurchase, channel: wf.channel })) {
+    if (s === wf.stage || out.some((o) => o.to === s)) continue;
     out.push({ to: s, label: `Mover para ${WON_WORKFLOW_STAGE_LABELS[s]}`, kind: 'side', reasonRequired: false });
   }
   return out;
@@ -229,7 +289,7 @@ export function groupTasks(tasks: WonWorkflowTask[]): { groups: TaskGroup[]; ml:
     done: list.filter((t) => t.done).length,
   });
   const groups: TaskGroup[] = [];
-  for (const stage of WON_WORKFLOW_FLOW_STAGES) {
+  for (const stage of [...WON_WORKFLOW_FLOW_STAGES_ALL, 'PENDENCIAS'] as WonWorkflowStage[]) {
     const list = sorted.filter((t) => t.stage === stage && !isMl(t));
     if (list.length) groups.push(mk(stage, WON_WORKFLOW_STAGE_LABELS[stage], list, false));
   }
@@ -257,11 +317,25 @@ export interface FieldsDraft {
   solution: string;
   needsPurchase: boolean;
   supplierOrders: Array<{ supplier: string; orderNumber: string }>;
+  channel: WonWorkflowSaleChannel;
+  clientEmail: string;
+  clientPhone: string;
+  pendingFlag: string;
+  priority: string;
+  dueDate: string;
+  pendingItems: Array<{ id?: string; kind: WonWorkflowPendingItemKind; description: string; quantity: number; resolved: boolean }>;
 }
 
 export function fieldsDraftFrom(wf: WonWorkflow): FieldsDraft {
   const f = wf.fields;
   return {
+    channel: wf.channel,
+    clientEmail: f.clientEmail || '',
+    clientPhone: f.clientPhone || '',
+    pendingFlag: f.pendingFlag || '',
+    priority: f.priority || '',
+    dueDate: f.dueDate || '',
+    pendingItems: (f.pendingItems || []).map((i) => ({ id: i.id, kind: i.kind, description: i.description, quantity: i.quantity, resolved: i.resolved })),
     shipping: f.shipping || '',
     freightPaidBy: f.freightPaidBy || '',
     tracking: f.tracking || '',
@@ -278,14 +352,51 @@ export function fieldsDraftFrom(wf: WonWorkflow): FieldsDraft {
 export function fieldsPatchFrom(wf: WonWorkflow, draft: FieldsDraft): Record<string, unknown> {
   const before = fieldsDraftFrom(wf);
   const patch: Record<string, unknown> = {};
-  for (const k of ['shipping', 'freightPaidBy', 'tracking', 'invoiceNumber', 'itemsSent', 'marketplaceOrderNumber'] as const) {
+  for (const k of ['shipping', 'freightPaidBy', 'tracking', 'invoiceNumber', 'itemsSent', 'marketplaceOrderNumber', 'clientEmail', 'clientPhone', 'pendingFlag', 'priority', 'dueDate'] as const) {
     if (draft[k] !== before[k]) patch[k] = draft[k].trim() === '' ? null : draft[k];
   }
   if (draft.solution !== before.solution) patch.solution = draft.solution;
   if (draft.needsPurchase !== before.needsPurchase) patch.needsPurchase = draft.needsPurchase;
   const clean = draft.supplierOrders.filter((s) => s.supplier);
   if (JSON.stringify(clean) !== JSON.stringify(before.supplierOrders)) patch.supplierOrders = clean;
+  if (draft.channel !== before.channel) patch.channel = draft.channel;
+  const items = draft.pendingItems.filter((i) => i.description.trim());
+  if (JSON.stringify(items) !== JSON.stringify(before.pendingItems)) patch.pendingItems = items;
   return patch;
+}
+
+/** Itens pendentes ainda abertos (seguram o Concluído). */
+export function openPendingItemsCount(wf: Pick<WonWorkflow, 'fields'>): number {
+  return (wf.fields.pendingItems || []).filter((i) => !i.resolved).length;
+}
+
+const esc = (s: unknown) =>
+  String(s ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+
+/**
+ * Rascunho do e-mail "pedido a caminho" para o cliente (abre no compositor; só sai quando a pessoa
+ * clicar em Enviar). null quando ainda não há rastreio nem forma de envio.
+ */
+export function shippingEmailDraft(wf: WonWorkflow): { subject: string; bodyHtml: string; to: string[] | null } | null {
+  const f = wf.fields;
+  if (!f.tracking && !f.shipping) return null;
+  const lines = [
+    'Olá,',
+    `O pedido da proposta ${esc(f.proposalNumber)}${f.solution ? ` (${esc(f.solution)})` : ''} foi enviado.`,
+    f.shipping ? `Forma de envio: ${esc(f.shipping)}.` : '',
+    f.tracking ? `Rastreio: ${esc(f.tracking)}.` : '',
+    f.invoiceNumber ? `Nota fiscal: ${esc(f.invoiceNumber)}.` : '',
+    'Qualquer dúvida, é só responder este e-mail.',
+  ].filter(Boolean);
+  return {
+    subject: `Pedido enviado: proposta ${f.proposalNumber}`,
+    bodyHtml: lines.map((l) => `<p>${l}</p>`).join(''),
+    to: f.clientEmail ? [f.clientEmail] : null,
+  };
 }
 
 // ---------------------------------------------------------------------------

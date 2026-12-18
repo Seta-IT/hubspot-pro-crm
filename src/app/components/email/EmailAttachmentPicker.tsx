@@ -38,7 +38,7 @@ export function formatAttachmentSize(bytes: number): string {
 
 const ACCEPT = Object.keys(ALLOWED_ATTACHMENT_TYPES).map((e) => `.${e}`).join(',');
 
-function fileToBase64(file: File): Promise<string> {
+export function fileToBase64(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onerror = () => reject(reader.error);

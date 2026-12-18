@@ -199,8 +199,10 @@ import {
   isFirstWonTransition,
   protectClosedDealPatch,
   sanitizeClientDealCustomProperties,
+  syncClosedDealCardStage,
   type EnsureClosedDealCardResult,
 } from '../modules/deals/unified-pipelines';
+import type { WonWorkflowStage } from '../modules/deals/won-workflow/definition';
 import { normalizeDealContactIds, HUBSPOT_MIRROR_PIPELINE_IDS } from '../modules/deals/hubspot-mirror-pipelines';
 import { sanitizeJournalDeal } from '../modules/deals/deal-proposal-fields';
 import { deriveServerTotpSecret, isTotpPairingPinnedByServer, unsealIamRecord } from './iam-security';
@@ -3104,6 +3106,14 @@ export class CrmRepository {
     const res = this.openClosedDealCard(deal);
     if (res?.created) this.save();
     return res;
+  }
+
+  /** Move o card de Negócios Fechados para a etapa do fluxo de ganho (espelho). */
+  syncClosedDealCardForWorkflow(sourceDealId: string, stage: WonWorkflowStage): boolean {
+    const card = syncClosedDealCardStage(this.state, sourceDealId, stage);
+    if (!card) return false;
+    this.save();
+    return true;
   }
 
   private openClosedDealCard(source: Deal): EnsureClosedDealCardResult | null {

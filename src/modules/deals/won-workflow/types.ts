@@ -54,7 +54,9 @@ export type DealEventType =
   | 'STAGE_CHANGED'
   | 'TASK_COMPLETED'
   | 'TASK_REOPENED'
-  | 'FIELDS_UPDATED';
+  | 'FIELDS_UPDATED'
+  | 'ATTACHMENT_ADDED'
+  | 'ATTACHMENT_REMOVED';
 
 /** Evento automático (etapa, tarefa, campos) mostrado na linha do tempo do negócio. */
 export interface DealEvent {
@@ -86,7 +88,10 @@ export interface DealMessage {
   createdAt: string;
 }
 
-export type WonWorkflowNotificationKind = 'APROVADO' | 'ENVIADO' | 'ATRASO' | 'PENDENCIA' | 'ENCERRADO' | 'RECUSADO';
+export type WonWorkflowNotificationKind = 'APROVADO' | 'ENVIADO' | 'ATRASO' | 'PENDENCIA' | 'ENCERRADO' | 'RECUSADO' | 'ETAPA';
+
+/** Quem recebe o aviso no sino: o dono do negócio e/ou papéis da equipe (resolvidos no envio). */
+export type WonWorkflowNotificationAudience = 'VENDEDOR' | 'OPERACAO' | 'FINANCEIRO' | 'GESTAO';
 
 export interface WonWorkflowNotification {
   id: string;
@@ -96,4 +101,12 @@ export interface WonWorkflowNotification {
   title: string;
   text: string;
   createdAt: string;
+  /** Papéis que recebem no sino (vazio = só o registro/Slack). */
+  audience?: WonWorkflowNotificationAudience[];
+  /** Também vai para o grupo "Negócios Fechados" do chat interno (como o aviso do ClickUp). */
+  chat?: boolean;
+  /** Quem fez a ação (não é avisado do que ele mesmo fez). */
+  actor?: string | null;
+  /** Dono do negócio no momento do aviso (para resolver o papel Vendedor). */
+  owner?: { id: string | null; name: string } | null;
 }

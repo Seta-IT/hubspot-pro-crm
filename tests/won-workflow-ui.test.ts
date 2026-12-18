@@ -261,7 +261,7 @@ describe('telas (fonte): ficha do negócio, Atualizar, RBAC e textos', () => {
   it('só leitura sem permissão: nada de gravação habilitado fora de `editable`/`canEdit`', () => {
     assert.match(flow, /const editable = access\.canEdit && !closed/);
     assert.match(flow, /disabled=\{!editable \|\| busy\}/);
-    assert.match(flow, /\{access\.canEdit && \(/);
+    assert.match(flow, /emptyFlowState\(\{[^}]*canEdit: access\.canEdit/);
     assert.match(chat, /access\.canEdit \? \(/);
     assert.match(chat, /deal-chat-readonly/);
   });

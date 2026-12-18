@@ -1,16 +1,38 @@
 'use client';
 
-import React, { useCallback, useEffect, useState } from 'react';
-import { Check } from 'lucide-react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { Check, Download, Mail, Paperclip, X } from 'lucide-react';
 import ListRefreshButton from './ListRefreshButton';
+import { downloadSentAttachment } from './email/SentEmailAttachmentsList';
+import { fileToBase64, formatAttachmentSize } from './email/EmailAttachmentPicker';
 import {
+  ALLOWED_ATTACHMENT_TYPES,
+  MAILBOX_ATTACHMENT_TOO_LARGE,
+  MAILBOX_ATTACHMENT_TYPE_DENIED,
+  MAILBOX_MAX_ATTACHMENT_BYTES,
+  extensionOf,
+  sanitizeAttachmentFilename,
+} from '../../modules/email/mailbox-attachments';
+import {
+  assigneeLabel,
+  emptyFlowState,
+  openPendingItemsCount,
+  shippingEmailDraft,
+  WON_WORKFLOW_ATTACHMENT_KIND_LABELS,
+  WON_WORKFLOW_CHANNEL_LABELS,
+  WON_WORKFLOW_PENDING_FLAG_OPTIONS,
+  WON_WORKFLOW_PENDING_ITEM_KIND_LABELS,
+  WON_WORKFLOW_PRIORITY_OPTIONS,
+  WON_WORKFLOW_SALE_CHANNELS,
+  WON_WORKFLOW_SOLUTION_OPTIONS,
+  type WonWorkflowAttachmentKind,
+  type WonWorkflowSaleChannel,
   buildStepper,
   delayIndicator,
   fieldsDraftFrom,
   fieldsPatchFrom,
   groupTasks,
   isWorkflowClosed,
-  openFlowAvailability,
   stageMoveConfirmText,
   stageMoveOptions,
   WON_WORKFLOW_FREIGHT_PAID_BY_OPTIONS,
@@ -34,6 +56,13 @@ export interface DealWonWorkflowPanelProps {
   hasLinkedProposal?: boolean;
   /** O negócio já está na etapa de ganho. */
   dealWon?: boolean;
+  /**
+   * Move o negócio para a etapa de ganho do funil (mesmo caminho do seletor de etapa).
+   * Sem ela, a tela não oferece o atalho "Marcar como ganho".
+   */
+  onMarkWon?: () => Promise<boolean>;
+  /** Abre o compositor de e-mail do negócio com o rascunho (só envia quando a pessoa clicar em Enviar). */
+  onComposeEmail?: (draft: { subject: string; bodyHtml: string; to: string[] | null }) => void;
   onShowToast?: (msg: string) => void;
 }
 
@@ -45,6 +74,7 @@ type LoadState =
   | { kind: 'error'; message: string };
 
 const inputCls = 'w-full rounded-md border border-slate-300 bg-white px-2 py-1.5 text-xs text-slate-800 disabled:bg-slate-50 disabled:text-slate-500';
+const rowInputCls = 'rounded-md border border-slate-300 bg-white px-2 py-1.5 text-xs text-slate-800 disabled:bg-slate-50 disabled:text-slate-500';
 const labelCls = 'block text-[10px] font-semibold text-slate-400 mb-1';
 
 /** Estado amigável do 503 (migração pendente) e do 403; usado também pelo chat. */
@@ -66,10 +96,16 @@ export default function DealWonWorkflowPanel({
   canEdit,
   hasLinkedProposal = true,
   dealWon = true,
+  onMarkWon,
+  onComposeEmail,
   onShowToast,
 }: DealWonWorkflowPanelProps) {
   const access = wonWorkflowAccess(canEdit);
-  const openAvail = openFlowAvailability({ hasLinkedProposal, dealWon });
+  const empty = emptyFlowState({ hasLinkedProposal, dealWon, canEdit: access.canEdit, canMarkWon: Boolean(onMarkWon) });
+  const [confirmWon, setConfirmWon] = useState(false);
+  const [openChannel, setOpenChannel] = useState<WonWorkflowSaleChannel>('PADRAO');
+  const [attachKind, setAttachKind] = useState<WonWorkflowAttachmentKind>('NOTA_FISCAL');
+  const fileRef = useRef<HTMLInputElement | null>(null);
   const [state, setState] = useState<LoadState>({ kind: 'loading' });
   const [refreshing, setRefreshing] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -170,30 +206,98 @@ export default function DealWonWorkflowPanel({
     );
   }
   if (state.kind === 'empty') {
+    const markWon = async () => {
+      if (!onMarkWon) return;
+      setBusy(true);
+      setFormError(null);
+      try {
+        const ok = await onMarkWon();
+        if (!ok) {
+          setFormError('Não foi possível mover o negócio para Ganho.');
+          return;
+        }
+        setConfirmWon(false);
+        const r = await wonWorkflowApi.open(fetch as never, dealId, { channel: openChannel });
+        if (r.ok) {
+          apply(r.data);
+          onShowToast?.('Negócio ganho e fluxo de ganho aberto.');
+        } else {
+          setFormError(r.message);
+          void load({ silent: true });
+        }
+      } finally {
+        setBusy(false);
+      }
+    };
+    const channelPicker = (
+      <label className="flex items-center gap-2 text-xs text-slate-700">
+        Tipo de entrega
+        <select
+          aria-label="Tipo de entrega"
+          className="rounded-md border border-slate-300 bg-white px-2 py-1 text-xs"
+          value={openChannel}
+          onChange={(e) => setOpenChannel(e.target.value as WonWorkflowSaleChannel)}
+        >
+          {WON_WORKFLOW_SALE_CHANNELS.map((c) => (
+            <option key={c} value={c}>
+              {WON_WORKFLOW_CHANNEL_LABELS[c]}
+            </option>
+          ))}
+        </select>
+      </label>
+    );
     return (
       <div className="p-4 space-y-3" data-testid="won-workflow-panel">
         {header}
-        <div className="rounded-lg border border-slate-200 p-4 text-xs text-slate-600" data-testid="won-workflow-empty">
-          Este negócio ainda não tem fluxo de ganho. Ele é aberto automaticamente quando a proposta é aprovada.
-          {openAvail.guidance && (
-            <p className="mt-2 text-amber-800" data-testid="won-workflow-open-guidance">
-              {openAvail.guidance}
-            </p>
-          )}
-          {access.canEdit && (
-            <div className="mt-3">
+        <div className="rounded-lg border border-slate-200 p-4 text-xs text-slate-600 space-y-3" data-testid="won-workflow-empty">
+          <p data-testid="won-workflow-open-guidance">{empty.message}</p>
+          {empty.action === 'open' && (
+            <div className="flex flex-wrap items-center gap-3">
+              {channelPicker}
               <button
                 type="button"
-                disabled={busy || !openAvail.enabled}
-                title={openAvail.guidance || undefined}
-                onClick={() => void run(() => wonWorkflowApi.open(fetch as never, dealId), 'Fluxo de ganho aberto.')}
+                disabled={busy}
+                onClick={() => void run(() => wonWorkflowApi.open(fetch as never, dealId, { channel: openChannel }), 'Fluxo de ganho aberto.')}
                 className="px-3 py-1.5 rounded-md bg-accent text-white text-xs font-semibold cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
               >
                 Abrir fluxo agora
               </button>
-              {formError && <p className="mt-2 text-red-700">{formError}</p>}
             </div>
           )}
+          {empty.action === 'mark_won' && !confirmWon && (
+            <button
+              type="button"
+              disabled={busy}
+              data-testid="won-workflow-mark-won"
+              onClick={() => {
+                setConfirmWon(true);
+                setFormError(null);
+              }}
+              className="px-3 py-1.5 rounded-md bg-accent text-white text-xs font-semibold cursor-pointer disabled:opacity-50"
+            >
+              Marcar como ganho
+            </button>
+          )}
+          {empty.action === 'mark_won' && confirmWon && (
+            <div className="rounded-md border border-slate-300 bg-slate-50 p-3 space-y-2" role="alertdialog" aria-label="Confirmar negócio ganho" data-testid="won-workflow-confirm-won">
+              <p className="text-xs text-slate-800">Mover o negócio para Ganho e abrir o fluxo de ganho?</p>
+              {channelPicker}
+              <div className="flex gap-2">
+                <button type="button" disabled={busy} onClick={() => void markWon()} className="px-3 py-1.5 rounded-md bg-accent text-white text-xs font-semibold cursor-pointer disabled:opacity-50">
+                  Confirmar
+                </button>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => setConfirmWon(false)}
+                  className="px-3 py-1.5 rounded-md border border-slate-300 bg-white text-xs font-semibold text-slate-700 cursor-pointer"
+                >
+                  Voltar
+                </button>
+              </div>
+            </div>
+          )}
+          {formError && <p className="text-red-700">{formError}</p>}
         </div>
         {access.readOnlyNotice && <p className="text-[11px] text-slate-500">{access.readOnlyNotice}</p>}
       </div>
@@ -211,6 +315,37 @@ export default function DealWonWorkflowPanel({
   const fieldsPatch = draft ? fieldsPatchFrom(wf, draft) : {};
   const dirty = Object.keys(fieldsPatch).length > 0;
   const setD = (p: Partial<FieldsDraft>) => setDraft((d) => (d ? { ...d, ...p } : d));
+
+  const responsaveis = view.responsaveis;
+  const pendingOpen = openPendingItemsCount(wf);
+  const emailDraft = shippingEmailDraft(wf);
+  const attachments = wf.fields.attachments || [];
+
+  const uploadAttachment = async (fileList: FileList | null) => {
+    const file = fileList?.[0];
+    if (fileRef.current) fileRef.current.value = '';
+    if (!file) return;
+    setFormError(null);
+    const filename = sanitizeAttachmentFilename(file.name);
+    const ext = filename ? extensionOf(filename) : '';
+    const mime = ext ? ALLOWED_ATTACHMENT_TYPES[ext] : null;
+    if (!filename || !mime) {
+      setFormError(MAILBOX_ATTACHMENT_TYPE_DENIED);
+      return;
+    }
+    if (file.size > MAILBOX_MAX_ATTACHMENT_BYTES) {
+      setFormError(MAILBOX_ATTACHMENT_TOO_LARGE);
+      return;
+    }
+    let contentBase64 = '';
+    try {
+      contentBase64 = await fileToBase64(file);
+    } catch {
+      setFormError('Não foi possível ler o arquivo.');
+      return;
+    }
+    await run(() => wonWorkflowApi.addAttachment(fetch as never, dealId, attachKind, { filename, contentType: mime, contentBase64 }), 'Arquivo anexado.');
+  };
 
   const confirmMove = async () => {
     if (!moving) return;
@@ -246,11 +381,9 @@ export default function DealWonWorkflowPanel({
             />
             <div className="min-w-0">
               <div className={t.done ? 'text-slate-400 line-through' : 'text-slate-800'}>{t.title}</div>
-              {t.done && t.doneBy && (
-                <div className="text-[10px] text-slate-400">
-                  {t.doneBy}
-                </div>
-              )}
+              <div className="text-[10px] text-slate-400" data-testid="won-workflow-task-assignee">
+                {t.done && t.doneBy ? `Feita por ${t.doneBy}` : assigneeLabel(t.assigneeRole, responsaveis)}
+              </div>
             </div>
           </li>
         ))}
@@ -269,6 +402,14 @@ export default function DealWonWorkflowPanel({
         <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-slate-500">
           <span>Responsável: {wf.ownerName}</span>
           <span>Etapa: {WON_WORKFLOW_STAGE_LABEL[wf.stage]}</span>
+          <span data-testid="won-workflow-channel">Entrega: {WON_WORKFLOW_CHANNEL_LABELS[wf.channel] || wf.channel}</span>
+          {wf.fields.priority && <span>Prioridade: {wf.fields.priority}</span>}
+          {wf.fields.dueDate && <span>Prazo: {wf.fields.dueDate.split('-').reverse().join('/')}</span>}
+          {pendingOpen > 0 && (
+            <span className="rounded-full bg-amber-50 text-amber-800 border border-amber-200 px-2 py-0.5 font-semibold" data-testid="won-workflow-pending-count">
+              {pendingOpen} {pendingOpen === 1 ? 'item pendente' : 'itens pendentes'}
+            </span>
+          )}
           <span
             data-testid="won-workflow-delay"
             data-tone={delay.tone}
@@ -369,6 +510,16 @@ export default function DealWonWorkflowPanel({
           </p>
         )}
         {closed && <p className="text-[11px] text-slate-500">Fluxo encerrado: não aceita mais alterações.</p>}
+        {onComposeEmail && emailDraft && (wf.stage === 'EXPEDICAO' || wf.stage === 'ENTREGA_ACEITE') && (
+          <button
+            type="button"
+            data-testid="won-workflow-email-client"
+            onClick={() => onComposeEmail(emailDraft)}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border border-slate-300 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+          >
+            <Mail className="w-3.5 h-3.5" aria-hidden="true" /> Avisar o cliente do envio
+          </button>
+        )}
       </div>
 
       <section className="space-y-2" aria-label="Tarefas">
@@ -387,13 +538,20 @@ export default function DealWonWorkflowPanel({
             </div>
             <div>
               <span className={labelCls}>Link da proposta</span>
-              {wf.fields.proposalLink ? (
-                <a className="text-xs text-accent underline" href={wf.fields.proposalLink}>
-                  Abrir proposta
-                </a>
-              ) : (
-                <div className="text-xs text-slate-800">--</div>
-              )}
+              <div className="flex flex-wrap gap-3">
+                {wf.fields.publicProposalLink && (
+                  <a className="text-xs text-accent underline" href={wf.fields.publicProposalLink} target="_blank" rel="noopener noreferrer" data-testid="won-workflow-public-link">
+                    Link do cliente
+                  </a>
+                )}
+                {wf.fields.proposalLink ? (
+                  <a className="text-xs text-accent underline" href={wf.fields.proposalLink}>
+                    Abrir no ERP
+                  </a>
+                ) : (
+                  !wf.fields.publicProposalLink && <div className="text-xs text-slate-800">--</div>
+                )}
+              </div>
             </div>
             <div>
               <span className={labelCls}>Empresa</span>
@@ -403,7 +561,70 @@ export default function DealWonWorkflowPanel({
               <label className={labelCls} htmlFor="won-wf-solution">
                 Solução
               </label>
-              <input id="won-wf-solution" className={inputCls} disabled={!editable} value={draft.solution} onChange={(e) => setD({ solution: e.target.value })} />
+              <select id="won-wf-solution" className={inputCls} disabled={!editable} value={draft.solution} onChange={(e) => setD({ solution: e.target.value })}>
+                {!(WON_WORKFLOW_SOLUTION_OPTIONS as readonly string[]).includes(draft.solution) && <option value={draft.solution}>{draft.solution || '--'}</option>}
+                {WON_WORKFLOW_SOLUTION_OPTIONS.map((o) => (
+                  <option key={o} value={o}>
+                    {o}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className={labelCls} htmlFor="won-wf-channel">
+                Tipo de entrega
+              </label>
+              <select id="won-wf-channel" className={inputCls} disabled={!editable} value={draft.channel} onChange={(e) => setD({ channel: e.target.value as WonWorkflowSaleChannel })}>
+                {WON_WORKFLOW_SALE_CHANNELS.map((c) => (
+                  <option key={c} value={c}>
+                    {WON_WORKFLOW_CHANNEL_LABELS[c]}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className={labelCls} htmlFor="won-wf-client-email">
+                E-mail do cliente
+              </label>
+              <input id="won-wf-client-email" type="email" className={inputCls} disabled={!editable} maxLength={200} value={draft.clientEmail} onChange={(e) => setD({ clientEmail: e.target.value })} />
+            </div>
+            <div>
+              <label className={labelCls} htmlFor="won-wf-client-phone">
+                Telefone
+              </label>
+              <input id="won-wf-client-phone" className={inputCls} disabled={!editable} maxLength={40} value={draft.clientPhone} onChange={(e) => setD({ clientPhone: e.target.value })} />
+            </div>
+            <div>
+              <label className={labelCls} htmlFor="won-wf-priority">
+                Prioridade
+              </label>
+              <select id="won-wf-priority" className={inputCls} disabled={!editable} value={draft.priority} onChange={(e) => setD({ priority: e.target.value })}>
+                <option value="">--</option>
+                {WON_WORKFLOW_PRIORITY_OPTIONS.map((o) => (
+                  <option key={o} value={o}>
+                    {o}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className={labelCls} htmlFor="won-wf-due">
+                Prazo de entrega
+              </label>
+              <input id="won-wf-due" type="date" className={inputCls} disabled={!editable} value={draft.dueDate} onChange={(e) => setD({ dueDate: e.target.value })} />
+            </div>
+            <div>
+              <label className={labelCls} htmlFor="won-wf-pending-flag">
+                Pendências
+              </label>
+              <select id="won-wf-pending-flag" className={inputCls} disabled={!editable} value={draft.pendingFlag} onChange={(e) => setD({ pendingFlag: e.target.value })}>
+                <option value="">--</option>
+                {WON_WORKFLOW_PENDING_FLAG_OPTIONS.map((o) => (
+                  <option key={o} value={o}>
+                    {o}
+                  </option>
+                ))}
+              </select>
             </div>
             <div>
               <label className={labelCls} htmlFor="won-wf-shipping">
@@ -456,6 +677,57 @@ export default function DealWonWorkflowPanel({
                 Itens enviados
               </label>
               <textarea id="won-wf-items" className={inputCls} rows={2} maxLength={2000} disabled={!editable} value={draft.itemsSent} onChange={(e) => setD({ itemsSent: e.target.value })} />
+            </div>
+            <div className="sm:col-span-2 space-y-2" data-testid="won-workflow-pending-items">
+              <span className={labelCls}>Itens pendentes (envio parcial ou devolução)</span>
+              {draft.pendingItems.length === 0 && <div className="text-xs text-slate-500">Nenhum item pendente.</div>}
+              {draft.pendingItems.map((it, i) => {
+                const upd = (p: Partial<typeof it>) => setD({ pendingItems: draft.pendingItems.map((x, j) => (j === i ? { ...x, ...p } : x)) });
+                return (
+                  <div key={it.id || `novo-${i}`} className="flex items-center gap-2">
+                    <input type="checkbox" aria-label="Resolvido" disabled={!editable} checked={it.resolved} onChange={(e) => upd({ resolved: e.target.checked })} />
+                    <select aria-label="Tipo do item" className={rowInputCls} disabled={!editable} value={it.kind} onChange={(e) => upd({ kind: e.target.value as typeof it.kind })}>
+                      {(Object.keys(WON_WORKFLOW_PENDING_ITEM_KIND_LABELS) as Array<keyof typeof WON_WORKFLOW_PENDING_ITEM_KIND_LABELS>).map((k) => (
+                        <option key={k} value={k}>
+                          {WON_WORKFLOW_PENDING_ITEM_KIND_LABELS[k]}
+                        </option>
+                      ))}
+                    </select>
+                    <input
+                      aria-label="Quantidade"
+                      type="number"
+                      min={1}
+                      className={`${rowInputCls} w-16`}
+                      disabled={!editable}
+                      value={it.quantity}
+                      onChange={(e) => upd({ quantity: Math.max(1, Math.floor(Number(e.target.value) || 1)) })}
+                    />
+                    <input
+                      aria-label="Item"
+                      placeholder="Item (PN, modelo)"
+                      className={`${rowInputCls} flex-1 min-w-[10rem] ${it.resolved ? 'line-through text-slate-400' : ''}`}
+                      disabled={!editable}
+                      maxLength={300}
+                      value={it.description}
+                      onChange={(e) => upd({ description: e.target.value })}
+                    />
+                    {editable && !it.id && (
+                      <button type="button" aria-label="Remover item" onClick={() => setD({ pendingItems: draft.pendingItems.filter((_, j) => j !== i) })} className="px-1 text-slate-500 hover:text-red-700 cursor-pointer">
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+              {editable && draft.pendingItems.length < 50 && (
+                <button
+                  type="button"
+                  onClick={() => setD({ pendingItems: [...draft.pendingItems, { kind: 'ENVIO', description: '', quantity: 1, resolved: false }] })}
+                  className="text-xs font-semibold text-accent cursor-pointer"
+                >
+                  Adicionar item pendente
+                </button>
+              )}
             </div>
             <div className="sm:col-span-2">
               <label className="flex items-center gap-2 text-xs text-slate-800">
@@ -513,6 +785,7 @@ export default function DealWonWorkflowPanel({
               )}
             </div>
           </div>
+          {editable && dirty && <p className="text-[11px] text-amber-800">Há mudanças não salvas nos campos.</p>}
           {editable && (
             <div className="flex gap-2">
               <button
@@ -532,6 +805,64 @@ export default function DealWonWorkflowPanel({
           )}
         </section>
       )}
+
+      <section className="rounded-lg border border-slate-200 p-3 space-y-2" aria-label="Anexos do fluxo" data-testid="won-workflow-attachments">
+        <div className="text-xs font-semibold text-slate-800">Nota fiscal e anexos técnicos</div>
+        {attachments.length === 0 && <div className="text-xs text-slate-500">Nenhum arquivo.</div>}
+        <ul className="space-y-1">
+          {attachments.map((a) => (
+            <li key={a.id} className="flex items-center gap-2 text-xs text-slate-800">
+              <Paperclip className="w-3.5 h-3.5 text-slate-400" aria-hidden="true" />
+              <span className="font-semibold">{WON_WORKFLOW_ATTACHMENT_KIND_LABELS[a.kind]}:</span>
+              <span className="truncate">{a.filename}</span>
+              <span className="text-slate-400">{formatAttachmentSize(a.sizeBytes)}</span>
+              <button
+                type="button"
+                aria-label={`Baixar ${a.filename}`}
+                onClick={async () => {
+                  const err = await downloadSentAttachment(a.id);
+                  if (err) setFormError(err);
+                }}
+                className="text-accent cursor-pointer"
+              >
+                <Download className="w-3.5 h-3.5" />
+              </button>
+              {editable && (
+                <button
+                  type="button"
+                  aria-label={`Tirar ${a.filename} do fluxo`}
+                  disabled={busy}
+                  onClick={() => void run(() => wonWorkflowApi.removeAttachment(fetch as never, dealId, a.id), 'Anexo removido do fluxo.')}
+                  className="text-slate-500 hover:text-red-700 cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </li>
+          ))}
+        </ul>
+        {editable && (
+          <div className="flex flex-wrap items-center gap-2">
+            <select aria-label="Tipo do anexo" className="rounded-md border border-slate-300 bg-white px-2 py-1 text-xs" value={attachKind} onChange={(e) => setAttachKind(e.target.value as WonWorkflowAttachmentKind)}>
+              {(Object.keys(WON_WORKFLOW_ATTACHMENT_KIND_LABELS) as WonWorkflowAttachmentKind[]).map((k) => (
+                <option key={k} value={k}>
+                  {WON_WORKFLOW_ATTACHMENT_KIND_LABELS[k]}
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => fileRef.current?.click()}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border border-slate-300 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer disabled:opacity-50"
+            >
+              <Paperclip className="w-3.5 h-3.5" /> Anexar arquivo
+            </button>
+            <span className="text-[11px] text-slate-500">PDF, imagem ou documento, até 2,5 MB.</span>
+            <input ref={fileRef} type="file" className="hidden" data-testid="won-workflow-attachment-input" onChange={(e) => void uploadAttachment(e.target.files)} />
+          </div>
+        )}
+      </section>
     </div>
   );
 }
