@@ -1,7 +1,7 @@
 'use client';
 
-// STI-hub — Chat interno da equipe (18/12/2026): botão "Chat" no cabeçalho, com contador de não
-// lidas, e painel recolhível fixo à direita, disponível em todas as telas. Conversas diretas e em
+// STI-hub — Chat interno da equipe (18/12/2026): balão flutuante no canto inferior direito, com
+// contador de não lidas, que abre a janela do chat, disponível em todas as telas. Conversas diretas e em
 // grupo entre usuários do STI-hub. Atualiza sozinho por consulta periódica (só com a aba visível).
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowLeft, Check, Loader2, LogOut, MessagesSquare, Pencil, Search, Send, Settings2, UserPlus, Users, X } from 'lucide-react';
@@ -448,19 +448,21 @@ export default function ChatInternoPanel({ system = 'crm' }: { system?: HeaderSy
 
   return (
     <>
+      {/* Balão flutuante: fica no canto inferior direito em todas as telas. */}
       <button
         type="button"
         onClick={alternar}
         aria-expanded={open}
         aria-controls="chat-interno-painel"
+        aria-label={naoLidas ? `Chat da equipe, ${naoLidas} não lida${naoLidas > 1 ? 's' : ''}` : 'Chat da equipe'}
         title={naoLidas ? `Chat da equipe (${naoLidas} não lida${naoLidas > 1 ? 's' : ''})` : 'Chat da equipe'}
         data-testid="chat-interno-botao"
-        className="relative inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[4px] bg-white/10 hover:bg-white/20 text-[11px] font-semibold text-white border border-white/25 transition cursor-pointer"
+        className={`fixed bottom-5 right-5 z-[60] h-14 w-14 rounded-full text-white shadow-xl hover:shadow-2xl hover:scale-105 transition flex items-center justify-center cursor-pointer ${open ? 'max-sm:hidden' : ''}`}
+        style={{ backgroundColor: accent.base }}
       >
-        <MessagesSquare className="w-3.5 h-3.5" />
-        <span>Chat</span>
-        {naoLidas > 0 && (
-          <span data-testid="chat-interno-contador" className="absolute -top-1.5 -right-1.5 min-w-[16px] h-4 px-1 rounded-full bg-red-600 text-white text-[9.5px] font-bold leading-4 text-center ring-2 ring-white/80">
+        {open ? <X className="w-6 h-6" /> : <MessagesSquare className="w-6 h-6" />}
+        {naoLidas > 0 && !open && (
+          <span data-testid="chat-interno-contador" className="absolute -top-1 -right-1 min-w-[20px] h-5 px-1 rounded-full bg-red-600 text-white text-[10.5px] font-bold leading-5 text-center ring-2 ring-white">
             {naoLidas > 99 ? '99+' : naoLidas}
           </span>
         )}
@@ -472,7 +474,7 @@ export default function ChatInternoPanel({ system = 'crm' }: { system?: HeaderSy
           role="dialog"
           aria-label="Chat interno da equipe"
           data-testid="chat-interno-painel"
-          className="fixed top-0 right-0 z-[71] h-screen w-full sm:w-[400px] bg-white border-l border-slate-200 shadow-2xl flex flex-col text-slate-800"
+          className="fixed z-[60] inset-0 sm:inset-auto sm:bottom-[92px] sm:right-5 sm:w-[380px] sm:h-[min(620px,calc(100vh-120px))] sm:rounded-xl overflow-hidden bg-white border border-slate-200 shadow-2xl flex flex-col text-slate-800"
         >
           {/* Cabeçalho */}
           <div className="flex items-center justify-between gap-2 px-3 py-2.5 text-white" style={{ backgroundColor: accent.base }}>
