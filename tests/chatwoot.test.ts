@@ -19,7 +19,7 @@ import {
 } from '../src/modules/chatwoot/core';
 import { contexto, criarEmpresa, enviarProposta, origemPermitida, vincularEmpresa, type ApiCall, type ChatwootDeps } from '../src/modules/chatwoot/service';
 import { isAllowedChatwootRoute } from '../src/modules/chatwoot/api-caller';
-import { applyBaseSecurityHeaders, isPublicStiHubPath } from '../src/middleware';
+import { applyBaseSecurityHeaders, chatwootIframeRedirectPath, isPublicStiHubPath } from '../src/middleware';
 import { buildEditProposalHref, isInternalFlowHref, proposalFlowNavigation } from '../src/app/lib/proposal-validity-return';
 
 const CW_CONTATO: CwContact = { id: 7, name: 'Maria Souza', email: 'maria@acme.com.br', phone: '+55 11 98888-7777', companyName: 'ACME Ltda' };
@@ -363,5 +363,21 @@ describe('chatwoot — abrir o rascunho', () => {
     assert.equal(buildEditProposalHref('../x'), null);
     assert.equal(isInternalFlowHref('/?tela=ERP_PROPOSALS&acao=editar&proposta=p1&foco=validade'), false);
     assert.equal(isInternalFlowHref('/?tela=ERP_PROPOSALS&acao=editar&id=p1'), false);
+  });
+
+  it('iframe do Chatwoot em outra página do STI-hub vai para /chatwoot', () => {
+    const cw = 'https://wapp.setatelecom.com.br';
+    const h = (o: Record<string, string>) => new Headers(o);
+    const iframe = h({ 'sec-fetch-dest': 'iframe', 'sec-fetch-site': 'same-site' });
+    assert.equal(chatwootIframeRedirectPath('GET', '/', '', iframe, cw), '/chatwoot');
+    assert.equal(chatwootIframeRedirectPath('GET', '/login', '?next=%2F', iframe, cw), '/chatwoot?next=%2F');
+    assert.equal(chatwootIframeRedirectPath('GET', '/chatwoot', '', iframe, cw), null);
+    assert.equal(chatwootIframeRedirectPath('GET', '/api/chatwoot/contexto', '', iframe, cw), null);
+    assert.equal(chatwootIframeRedirectPath('GET', '/_next/static/x.js', '', iframe, cw), null);
+    assert.equal(chatwootIframeRedirectPath('GET', '/logo.png', '', iframe, cw), null);
+    assert.equal(chatwootIframeRedirectPath('POST', '/', '', iframe, cw), null);
+    assert.equal(chatwootIframeRedirectPath('GET', '/', '', h({ 'sec-fetch-dest': 'iframe', 'sec-fetch-site': 'same-origin' }), cw), null);
+    assert.equal(chatwootIframeRedirectPath('GET', '/', '', h({ 'sec-fetch-dest': 'document', 'sec-fetch-site': 'none' }), cw), null);
+    assert.equal(chatwootIframeRedirectPath('GET', '/', '', iframe, null), null);
   });
 });
