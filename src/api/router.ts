@@ -666,6 +666,9 @@ export function buildClearSessionCookie(): string {
 // tambem lido pelo teto de corpo do bridge/dispatch). Reexportada aqui para os chamadores antigos.
 export { isSessionTokenRevoked, revokeSessionTokenBestEffort } from '../app/lib/session-revocation';
 import { isSessionTokenRevoked, revokeSessionTokenBestEffort } from '../app/lib/session-revocation';
+import { comFilaDeNotificacoes, enfileirarNotificacao, entregarNotificacoes, type EventoNotificacao } from '../modules/notificacoes/fila';
+import { mencoesNoTexto } from '../modules/notificacoes/destinatarios';
+import type { LinkNotificacao } from '../modules/notificacoes/tipos';
 import { nextServiceOrderCode, normalizeServiceOrderStatus, validateDuplicateServiceOrderInput } from '../modules/erp/service-order-workflow';
 import {
   computeErpDashboard,
@@ -2310,7 +2313,122 @@ export class CrmApiRouter {
 
   async dispatch(req: ApiRequest): Promise<ApiResponse> {
     // CISO 19/11 (c): contexto por requisicao; a carga do estado marca se pode gravar.
-    return runWithStateRequestContext({ stateLoadOk: true }, () => this.dispatchTimed(req));
+    return runWithStateRequestContext({ stateLoadOk: true }, () =>
+      // Caixa de notificações (18/12): as rotas enfileiram; entrega só se a resposta deu certo.
+      comFilaDeNotificacoes(
+        () => this.dispatchTimed(req),
+        (res) => res.status < 400,
+        async (eventos) => {
+          await entregarNotificacoes(this.usuariosNotificaveis(), eventos);
+        }
+      )
+    );
+  }
+
+  /** Usuários do STI-hub para resolver destinatários (id, e-mail ou nome). */
+  private usuariosNotificaveis(): Array<{ id: string; name?: string; email?: string; active?: boolean }> {
+    try {
+      return (this.repo.getRbacState().users || []).map((u) => ({ id: u.id, name: u.name, email: u.email, active: u.active }));
+    } catch {
+      return [];
+    }
+  }
+
+  /** Autor da ação (sessão), para não avisar a pessoa do que ela mesma fez. */
+  private atorNotificacao(query: Record<string, string | undefined>): { id: string; email: string; name: string } | null {
+    const tok = query._sessionToken;
+    if (!tok) return null;
+    try {
+      const sess = this.repo.resolveSessionFromToken(tok);
+      const u = sess?.authenticated ? sess.user : null;
+      return u ? { id: String(u.id || ''), email: String(u.email || ''), name: String(u.name || '') } : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /** Enfileira uma notificação na requisição atual (nunca lança, nunca muda a resposta). */
+  private notificar(query: Record<string, string | undefined>, ev: Omit<EventoNotificacao, 'ator'> & { ator?: EventoNotificacao['ator'] }): void {
+    try {
+      const para = ev.para.filter((r) => String(r ?? '').trim());
+      if (!para.length) return;
+      enfileirarNotificacao({ ...ev, para, ator: ev.ator === undefined ? this.atorNotificacao(query) : ev.ator });
+    } catch {
+      // notificação nunca derruba a rota
+    }
+  }
+
+  /** Menções (@nome) num texto livre viram notificações para os mencionados. */
+  private notificarMencoes(query: Record<string, string | undefined>, texto: unknown, titulo: string, link: LinkNotificacao | null, chave: string): void {
+    try {
+      const ids = mencoesNoTexto(this.usuariosNotificaveis(), texto);
+      if (!ids.length) return;
+      const ator = this.atorNotificacao(query);
+      const resumo = String(texto ?? '').replace(/\s+/g, ' ').trim();
+      this.notificar(query, { para: ids, tipo: 'mencao', titulo: `${ator?.name || 'Alguém'} mencionou você${titulo ? ` em ${titulo}` : ''}`, corpo: resumo, link, chave, ator });
+    } catch {
+      // idem
+    }
+  }
+
+  private notificarTarefaAtribuida(query: Record<string, string | undefined>, t: CrmTask): void {
+    if (!t?.assignedTo || t.status === 'COMPLETED') return;
+    const prazo = t.dueDate ? `Prazo: ${t.dueDate.split('-').reverse().join('/')}${t.dueTime ? ` às ${t.dueTime}` : ''}` : '';
+    this.notificar(query, {
+      para: [t.assignedTo],
+      tipo: 'tarefa_atribuida',
+      titulo: `Tarefa para você: ${t.title}`,
+      corpo: prazo,
+      link: this.linkDoRegistro(t),
+      chave: `tarefa_atribuida:${t.id}:${String(t.assignedTo).toLowerCase()}:${t.updatedAt}`,
+    });
+  }
+
+  private notificarNegocioAtribuido(query: Record<string, string | undefined>, d: Deal): void {
+    if (!d?.ownerId) return;
+    this.notificar(query, {
+      para: [d.ownerId],
+      tipo: 'negocio_atribuido',
+      titulo: `Negócio atribuído a você: ${d.title}`,
+      corpo: Number(d.value) > 0 ? `Valor: ${Number(d.value).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })}` : '',
+      link: { tipo: 'negocio', id: d.id },
+      chave: `negocio_atribuido:${d.id}:${String(d.ownerId).toLowerCase()}:${d.updatedAt}`,
+    });
+  }
+
+  private notificarChamadoAtribuido(query: Record<string, string | undefined>, t: ServiceTicket): void {
+    if (!t?.assignee) return;
+    this.notificar(query, {
+      para: [t.assignee],
+      tipo: 'chamado_atribuido',
+      titulo: `Chamado ${t.key} atribuído a você`,
+      corpo: t.subject,
+      link: { tipo: 'chamado', id: t.id },
+      chave: `chamado_atribuido:${t.id}:${String(t.assignee).toLowerCase()}:${t.updatedAt}`,
+    });
+  }
+
+  /** Vendedor da proposta e dono do negócio: cliente abriu (1ª vez) ou aceitou. */
+  private notificarProposta(query: Record<string, string | undefined>, p: ErpCommercialProposal, tipo: 'proposta_aceita' | 'proposta_visualizada'): void {
+    const dono = p.dealId ? this.repo.getDealById(p.dealId)?.ownerId : null;
+    const cliente = p.companyName || p.contactName || 'O cliente';
+    this.notificar(query, {
+      para: [p.sellerEmail, p.sellerEmail ? null : p.sellerName, dono],
+      tipo,
+      titulo: tipo === 'proposta_aceita' ? `${cliente} aceitou a proposta ${p.code}` : `${cliente} abriu a proposta ${p.code}`,
+      corpo: p.title || '',
+      link: { tipo: 'proposta', id: p.id },
+      chave: `${tipo}:${p.id}`,
+      ator: null,
+    });
+  }
+
+  /** Link para o registro mais específico (negócio > contato > empresa). */
+  private linkDoRegistro(r: { dealId?: string | null; contactId?: string | null; companyId?: string | null }): LinkNotificacao | null {
+    if (r.dealId) return { tipo: 'negocio', id: String(r.dealId) };
+    if (r.contactId) return { tipo: 'contato', id: String(r.contactId) };
+    if (r.companyId) return { tipo: 'empresa', id: String(r.companyId) };
+    return null;
   }
 
   private async dispatchTimed(req: ApiRequest): Promise<ApiResponse> {
@@ -4773,6 +4891,9 @@ export class CrmApiRouter {
     });
     // Pacote I: status validado pelo router (parseTicketCommentStatus) e aplicado pelo mesmo
     // caminho do PATCH (SLA, resolvedAt, slaStatus).
+    if (updated) {
+      this.notificarMencoes(query, body.body, `o chamado ${updated.key}`, { tipo: 'chamado', id: updated.id }, `mencao:${updated.id}:${(updated.comments || []).length}`);
+    }
     const nextStatus = parseTicketCommentStatus(body.newStatus);
     let result = updated;
     if (updated && nextStatus.ok && nextStatus.status && nextStatus.status !== updated.status) {
@@ -8561,6 +8682,7 @@ export class CrmApiRouter {
     if (this.resolveProposalSessionAccess(query)) return;
     if (isProposalLinkPreviewAgent(query._userAgent)) return;
     const next = nextClientProposalView(proposal, new Date().toISOString());
+    if (!proposal.firstViewedAt && next.firstViewedAt) this.notificarProposta(query, proposal, 'proposta_visualizada');
     proposal.firstViewedAt = next.firstViewedAt;
     proposal.lastViewedAt = next.lastViewedAt;
     proposal.viewCount = next.viewCount;
@@ -8843,6 +8965,7 @@ export class CrmApiRouter {
       jti
     );
     try { stopFollowupForProposal(this.repo, res.proposal, 'PROPOSAL_ACCEPT'); } catch { /* parada nunca altera o aceite */ }
+    this.notificarProposta(query, res.proposal, 'proposta_aceita');
     // Regra 5: abre o fluxo de negócio ganho (o aceite nunca depende disso).
     await this.afterProposalOutcome(query, ctx, existing.status, res.proposal);
     if (trusted) return { status: 200, body: { data: res } };
@@ -10173,6 +10296,7 @@ export class CrmApiRouter {
             value: Number(body.value ?? 0),
           });
           if (contactsCheck.touched) this.auditDealContactIds(query, deal, [], true);
+          this.notificarNegocioAtribuido(query, deal);
           return {
             status: 201,
             body: {
@@ -10324,6 +10448,7 @@ export class CrmApiRouter {
           const contactIdsBefore = Array.isArray(existing.contactIds) ? [...existing.contactIds] : [];
           const updated = this.repo.updateDeal(id, contactsCheck.body as Partial<Deal>);
           if (contactsCheck.touched && updated) this.auditDealContactIds(query, updated, contactIdsBefore, false);
+          if (updated && String(updated.ownerId || '') !== String(existing.ownerId || '')) this.notificarNegocioAtribuido(query, updated);
           let workflowExecutions: WorkflowExecution[] = [];
 
           if (updated && stageChanging) {
@@ -10488,6 +10613,9 @@ export class CrmApiRouter {
             dealId: tb.dealId ? String(tb.dealId) : null,
             actor: ctx.trustedInternal && tb.actor ? String(tb.actor) : this.sessionActorName(query),
           });
+          if (event && (event.type === 'NOTE' || event.type === 'CALL' || event.type === 'MEETING')) {
+            this.notificarMencoes(query, `${event.title || ''} ${event.body || ''}`, 'uma nota', this.linkDoRegistro(event), `mencao:${event.id}`);
+          }
           return { status: 201, body: { data: event } };
         }
       }
@@ -12078,6 +12206,7 @@ export class CrmApiRouter {
           });
           const sla = computeRealtimeTicketSla(created);
           created.slaStatus = sla.slaStatus;
+          this.notificarChamadoAtribuido(query, created);
           return { status: 201, body: { data: maskTicketForResponse(created) } };
         }
       }
@@ -12407,7 +12536,9 @@ export class CrmApiRouter {
             };
           }
           const statusBefore = currentTicket.status;
+          const assigneeBefore = String(this.repo.getServiceTicketById(idOrKey)?.assignee || '');
           const updated = this.repo.updateServiceTicket(idOrKey, cleanedPatch as Partial<ServiceTicket>);
+          if (updated && String(updated.assignee || '') !== assigneeBefore) this.notificarChamadoAtribuido(query, updated);
           if (!updated) {
             return { status: 404, body: { error: 'Chamado não encontrado.' } };
           }
@@ -12607,6 +12738,14 @@ export class CrmApiRouter {
               newStatus: ticket.status === 'WAITING_CUSTOMER' ? 'IN_PROGRESS' : undefined,
             });
             if (!updated) return denied;
+            this.notificar(query, {
+              para: [updated.assignee],
+              tipo: 'chamado_resposta_cliente',
+              titulo: `${contactName} respondeu no chamado ${updated.key}`,
+              corpo: messageBody,
+              link: { tipo: 'chamado', id: updated.id },
+              ator: null,
+            });
             this.portalAudit(action, 'SUCCESS', portalIp, ticket.key, email, 'resposta publica registrada');
             return { status: 201, body: { data: toPortalPublicTicketDto(updated) } };
           }
@@ -15736,6 +15875,7 @@ export class CrmApiRouter {
             ...taskInput,
             title: String(body.title).trim(),
           });
+          this.notificarTarefaAtribuida(query, created);
           // Leitura por escrita: contato/empresa (CNPJ)/negócio embutidos só se o perfil os enxerga
           // e estão na carteira (antes qualquer id no corpo devolvia o registro completo).
           const embedOk = (kind: 'contactId' | 'companyId' | 'dealId', perm: 'contact' | 'company' | 'deal'): boolean =>
@@ -15784,8 +15924,10 @@ export class CrmApiRouter {
           if (!patchGuard.ok) return patchGuard.response;
           const linkDenied = this.rejectLinksOutsideCarteira(patchGuard.guard, body);
           if (linkDenied) return { ...linkDenied, headers: this.noStoreHeaders() };
+          const assignedBefore = String(this.repo.getTaskById(taskId)?.assignedTo || '');
           const updated = this.repo.updateTask(taskId, this.taskBodyFromClient(body as Record<string, unknown>, ctx) as Partial<CrmTask>);
           if (!updated) return { status: 404, body: { error: 'Tarefa não encontrada.' } };
+          if (String(updated.assignedTo || '') !== assignedBefore) this.notificarTarefaAtribuida(query, updated);
           return { status: 200, body: { data: updated }, headers: this.noStoreHeaders() };
         }
         if (method === 'DELETE') {
