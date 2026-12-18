@@ -404,6 +404,29 @@ export function isChatwootPanelPath(pathname: string): boolean {
   return ((pathname || '/').replace(/\/+$/, '') || '/') === '/chatwoot';
 }
 
+/**
+ * O Chatwoot abriu outra página do STI-hub dentro do iframe (ex.: Dashboard App cadastrado com a
+ * raiz em vez de /chatwoot). Essas páginas são SAMEORIGIN e o navegador mostraria "refused to
+ * connect"; manda para o painel, que é a única página que o Chatwoot pode emoldurar.
+ * Só navegação GET de iframe vinda de outra origem; API e arquivos do Next ficam de fora.
+ */
+export function chatwootIframeRedirectPath(
+  method: string,
+  pathname: string,
+  search: string,
+  headers: { get(name: string): string | null },
+  chatwootOrigin: string | null = chatwootDashboardOrigin()
+): string | null {
+  if (!chatwootOrigin) return null;
+  if (method !== 'GET' && method !== 'HEAD') return null;
+  if ((headers.get('sec-fetch-dest') || '').toLowerCase() !== 'iframe') return null;
+  const site = (headers.get('sec-fetch-site') || '').toLowerCase();
+  if (!site || site === 'same-origin') return null;
+  const p = pathname || '/';
+  if (isChatwootPanelPath(p) || p.startsWith('/api/') || p.startsWith('/_next/') || /\.[a-z0-9]{1,8}$/i.test(p)) return null;
+  return `/chatwoot${search || ''}`;
+}
+
 export function applyBaseSecurityHeaders(res: NextResponse, guardReason: string, pathname = ''): NextResponse {
   res.headers.set('x-stihub-auth-guard', guardReason);
   res.headers.set('X-Content-Type-Options', 'nosniff');
@@ -453,6 +476,13 @@ export function middleware(req: NextRequest) {
       ),
       originLock.code
     );
+  }
+
+  const iframeAlvo = chatwootIframeRedirectPath(req.method, pathname, req.nextUrl.search, req.headers);
+  if (iframeAlvo) {
+    const destino = req.nextUrl.clone();
+    destino.pathname = '/chatwoot';
+    return applySecurityHeaders(NextResponse.redirect(destino, 307), 'chatwoot-iframe-redirect');
   }
 
   // Conta de servico (Assistente de Vendas): Bearer stihub_svc_... SEM cookie/header de sessao.

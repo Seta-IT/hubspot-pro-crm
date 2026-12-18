@@ -306,7 +306,9 @@ export async function handleChat(rawBody: unknown, deps: AssistenteDeps): Promis
   let result;
   try {
     const bloco = blocoMemoriasParaPrompt(selecionarMemorias(memorias, parsed.data.mensagens));
-    result = await deps.llm.complete([{ role: 'system', content: systemPrompt(deps.user, deps.now(), bloco) }, ...history], toolDefinitionsFor(deps.user));
+    // Pedido longo (ex.: conversa do Chatwoot colada): o modelo raciocina demais e estoura o tempo.
+    const direto = last.texto.length > 800 || /com base nesta conversa do Chatwoot/i.test(last.texto);
+    result = await deps.llm.complete([{ role: 'system', content: systemPrompt(deps.user, deps.now(), bloco) }, ...history], toolDefinitionsFor(deps.user), { direto });
   } catch (e) {
     const code = e instanceof LlmError ? e.code : 'LLM_UNAVAILABLE';
     if (code === 'LLM_RATE_LIMITED') return err(429, code, 'O provedor de IA está no limite de uso. Tente de novo em instantes.');

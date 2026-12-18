@@ -87,7 +87,7 @@ import {
   TICKET_TRASH_SIDEBAR_LABEL,
   ticketTrashConfirmText,
 } from '../lib/setadesk-trash-copy';
-import { ShieldCheck } from 'lucide-react';
+import { ShieldCheck, Settings, Layers } from 'lucide-react';
 
 export type TicketsViewMode =
   | 'KANBAN'
@@ -144,6 +144,8 @@ interface ServiceDeskTabProps {
   serviceOrders?: ErpServiceOrder[];
   initialSelectedTicketId?: string | null;
   onClearInitialTicket?: () => void;
+  /** 18/12 (Marcelo): item Configurações no menu lateral do Desk (mesmo destino do menu do CRM). */
+  onOpenSettings?: () => void;
   initialMacroTab?: 'OPERATIONS' | 'DASHBOARD_CHAMADOS' | 'DATA_HEALTH_CHAMADOS';
   navigationTrigger?: number;
   /** Notifica a aba macro ativa (usado para "Definir como padrao" no header). */
@@ -303,6 +305,13 @@ function computeLiveSlaCountdown(
   };
 }
 
+/** O cartão da lista é mais novo que o detalhe carregado (ex.: status alterado agora na tela). */
+function isNewerTicket(a: { updatedAt?: string | null }, b: { updatedAt?: string | null }): boolean {
+  const ta = a.updatedAt ? new Date(a.updatedAt).getTime() : 0;
+  const tb = b.updatedAt ? new Date(b.updatedAt).getTime() : 0;
+  return Number.isFinite(ta) && ta > tb;
+}
+
 export default function ServiceDeskTab({
   tickets,
   kpis: _kpis,
@@ -312,6 +321,7 @@ export default function ServiceDeskTab({
   serviceOrders = [],
   initialSelectedTicketId,
   onClearInitialTicket,
+  onOpenSettings,
   initialMacroTab,
   navigationTrigger,
   onMacroTabChange,
@@ -634,6 +644,9 @@ export default function ServiceDeskTab({
       ? {
           ...(listedTicket || ticketDetail),
           ...ticketDetail,
+          // Perf 18/12: mudança feita na tela (status, fila, prioridade) vale na hora, sem esperar
+          // o detalhe ser buscado de novo: o cartão da lista mais novo prevalece nos campos dele.
+          ...(listedTicket && isNewerTicket(listedTicket, ticketDetail) ? listedTicket : {}),
           comments: ticketDetail.comments || listedTicket?.comments || [],
           emailMessages: ticketDetail.emailMessages || listedTicket?.emailMessages || [],
         }
@@ -1155,6 +1168,49 @@ export default function ServiceDeskTab({
                 </button>
               )}
             </div>
+
+            {/* BLOCO 4: CONFIGURAÇÕES (18/12, Marcelo) */}
+            {(canManagePipelines || onOpenSettings) && (
+              <div className="space-y-0.5">
+                <div className="px-2.5 pb-1 text-[9px] font-semibold uppercase tracking-wider text-slate-400">
+                  CONFIGURAÇÕES
+                </div>
+                {canManagePipelines && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPipelineFormError('');
+                      setPipelineForm({ id: '', name: '', prefix: '', mailbox: '', isActive: true });
+                      setShowPipelinesModal(true);
+                      closeMobile();
+                    }}
+                    className="w-full px-2.5 py-2 rounded-md flex items-center justify-between text-[12px] transition cursor-pointer text-slate-600 hover:bg-white font-semibold"
+                    data-testid="desk-nav-pipelines"
+                  >
+                    <span className="flex items-center gap-2 truncate">
+                      <Layers className="w-4 h-4 shrink-0 text-slate-500" />
+                      <span className="truncate">Pipelines e caixas de e-mail</span>
+                    </span>
+                  </button>
+                )}
+                {onOpenSettings && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onOpenSettings();
+                      closeMobile();
+                    }}
+                    className="w-full px-2.5 py-2 rounded-md flex items-center justify-between text-[12px] transition cursor-pointer text-slate-600 hover:bg-white font-semibold"
+                    data-testid="desk-nav-settings"
+                  >
+                    <span className="flex items-center gap-2 truncate">
+                      <Settings className="w-4 h-4 shrink-0 text-slate-500" />
+                      <span className="truncate">Configurações</span>
+                    </span>
+                  </button>
+                )}
+              </div>
+            )}
           </nav>
         </div>
 

@@ -1,7 +1,7 @@
 // Desk Service 18/12 - "Enviar E-mail ao Cliente" traz os endereços do chamado. Dados sintéticos (example.com).
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { ticketEmailRecipients } from '../src/app/lib/setadesk-email-recipients';
+import { nameFromEmail, ticketEmailRecipients } from '../src/app/lib/setadesk-email-recipients';
 
 const OWN = ['suporte@setatelecom.com.br'];
 
@@ -32,6 +32,22 @@ describe('ticketEmailRecipients', () => {
     );
     assert.deepEqual(r.to, ['carla@example.com']);
     assert.equal(r.recipientName, 'Carla Souza');
+  });
+
+  it('chamado importado do Jira com o e-mail no nome do solicitante (TEC-191)', () => {
+    const r = ticketEmailRecipients(
+      { requesterEmail: null, requesterName: 'rafael.dainese@example.com', contact: null, emailMessages: [] },
+      OWN
+    );
+    assert.deepEqual(r.to, ['rafael.dainese@example.com']);
+    assert.equal(r.recipientName, 'Rafael Dainese');
+  });
+
+  it('e-mail genérico não vira nome', () => {
+    assert.equal(nameFromEmail('ti01@example.com'), '');
+    assert.equal(nameFromEmail('contratos@example.com'), 'Contratos');
+    const r = ticketEmailRecipients({ requesterEmail: 'noc-24x7@example.com', requesterName: 'noc-24x7@example.com' }, OWN);
+    assert.equal(r.recipientName, 'Cliente');
   });
 
   it('sem nenhum e-mail fica vazio e chama de Cliente', () => {

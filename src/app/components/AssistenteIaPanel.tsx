@@ -411,6 +411,8 @@ export default function AssistenteIaPanel({
   const [busy, setBusy] = useState(false);
   const [conversaId, setConversaId] = useState<string | null>(null);
   const [status, setStatus] = useState<'aberta' | 'encerrada'>('aberta');
+  /** A conversa não pôde ser criada no servidor: o histórico desta conversa não será guardado. */
+  const [semHistorico, setSemHistorico] = useState(false);
   const [titulo, setTitulo] = useState('Nova conversa');
   const [conversas, setConversas] = useState<ConversaResumo[]>([]);
   const [mostrarLista, setMostrarLista] = useState(false);
@@ -516,7 +518,11 @@ export default function AssistenteIaPanel({
   const garantirConversa = useCallback(async (): Promise<string | null> => {
     if (conversaId) return conversaId;
     const r = await chamar('POST', '/api/assistente/conversas');
-    if (!r.ok || !r.data?.data?.id) return null;
+    if (!r.ok || !r.data?.data?.id) {
+      setSemHistorico(true);
+      return null;
+    }
+    setSemHistorico(false);
     setConversaId(r.data.data.id);
     setStatus('aberta');
     return r.data.data.id as string;
@@ -959,6 +965,11 @@ export default function AssistenteIaPanel({
                       send();
                     }}
                   >
+                    {semHistorico && (
+                      <p className="mb-2 text-[11px] text-amber-700" data-testid="assistente-sem-historico">
+                        Não foi possível salvar esta conversa no histórico. As respostas continuam funcionando.
+                      </p>
+                    )}
                     <div className="flex items-end gap-2">
                       <textarea
                         ref={inputRef}

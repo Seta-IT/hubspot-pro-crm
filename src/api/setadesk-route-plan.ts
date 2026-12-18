@@ -206,6 +206,27 @@ export function matchTicketPurgePath(cleanPath: string): string | null {
 }
 
 /** true => a carga das tabelas setadesk_* traz so a lixeira. Qualquer outra rota: so chamados ativos. */
+/** Segmentos de /api/tickets/<x> que sao rotas proprias, nao a chave de um chamado. */
+const TICKET_RESERVED_SEGMENTS = new Set(['pipelines', 'trash', 'email-intake']);
+
+/**
+ * Perf 18/12: GET /api/tickets/:id (detalhe) so usa o proprio chamado. Devolve a chave a carregar
+ * (com comentarios) em vez da lista inteira; null para qualquer outra rota.
+ */
+export function setaDeskDetailKeyForRoute(method: string, cleanPath: string): string | null {
+  if (String(method || '').toUpperCase() !== 'GET') return null;
+  const m = String(cleanPath || '').match(/^\/api\/tickets\/([^/]+)$/);
+  if (!m) return null;
+  let key = '';
+  try {
+    key = decodeURIComponent(m[1]).trim();
+  } catch {
+    return null;
+  }
+  if (!key || TICKET_RESERVED_SEGMENTS.has(key.toLowerCase())) return null;
+  return key;
+}
+
 export function isSetaDeskTrashLoadRoute(method: string, cleanPath: string): boolean {
   const m = String(method || '').toUpperCase();
   if (m === 'GET' && cleanPath === TICKETS_TRASH_LIST_PATH) return true;

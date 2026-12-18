@@ -26,6 +26,21 @@ function norm(raw: unknown): string {
   return EMAIL_RE.test(e) ? e : '';
 }
 
+/** Nome de pessoa (ignora quando o campo guarda só um e-mail). */
+function personName(raw: unknown): string {
+  const s = String(raw ?? '').trim();
+  if (!s || s.includes('@')) return '';
+  return s;
+}
+
+/** rafael.dainese@2s.com.br -> "Rafael Dainese". Vazio quando a parte local não parece nome (ex.: suporte, ti01). */
+export function nameFromEmail(email: string | undefined): string {
+  const local = String(email || '').split('@')[0] || '';
+  const parts = local.split(/[._-]+/).filter((p) => /^[a-zà-ÿ]{2,}$/i.test(p));
+  if (!parts.length || parts.length !== local.split(/[._-]+/).filter(Boolean).length) return '';
+  return parts.map((p) => p.charAt(0).toUpperCase() + p.slice(1).toLowerCase()).join(' ');
+}
+
 /** Endereços do chamado para o compositor de e-mail. `ownMailboxes` = caixas da Seta (nunca destinatário). */
 export function ticketEmailRecipients(
   ticket: TicketRecipientSource,
@@ -43,6 +58,8 @@ export function ticketEmailRecipients(
 
   push(to, ticket.contact?.email);
   push(to, ticket.requesterEmail);
+  // Chamados importados do Jira guardam o e-mail do solicitante em requesterName (requesterEmail vazio).
+  push(to, ticket.requesterName);
   for (const m of ticket.emailMessages || []) {
     if (String(m.direction || '').toUpperCase() === 'INBOUND') push(to, m.fromEmail);
   }
@@ -54,10 +71,14 @@ export function ticketEmailRecipients(
     ? `${ticket.contact.firstName || ''} ${ticket.contact.lastName || ''}`.trim()
     : '';
   const inboundName = (ticket.emailMessages || []).find(
-    (m) => String(m.direction || '').toUpperCase() === 'INBOUND' && String(m.fromName || '').trim()
+    (m) => String(m.direction || '').toUpperCase() === 'INBOUND' && personName(m.fromName)
   )?.fromName;
   const recipientName =
-    contactName || String(ticket.requesterName || '').trim() || String(inboundName || '').trim() || 'Cliente';
+    contactName ||
+    personName(ticket.requesterName) ||
+    personName(inboundName) ||
+    nameFromEmail(to[0]) ||
+    'Cliente';
 
   return { to, cc, recipientName };
 }

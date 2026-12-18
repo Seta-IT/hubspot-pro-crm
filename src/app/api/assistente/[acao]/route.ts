@@ -158,7 +158,9 @@ export async function POST(req: NextRequest, { params }: { params: { acao: strin
 
   try {
     const out = acao === 'chat' ? await handleChat(body, deps) : await handleExecute(body, deps);
-    return json(out.status, out.body);
+    // 502/503/504 do container chegam ao navegador sem o corpo (o balanceador do Cloud Run troca a
+    // resposta), e o painel perdia a mensagem. Falha do provedor de IA vai como 424, com o mesmo JSON.
+    return json(out.status >= 502 && out.status <= 504 ? 424 : out.status, out.body);
   } catch (e) {
     // Nunca devolve página de erro sem JSON: o painel mostraria só "Não foi possível falar com o assistente".
     console.error('[assistente] erro inesperado', acao, (e as Error)?.name || 'erro');
