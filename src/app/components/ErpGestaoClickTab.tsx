@@ -242,6 +242,7 @@ import {
 } from './GestaoClickEnrichedModals';
 
 import { formatPhoneForDisplay } from '../lib/phone-format';
+import LpuPanel from './LpuPanel';
 export interface ErpOverviewPayload {
   kpis: {
     monthlyRentalMrr: number;
@@ -5989,7 +5990,7 @@ export default function ErpGestaoClickTab({
             />
           )}
 
-          {activeSection === 'ORCAMENTOS' && renderProposalsList()}
+          {activeSection === 'ORCAMENTOS' && (activeSubId === 'ORC_LPU' ? <LpuPanel /> : renderProposalsList())}
           {activeSection === 'CONTRATOS' && renderContractsList()}
           {activeSection === 'FISCAL' && renderInvoicesList()}
 
