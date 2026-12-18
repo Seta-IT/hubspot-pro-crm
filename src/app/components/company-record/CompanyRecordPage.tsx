@@ -55,6 +55,7 @@ import { companyDomainHref } from '../../lib/assoc-record-card';
 import { contactEmailList, enrichmentFeedbackMessage, toActivityItems, type ActivityItem, type HubSpotHistoryLike } from '../../lib/contact-record';
 import {
   buildCompanyContactAssociationPatch,
+  buildSuggestedContactLinkPatch,
   companyAddress,
   companyInitials,
   companyOwner,
@@ -62,6 +63,8 @@ import {
   companyProp,
   companyWebsite,
   ICP_LABEL,
+  type CompanyContactSuggestion,
+  type CompanyDuplicateHint,
 } from '../../lib/company-record';
 import { formatBRL, formatDateTimeBR, getIcpTierBadge } from '../ui-helpers';
 
@@ -81,6 +84,10 @@ export interface CompanyRecordPermissions {
 
 export interface CompanyRecordData extends Company {
   contacts: CompanyRecordContact[];
+  /** Contatos do mesmo domínio de e-mail que ainda não estão ligados à empresa. */
+  suggestedContacts?: CompanyContactSuggestion<Contact>[];
+  /** Cadastros secundários sem CNPJ que parecem a mesma empresa (só para empresa principal). */
+  duplicateCompanies?: CompanyDuplicateHint[];
   deals: CompanyRecordDeal[];
   tickets?: CompanyRecordTicket[];
   timeline?: TimelineEvent[];
@@ -192,6 +199,7 @@ export default function CompanyRecordPage(props: CompanyRecordPageProps) {
   const [viewAll, setViewAll] = useState<'contacts' | 'deals' | 'tickets' | null>(null);
   const [enriching, setEnriching] = useState(false);
   const [enrichFeedback, setEnrichFeedback] = useState<string | null>(null);
+  const [linkingIds, setLinkingIds] = useState<string[]>([]);
 
   const reload = useCallback(async () => {
     if (!f) return;
@@ -250,6 +258,8 @@ export default function CompanyRecordPage(props: CompanyRecordPageProps) {
   }, [activityWin?.kind, activityWin?.seq, currentUserName, f]);
 
   const data = load.state === 'ready' ? load.data : null;
+  // Antes dos returns de carregando/erro: hook depois deles quebra a ficha ("Rendered more hooks").
+  const [emailDraft, setEmailDraft] = useState<EmailDraft | null>(null);
   const activityItems: ActivityItem[] = useMemo(
     () => (data ? toActivityItems({ timeline: data.timeline || [], tasks: data.tasks || [], emails, history: hubspotHistory, now }) : []),
     [data, emails, now, hubspotHistory]
@@ -338,7 +348,6 @@ export default function CompanyRecordPage(props: CompanyRecordPageProps) {
     await reload();
   };
 
-  const [emailDraft, setEmailDraft] = useState<EmailDraft | null>(null);
   const emailActions: EmailActivityActions = {
     onReply: canSendEmail
       ? (it) => {
@@ -436,12 +445,7 @@ export default function CompanyRecordPage(props: CompanyRecordPageProps) {
   ];
 
   const contactCard = (c: CompanyRecordContact) => (
-    <div key={c.id} className="rounded-md border border-slate-200 p-2 space-y-1">
-      {c.primary ? (
-        <span className="inline-block px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 text-[10px] font-semibold" data-testid="company-record-contact-primary">
-          Principal
-        </span>
-      ) : null}
+    <div key={c.id} className="rounded-lg border border-slate-200 bg-white p-3 space-y-2 shadow-sm">
       <AssocRecordCard
         kind="contact"
         contact={c}
@@ -451,8 +455,130 @@ export default function CompanyRecordPage(props: CompanyRecordPageProps) {
         canSendEmail={canSendEmail}
         onCopied={onShowToast}
       />
+      <span
+        className={`inline-block px-1.5 py-0.5 rounded text-[10px] font-semibold border ${c.primary ? 'bg-slate-50 text-slate-700 border-slate-200' : 'bg-white text-slate-500 border-slate-200'}`}
+        data-testid={c.primary ? 'company-record-contact-primary' : 'company-record-contact-associated'}
+      >
+        {c.primary ? 'Contato com empresa principal' : 'Contato associado'}
+      </span>
     </div>
   );
+
+  const suggestions = data.suggestedContacts || [];
+  const duplicates = data.duplicateCompanies || [];
+  const canLink = Boolean(perms.canEditContacts && onUpdateContact);
+  const linkSuggested = async (items: CompanyContactSuggestion<Contact>[]) => {
+    if (!onUpdateContact || !items.length) return;
+    setLinkingIds(items.map((x) => x.contact.id));
+    let done = 0;
+    try {
+      for (const it of items) {
+        const patch = buildSuggestedContactLinkPatch(it.contact, data, it.currentCompany);
+        if (!Object.keys(patch).length) continue;
+        await onUpdateContact(it.contact.id, patch);
+        done++;
+      }
+      onShowToast?.(done > 1 ? `${done} contatos vinculados à empresa.` : done ? 'Contato vinculado à empresa.' : 'Nada a vincular.');
+    } catch (err) {
+      onShowToast?.(err instanceof Error ? err.message : 'Não foi possível vincular o contato.');
+    } finally {
+      setLinkingIds([]);
+      await reload();
+    }
+  };
+  const mergeDuplicate = async (dup: CompanyDuplicateHint) => {
+    const ok = window.confirm(
+      `Unificar "${dup.name}" nesta empresa?\n\nFica "${name}" (ligada ao ERP). Os ${dup.contactsCount} contato(s), negócios e atividades de "${dup.name}" passam para cá. Dá para desfazer depois.`
+    );
+    if (!ok) return;
+    try {
+      await postJson('/api/companies/merge', { primaryId: data.id, duplicateId: dup.id, confirmMissingCnpj: true }, 'Não foi possível unificar as empresas.');
+      onShowToast?.(`"${dup.name}" unificada nesta empresa.`);
+    } finally {
+      await reload();
+    }
+  };
+  const suggestionLabel = (it: CompanyContactSuggestion<Contact>): string => {
+    if (!it.currentCompany) return 'Sem empresa';
+    return `Hoje em: ${it.currentCompany.name}${it.currentCompany.base === 'SECUNDARIA' && !it.currentCompany.hasCnpj ? ' (sem CNPJ)' : ''}`;
+  };
+  const suggestionsPanel =
+    perms.canViewContacts && (suggestions.length || duplicates.length) ? (
+      <div className="rounded-lg border border-amber-200 bg-amber-50/50 p-3 space-y-2" data-testid="company-record-suggestions">
+        <div className="text-xs font-semibold text-slate-800">Contatos que podem ser desta empresa</div>
+        {duplicates.map((dup) => (
+          <div key={dup.id} className="rounded-lg border border-amber-200 bg-white p-2.5 space-y-1.5" data-testid="company-record-duplicate">
+            <div className="text-[11px] text-slate-700">
+              Cadastro duplicado sem CNPJ:{' '}
+              {onOpenCompany ? (
+                <button type="button" onClick={() => onOpenCompany(dup.id)} className="font-semibold text-sky-700 hover:underline cursor-pointer">
+                  {dup.name}
+                </button>
+              ) : (
+                <span className="font-semibold">{dup.name}</span>
+              )}{' '}
+              · {dup.contactsCount} contato(s)
+            </div>
+            {canEdit ? (
+              <button
+                type="button"
+                onClick={() => void mergeDuplicate(dup)}
+                className="text-[11px] font-semibold px-2 py-1 rounded-md bg-[#2D3E50] text-white hover:bg-[#213343] cursor-pointer"
+                data-testid="company-record-merge-duplicate"
+              >
+                Unificar nesta empresa
+              </button>
+            ) : null}
+          </div>
+        ))}
+        {suggestions.length ? (
+          <>
+            <p className="text-[11px] text-slate-500">Mesmo domínio de e-mail, ainda não ligados a esta empresa.</p>
+            <ul className="space-y-1.5">
+              {suggestions.slice(0, 8).map((it) => (
+                <li key={it.contact.id} className="rounded-lg border border-slate-200 bg-white p-2 flex items-start justify-between gap-2" data-testid="company-record-suggested-contact">
+                  <div className="min-w-0 text-[11px]">
+                    {perms.canViewContacts && onOpenContact ? (
+                      <button type="button" onClick={() => onOpenContact(it.contact.id)} className="font-semibold text-sky-700 hover:underline text-left cursor-pointer truncate block max-w-full">
+                        {`${it.contact.firstName || ''} ${it.contact.lastName || ''}`.trim() || it.contact.email}
+                      </button>
+                    ) : (
+                      <span className="font-semibold text-slate-800">{`${it.contact.firstName || ''} ${it.contact.lastName || ''}`.trim() || it.contact.email}</span>
+                    )}
+                    <div className="text-slate-500 truncate">{it.contact.email}</div>
+                    <div className="text-slate-400 truncate">{suggestionLabel(it)}</div>
+                  </div>
+                  {canLink ? (
+                    <button
+                      type="button"
+                      disabled={linkingIds.length > 0}
+                      onClick={() => void linkSuggested([it])}
+                      className="shrink-0 text-[11px] font-semibold px-2 py-1 rounded-md border border-slate-300 text-slate-700 hover:bg-slate-50 cursor-pointer disabled:opacity-50"
+                      data-testid="company-record-link-contact"
+                    >
+                      {linkingIds.includes(it.contact.id) ? 'Vinculando...' : 'Vincular'}
+                    </button>
+                  ) : null}
+                </li>
+              ))}
+            </ul>
+            {canLink && suggestions.length > 1 ? (
+              <button
+                type="button"
+                disabled={linkingIds.length > 0}
+                onClick={() => {
+                  if (window.confirm(`Vincular ${suggestions.length} contato(s) a "${name}"?`)) void linkSuggested(suggestions);
+                }}
+                className="text-[11px] font-semibold text-sky-700 hover:underline cursor-pointer disabled:opacity-50"
+                data-testid="company-record-link-all"
+              >
+                Vincular todos ({suggestions.length})
+              </button>
+            ) : null}
+          </>
+        ) : null}
+      </div>
+    ) : null;
   const dealCard = (d: CompanyRecordDeal) => <AssocRecordCard key={d.id} kind="deal" deal={d} canOpen={perms.canViewDeals} onOpen={onOpenDeal} />;
   const ticketCard = (t: CompanyRecordTicket) => (
     <div key={t.id} className="rounded-md border border-slate-200 p-2 space-y-0.5" data-testid="company-record-ticket">
@@ -757,7 +883,7 @@ export default function CompanyRecordPage(props: CompanyRecordPageProps) {
         </section>
 
         {/* DIREITA */}
-        <aside className="lg:col-span-3 border-l border-slate-200 bg-white overflow-y-auto p-3 space-y-3" data-testid="company-record-right">
+        <aside className="lg:col-span-3 min-w-0 border-l border-slate-200 bg-white overflow-y-auto p-3 space-y-3" data-testid="company-record-right">
           {perms.canViewContacts
             ? assocSection({
                 id: 'contacts',
@@ -767,9 +893,10 @@ export default function CompanyRecordPage(props: CompanyRecordPageProps) {
                 canAdd: Boolean(perms.canEditContacts && onUpdateContact),
                 onAdd: () => setAssocPicker('contacts'),
                 viewAllLabel: 'Exibir todos os contatos associados',
-                children: data.contacts.slice(0, 2).map(contactCard),
+                children: data.contacts.slice(0, 3).map(contactCard),
               })
             : null}
+          {suggestionsPanel}
           {perms.canViewDeals
             ? assocSection({
                 id: 'deals',

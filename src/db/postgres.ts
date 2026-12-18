@@ -704,12 +704,21 @@ export function kvStateJsonSnapshot(state: CrmDatabaseState, tableMode: boolean)
   return out;
 }
 
-/** true = o documento que seria gravado e identico a foto (nenhuma chave mudou, entrou ou saiu). */
+/**
+ * true = o documento que seria gravado e igual a foto (nenhuma chave mudou, entrou ou saiu).
+ * Perf 18/12/2026 (recarga lenta): quando o texto de uma chave difere, confere so ESSA chave na forma
+ * canonica (ordem das chaves ignorada, como o JSONB faz). Assim a abertura/login nao precisa mais da
+ * impressao digital canonica do documento inteiro na carga (~0,4 s para 23 MB) e uma rota que so
+ * reconstruiu objetos em outra ordem continua sem regravar.
+ */
 export function kvStateJsonUnchanged(baseline: Map<string, string>, state: CrmDatabaseState, tableMode: boolean): boolean {
   const now = kvStateJsonSnapshot(state, tableMode);
   if (now.size !== baseline.size) return false;
   for (const [k, v] of now) {
-    if (baseline.get(k) !== v) return false;
+    const before = baseline.get(k);
+    if (before === v) continue;
+    if (before === undefined || before.length !== v.length) return false; // ordem nao muda o tamanho
+    if (canonicalJson(JSON.parse(before)) !== canonicalJson(JSON.parse(v))) return false;
   }
   return true;
 }

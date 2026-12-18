@@ -290,8 +290,17 @@ export function classifyRouteRequiredModule(
   return null;
 }
 
+/** Caminho + query para o next do login; query longa ou estranha e descartada (o /login ainda sanitiza). */
+export function loginNextTarget(pathname: string, search?: string | null): string {
+  const q = typeof search === 'string' ? search : '';
+  if (!q || q === '?' || q.length > 512 || !q.startsWith('?') || /[\s\\]/.test(q)) return pathname;
+  return `${pathname}${q}`;
+}
+
 export function evaluateStiHubRouteProtection(input: {
   pathname: string;
+  /** Query da pagina (ex.: ?tela=ERP_PROPOSALS&acao=editar&proposta=ID) preservada no next do login. */
+  search?: string;
   method?: string;
   sessionToken?: string | null;
   enforceStrictLock?: boolean;
@@ -390,7 +399,7 @@ export function evaluateStiHubRouteProtection(input: {
   return {
     allowed: false,
     isPublicRoute: false,
-    redirectTo: isApi ? null : `/login?next=${encodeURIComponent(input.pathname)}`,
+    redirectTo: isApi ? null : `/login?next=${encodeURIComponent(loginNextTarget(input.pathname, input.search))}`,
     statusCode: isApi ? 401 : 307,
     reason:
       verified.reason === 'MISSING_SESSION_TOKEN'
@@ -589,6 +598,7 @@ export function middleware(req: NextRequest) {
 
   const decision = evaluateStiHubRouteProtection({
     pathname,
+    search: req.nextUrl.search,
     method: req.method,
     sessionToken,
     enforceStrictLock,

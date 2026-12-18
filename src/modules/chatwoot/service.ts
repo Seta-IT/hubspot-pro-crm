@@ -16,6 +16,7 @@
 import { ChatwootError, type ChatwootClient, type CwContact } from './client';
 import {
   candidatosEmpresa,
+  cnpjDaConversa,
   contatoCasa,
   chaveTelefone,
   mensagemLinkProposta,
@@ -226,6 +227,7 @@ export async function contexto(conversationIdRaw: unknown, deps: ChatwootDeps): 
   let empresa: EmpresaLite | null = null;
   let candidatos: EmpresaLite[] = [];
   let sugestao: { nome: string; dominio: string } | null = null;
+  let buscaAutomatica: ResultadoBuscaEmpresa | null = null;
 
   if (cw && (cw.email || chaveTelefone(cw.phone))) {
     const achado = await buscarContato(deps, cw);
@@ -264,7 +266,21 @@ export async function contexto(conversationIdRaw: unknown, deps: ChatwootDeps): 
         candidatos = [];
       }
     }
-    if (!empresa && !candidatos.length) sugestao = sugestaoEmpresaNova(cw);
+    // Pedido do Marcéllo (18/12): CNPJ no contato ou nas mensagens do cliente já busca sozinho.
+    // Nada é gravado aqui: vincular ou criar continua pedindo o "Confirmar".
+    const achado = !empresa ? cnpjDaConversa(cw, mensagens) : null;
+    const cnpj = achado ? cnpjDoTermo(achado.cnpj) : null;
+    if (achado && cnpj) {
+      const out = await resolverBuscaEmpresa(cnpj.formatado, cnpj, deps).catch(() => null);
+      if (out && !ehResp(out)) {
+        buscaAutomatica = { ...out, origem: achado.origem };
+        const dominio = sugestaoEmpresaNova(cw)?.dominio || '';
+        if (buscaAutomatica.sugestao && dominio) buscaAutomatica.sugestao.dominio = dominio;
+        // Uma caixa só: o resultado pelo CNPJ substitui as pistas por domínio/nome.
+        candidatos = [];
+      }
+    }
+    if (!empresa && !candidatos.length && !buscaAutomatica) sugestao = sugestaoEmpresaNova(cw);
   }
 
   const propostas = empresa ? await listarPropostas(deps, empresa.id) : [];
@@ -281,6 +297,7 @@ export async function contexto(conversationIdRaw: unknown, deps: ChatwootDeps): 
         empresa,
         empresasCandidatas: candidatos,
         empresaSugerida: sugestao,
+        buscaAutomatica,
         propostas,
         pedidoIa: pedidoRascunhoIa({ empresa: empresa?.name || cw?.companyName || '', contato: nomeContato || '', mensagens }),
         avisos,
@@ -299,27 +316,29 @@ export async function vincularEmpresa(body: any, deps: ChatwootDeps): Promise<Re
   return { status: 200, body: { data: { contactId: body.contactId, companyId: body.companyId } } };
 }
 
-export async function buscarEmpresa(termoRaw: unknown, deps: ChatwootDeps): Promise<Resp> {
-  const termo = String(termoRaw ?? '').trim().slice(0, 100);
-  const digitos = termo.replace(/\D+/g, '');
-  const pareceCnpj = digitos.length >= 11 && digitos.length / Math.max(1, termo.replace(/\s+/g, '').length) > 0.7;
-  const cnpj = cnpjDoTermo(termo);
-  if (pareceCnpj && !cnpj) return err(400, 'CNPJ_INVALIDO', 'CNPJ inválido. Confira os 14 dígitos.');
-  if (!cnpj && termo.length < 3) return err(400, 'ENTRADA_INVALIDA', 'Digite o CNPJ ou pelo menos 3 letras do nome.');
-  if (!deps.user.moduleAccess.crm) return err(403, 'MODULO_CRM', 'Seu usuário não tem acesso ao CRM.');
-  const negado = await exigirAgente(deps);
-  if (negado) return negado;
+export interface ResultadoBuscaEmpresa {
+  termo: string;
+  cnpj: string | null;
+  empresas: Array<NonNullable<ReturnType<typeof empresaBuscaDto>>>;
+  sugestao: { nome: string; razaoSocial: string; cnpj: string; cidade: string; uf: string; situacao: string; dominio?: string } | null;
+  foraDaCarteira: boolean;
+  aviso: string;
+  /** Busca feita sozinha pelo CNPJ achado na conversa (18/12). */
+  origem?: 'contato' | 'mensagem';
+}
 
+/** Busca já validada (termo ok, agente conferido). CNPJ inexistente volta com a Receita. */
+async function resolverBuscaEmpresa(termo: string, cnpj: { digitos: string; formatado: string } | null, deps: ChatwootDeps): Promise<Resp | ResultadoBuscaEmpresa> {
   const busca = cnpj ? cnpj.digitos : termo;
   const r = await deps.api({ method: 'GET', path: `/api/companies?search=${encodeURIComponent(busca)}&limit=20&offset=0` });
   if (!ok(r.status, r)) return { status: r.status, body: { error: r.body?.error || 'Não consegui buscar as empresas.', code: r.body?.code || 'BUSCA_FALHOU' } };
-  let empresas = (Array.isArray(r.body?.data) ? r.body.data : []).map(empresaBuscaDto).filter(Boolean) as Array<NonNullable<ReturnType<typeof empresaBuscaDto>>>;
+  let empresas = (Array.isArray(r.body?.data) ? r.body.data : []).map(empresaBuscaDto).filter(Boolean) as ResultadoBuscaEmpresa['empresas'];
   if (cnpj) empresas = empresas.filter((e) => String(e.cnpj || '').replace(/\D+/g, '') === cnpj.digitos);
   // Regra da base (15/12): a empresa ligada ao ERP vem primeiro.
   empresas.sort((a, b) => (a.base === b.base ? 0 : a.base === 'PRINCIPAL' ? -1 : 1));
   empresas = empresas.slice(0, 10);
 
-  let sugestao: { nome: string; razaoSocial: string; cnpj: string; cidade: string; uf: string; situacao: string } | null = null;
+  let sugestao: ResultadoBuscaEmpresa['sugestao'] = null;
   let foraDaCarteira = false;
   let aviso = '';
   if (cnpj && !empresas.length) {
@@ -342,7 +361,23 @@ export async function buscarEmpresa(termoRaw: unknown, deps: ChatwootDeps): Prom
       if (!d) aviso = 'Não consegui consultar a Receita agora. Informe o nome da empresa para criar.';
     }
   }
-  return { status: 200, body: { data: { termo, cnpj: cnpj?.formatado || null, empresas, sugestao, foraDaCarteira, aviso } } };
+  return { termo, cnpj: cnpj?.formatado || null, empresas, sugestao, foraDaCarteira, aviso };
+}
+
+const ehResp = (v: Resp | ResultadoBuscaEmpresa): v is Resp => typeof (v as Resp).status === 'number';
+
+export async function buscarEmpresa(termoRaw: unknown, deps: ChatwootDeps): Promise<Resp> {
+  const termo = String(termoRaw ?? '').trim().slice(0, 100);
+  const digitos = termo.replace(/\D+/g, '');
+  const pareceCnpj = digitos.length >= 11 && digitos.length / Math.max(1, termo.replace(/\s+/g, '').length) > 0.7;
+  const cnpj = cnpjDoTermo(termo);
+  if (pareceCnpj && !cnpj) return err(400, 'CNPJ_INVALIDO', 'CNPJ inválido. Confira os 14 dígitos.');
+  if (!cnpj && termo.length < 3) return err(400, 'ENTRADA_INVALIDA', 'Digite o CNPJ ou pelo menos 3 letras do nome.');
+  if (!deps.user.moduleAccess.crm) return err(403, 'MODULO_CRM', 'Seu usuário não tem acesso ao CRM.');
+  const negado = await exigirAgente(deps);
+  if (negado) return negado;
+  const out = await resolverBuscaEmpresa(termo, cnpj, deps);
+  return ehResp(out) ? out : { status: 200, body: { data: out } };
 }
 
 export async function criarEmpresa(body: any, deps: ChatwootDeps): Promise<Resp> {

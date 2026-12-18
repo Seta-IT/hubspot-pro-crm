@@ -10,6 +10,7 @@ import { readAssocIds } from './association-panel';
 import { companyDomainHref, companyPhoneRaw, contactDisplayName } from './assoc-record-card';
 import { sanitizeContactRecordId } from './contact-record';
 import { ASSISTENTE_PERGUNTAR_EVENT } from './assistente-chat-texto';
+import { FREE_EMAIL_PROVIDERS } from '../../modules/data-health/validators';
 import { getCompanyBase, parseCompanyBaseFilter, type CompanyBase, type CompanyBaseFilter } from '../../modules/crm-base/company-base';
 
 // ----------------------------------------------------------------------------
@@ -74,6 +75,145 @@ export function buildCompanyContactAssociationPatch(
   const cp = { ...(contact.customProperties || {}) } as Record<string, unknown>;
   cp.associatedCompanyIds = Array.from(new Set([...readAssocIds(cp, 'companies'), companyId]));
   return { customProperties: cp };
+}
+
+// ----------------------------------------------------------------------------
+// Contatos sugeridos pelo domínio e cadastros duplicados (18/12)
+// Muitos contatos vieram do HubSpot presos a uma empresa secundária (sem CNPJ) ou
+// sem empresa, enquanto a empresa do ERP (principal) ficava vazia. A página da
+// empresa sugere esses contatos (mesmo domínio de e-mail) e os cadastros duplicados.
+// ----------------------------------------------------------------------------
+/** Domínios que não identificam uma empresa: provedores gratuitos e a própria Seta. */
+const NON_COMPANY_DOMAINS = new Set(['setatelecom.com.br', 'seta.com.br', 'gov.br']);
+
+export function emailDomain(email: string | null | undefined): string {
+  const m = String(email || '').trim().toLowerCase().match(/@([a-z0-9.-]+\.[a-z]{2,})$/);
+  return m ? m[1] : '';
+}
+
+export function isCompanyIdentifyingDomain(domain: string): boolean {
+  const d = String(domain || '').trim().toLowerCase();
+  return Boolean(d) && !FREE_EMAIL_PROVIDERS.has(d) && !NON_COMPANY_DOMAINS.has(d);
+}
+
+function normalizeDomain(raw: unknown): string {
+  return String(raw || '')
+    .trim()
+    .toLowerCase()
+    .replace(/^https?:\/\//, '')
+    .replace(/^www\./, '')
+    .replace(/[/?#].*$/, '');
+}
+
+/** Domínios da empresa: campo domínio + domínio dos e-mails cadastrados (comercial, NF-e...). */
+export function companyEmailDomains(c: { domain?: string | null; customProperties?: Record<string, unknown> | null }): string[] {
+  const out = new Set<string>();
+  const d = normalizeDomain(c.domain);
+  if (isCompanyIdentifyingDomain(d)) out.add(d);
+  for (const k of EMAIL_KEYS) {
+    for (const part of companyProp(c, k).split(/[;,\s]+/)) {
+      const ed = emailDomain(part);
+      if (isCompanyIdentifyingDomain(ed)) out.add(ed);
+    }
+  }
+  return [...out];
+}
+
+type SuggestCompanyLike = { id: string; name: string; cnpj?: string | null; domain?: string | null; customProperties?: Record<string, unknown> | null };
+type SuggestContactLike = ContactAssocLike & { email?: string | null };
+
+export interface CompanyContactSuggestion<C> {
+  contact: C;
+  /** Empresa principal atual do contato (null = sem empresa). */
+  currentCompany: { id: string; name: string; base: CompanyBase; hasCnpj: boolean } | null;
+}
+
+/**
+ * Contatos com e-mail do mesmo domínio da empresa que ainda não estão ligados a ela.
+ * Ordem: sem empresa, depois em empresa secundária sem CNPJ, depois os demais.
+ */
+export function suggestContactsForCompany<C extends SuggestContactLike>(
+  company: SuggestCompanyLike,
+  contacts: C[],
+  companyById: (id: string) => SuggestCompanyLike | undefined,
+  limit = 30
+): CompanyContactSuggestion<C>[] {
+  const domains = new Set(companyEmailDomains(company));
+  if (!domains.size) return [];
+  const rank = (s: CompanyContactSuggestion<C>): number =>
+    !s.currentCompany ? 0 : s.currentCompany.base === 'SECUNDARIA' && !s.currentCompany.hasCnpj ? 1 : 2;
+  const out: CompanyContactSuggestion<C>[] = [];
+  for (const c of contacts) {
+    if (c.companyId === company.id) continue;
+    if (readAssocIds(c.customProperties, 'companies').includes(company.id)) continue;
+    const d = emailDomain(c.email);
+    if (!d || !domains.has(d)) continue;
+    const cur = c.companyId ? companyById(c.companyId) : undefined;
+    out.push({
+      contact: c,
+      currentCompany: cur
+        ? { id: cur.id, name: cur.name, base: getCompanyBase(cur), hasCnpj: Boolean(String(cur.cnpj || '').replace(/\D/g, '')) }
+        : null,
+    });
+  }
+  out.sort((a, b) => rank(a) - rank(b));
+  return out.slice(0, limit);
+}
+
+export interface CompanyDuplicateHint {
+  id: string;
+  name: string;
+  contactsCount: number;
+}
+
+/**
+ * Cadastros secundários sem CNPJ que parecem a mesma empresa (mesmo domínio ou já
+ * apontados como possível duplicata). Só para empresa principal (ligada ao ERP):
+ * na unificação fica sempre a empresa do ERP.
+ */
+export function duplicateCompaniesForCompany(
+  company: SuggestCompanyLike,
+  companies: SuggestCompanyLike[],
+  contacts: ContactAssocLike[]
+): CompanyDuplicateHint[] {
+  if (getCompanyBase(company) !== 'PRINCIPAL') return [];
+  const domains = new Set(companyEmailDomains(company));
+  const hits: SuggestCompanyLike[] = [];
+  for (const other of companies) {
+    if (other.id === company.id) continue;
+    if (String(other.cnpj || '').replace(/\D/g, '')) continue;
+    if (getCompanyBase(other) !== 'SECUNDARIA') continue;
+    const od = normalizeDomain(other.domain);
+    const flagged = Array.isArray(other.customProperties?.possibleDuplicates)
+      ? (other.customProperties!.possibleDuplicates as Array<{ companyId?: unknown }>).some((x) => x && x.companyId === company.id)
+      : false;
+    if (flagged || (od && domains.has(od))) hits.push(other);
+  }
+  if (!hits.length) return [];
+  const counts = new Map<string, number>();
+  const ids = new Set(hits.map((h) => h.id));
+  for (const c of contacts) if (c.companyId && ids.has(c.companyId)) counts.set(c.companyId, (counts.get(c.companyId) || 0) + 1);
+  return hits.map((h) => ({ id: h.id, name: h.name, contactsCount: counts.get(h.id) || 0 }));
+}
+
+/**
+ * Vincular um contato sugerido: sem empresa, ou preso a uma secundária sem CNPJ quando
+ * esta é a principal => esta vira a empresa do contato (a antiga fica associada).
+ * Nos demais casos só associa (não troca a empresa principal de ninguém).
+ */
+export function buildSuggestedContactLinkPatch(
+  contact: ContactAssocLike,
+  target: SuggestCompanyLike,
+  current: { base: CompanyBase; hasCnpj: boolean } | null
+): Record<string, unknown> {
+  if (!contact.companyId) return { companyId: target.id };
+  if (contact.companyId === target.id) return {};
+  if (current && current.base === 'SECUNDARIA' && !current.hasCnpj && getCompanyBase(target) === 'PRINCIPAL') {
+    const cp = { ...(contact.customProperties || {}) } as Record<string, unknown>;
+    cp.associatedCompanyIds = Array.from(new Set([...readAssocIds(cp, 'companies').filter((x) => x !== target.id), contact.companyId]));
+    return { companyId: target.id, customProperties: cp };
+  }
+  return buildCompanyContactAssociationPatch(contact, target.id);
 }
 
 // ----------------------------------------------------------------------------

@@ -107,7 +107,6 @@ export interface EnrichedPipelineStage extends PipelineStage {
   dealsCount: number;
   totalValue: number;
   weightedValue: number;
-  deals: Deal[];
 }
 
 export interface EnrichedPipeline {

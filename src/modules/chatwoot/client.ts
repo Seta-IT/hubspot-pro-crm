@@ -24,6 +24,8 @@ export interface CwContact {
   email: string;
   phone: string;
   companyName: string;
+  /** CNPJ/documento gravado no contato do Chatwoot (atributos), cru; vazio se não houver. */
+  documento?: string;
 }
 
 export interface CwMessage {
@@ -73,7 +75,22 @@ export function parseContact(raw: unknown): CwContact | null {
     email: str(r.email, 200).toLowerCase(),
     phone: str(r.phone_number, 40),
     companyName: str(extra.company_name, 200),
+    documento: documentoDosAtributos(extra, r.custom_attributes),
   };
+}
+
+/** Primeiro atributo do contato com cara de CNPJ/documento (cnpj, documento, cpf_cnpj...). */
+function documentoDosAtributos(...fontes: unknown[]): string {
+  for (const f of fontes) {
+    if (!f || typeof f !== 'object') continue;
+    for (const [k, v] of Object.entries(f as Record<string, unknown>)) {
+      if (/cnpj|documento|tax_?id/i.test(k) && (typeof v === 'string' || typeof v === 'number')) {
+        const t = String(v).trim().slice(0, 40);
+        if (t) return t;
+      }
+    }
+  }
+  return '';
 }
 
 export function parseMessage(raw: unknown): CwMessage | null {

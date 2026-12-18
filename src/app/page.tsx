@@ -81,6 +81,7 @@ import GlobalHeaderSearch, { SearchResultEntry } from './components/GlobalHeader
 import { resolveSearchOpenTarget } from './lib/global-search-open';
 import { CrmEmailTemplate, StiHubRbacState, StiHubUserRecord } from '../db/types';
 import { Settings, Menu, User, LogOut } from 'lucide-react';
+import NotificationBell, { type NotificationLinkTarget } from './components/NotificationBell';
 import { formatBRL } from './components/ui-helpers';
 import { dealEditActorFromSession, dealSaveErrorMessage, DEAL_NOT_OWNER_MESSAGE, type DealEditActor } from './lib/deal-owner-edit';
 import { canDeleteDealsFromPermissions, canEditCrmItemFromPermissions, canEditDealsFromPermissions, canViewCrmItemFromPermissions } from './lib/deal-sidebar-edit';
@@ -1468,6 +1469,21 @@ export default function HubSpotProCrmApp() {
     setLastCrmSubModule('DEALS_KANBAN');
     setActiveModule('DEALS_KANBAN');
   };
+  /** Caixa de notificações (18/12): abre o registro da notificação no próprio STI-hub. */
+  const openNotificationLink = (link: NotificationLinkTarget) => {
+    if (link.tipo === 'negocio') openDealRecord(link.id);
+    else if (link.tipo === 'contato') openContactRecord(link.id);
+    else if (link.tipo === 'empresa') openCompanyRecord(link.id);
+    else if (link.tipo === 'chamado') {
+      setInitialTicketIdForDrawer(link.id);
+      setActiveModule('SERVICE_DESK');
+    } else if (link.tipo === 'proposta') {
+      setErpInitialSection('ORCAMENTOS' as GestaoClickMenuSection);
+      setErpTargetEntity({ type: 'PROPOSAL', id: link.id });
+      setErpNavigationTrigger((n) => n + 1);
+      setActiveModule('ERP_GESTAOCLICK');
+    }
+  };
   const canDeleteDealDrawer = canDeleteDealsFromPermissions(activeRbacUser);
   // Listas do CRM (ações em massa): Excluir só com delete do item + alçada de excluir; Exportar com a alçada.
   const canDeleteContactsInList = canDeleteCrmItemFromPermissions(activeRbacUser, 'crm.contacts');
@@ -2257,6 +2273,8 @@ export default function HubSpotProCrmApp() {
             >
               <RefreshCw className={`w-3.5 h-3.5 ${loadingAll ? "animate-spin text-[#c9dafa]" : ""}`} />
             </button>
+
+            <NotificationBell onOpenLink={openNotificationLink} />
 
             <div className="relative">
               <button
