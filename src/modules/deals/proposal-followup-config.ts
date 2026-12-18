@@ -89,7 +89,7 @@ export const FOLLOWUP_DEFAULT_TEMPLATES: readonly FollowupTemplateDraft[] = [
     subject: 'Proposta comercial — {empresa}',
     body: `Olá, {contato}. Tudo bem?
 
-Enviei no dia {data_envio} a proposta comercial da Seta Telecom referente a {solucao}. Queremos só confirmar se recebeu e se podemos ajudar em alguma dúvida.
+Enviei no dia {data_envio} a proposta comercial da Seta Telecom | Seta IT referente a {solucao}. Queremos só confirmar se recebeu e se podemos ajudar em alguma dúvida.
 
 A proposta está neste link: {link_proposta}
 
@@ -129,7 +129,7 @@ Abraço,
   {
     id: 'tpl-proposta-followup-d12',
     name: 'Follow-up proposta — D12 (2ª semana)',
-    subject: 'Proposta Seta Telecom — {empresa}',
+    subject: 'Proposta Seta Telecom | Seta IT — {empresa}',
     body: `Olá, {contato}.
 
 Só confirmando se a proposta de {solucao} segue em avaliação. Há algum ponto técnico ou comercial em que eu possa ajudar?
@@ -168,7 +168,7 @@ Abraço,
   {
     id: 'tpl-proposta-followup-d32',
     name: 'Follow-up proposta — D32 (5ª semana)',
-    subject: 'Proposta Seta Telecom — {solucao}',
+    subject: 'Proposta Seta Telecom | Seta IT — {solucao}',
     body: `Olá, {contato}.
 
 {vantagem}

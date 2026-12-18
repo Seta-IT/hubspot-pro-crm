@@ -510,7 +510,7 @@ describe('Sequência de follow-up da proposta enviada', () => {
     assert.equal(deps.sent.length, 1);
     const body = deps.bodies[0];
     assert.match(body, /^Olá, Contato\. Tudo bem\?/);
-    assert.match(body, /Enviei no dia 02\/11\/2026 a proposta comercial da Seta Telecom referente a Locação de Switch\./);
+    assert.match(body, /Enviei no dia 02\/11\/2026 a proposta comercial da Seta Telecom \| Seta IT referente a Locação de Switch\./);
     assert.ok(!/\{[a-z_]+\}/.test(body), body);
     assert.equal(FOLLOWUP_DEFAULT_TEMPLATES.some((t) => /^Re:/.test(t.subject)), false);
     // D32 traz a vantagem da locação, com o nome da empresa
