@@ -10,6 +10,7 @@ import {
   sidebarQueueLabel,
   sidebarQueuesForPipeline,
   ticketMatchesQueue,
+  ticketEffectiveQueue,
   ticketQueueLabel,
   visibleQueuesForPipeline,
 } from '../lib/setadesk-queues';
@@ -67,6 +68,7 @@ import { displayTicketCommentBody, displayTicketCompanyCnpj, displayTicketDescri
 /** E1: tamanho da pagina das listas de chamados na tela. */
 const TICKET_LIST_PAGE_SIZE = 50;
 import ClientEmailComposerModal, { ClientEmailInitialPayload } from './ClientEmailComposerModal';
+import SentEmailAttachmentsList from './email/SentEmailAttachmentsList';
 import DataHealthTab from './DataHealthTab';
 import ServiceDeskTrashDialog from './ServiceDeskTrashDialog';
 import {
@@ -89,7 +91,7 @@ export const TICKETS_VIEW_MODES: Array<{ id: TicketsViewMode; label: string; sho
   { id: 'LIST', label: 'Lista', shortLabel: 'Lista' },
   { id: 'COMPACT_GRID', label: 'Grade Compacta', shortLabel: 'Grade' },
   { id: 'SLA_TIMELINE', label: 'Linha do Tempo SLA (Urgência)', shortLabel: 'Linha SLA' },
-  { id: 'BY_QUEUE_TECH', label: 'Por Fila / Técnico', shortLabel: 'Por Fila' },
+  { id: 'BY_QUEUE_TECH', label: 'Por Fila / Responsável', shortLabel: 'Por Fila' },
 ];
 
 export interface EnrichedServiceTicket extends ServiceTicket {
@@ -116,6 +118,9 @@ export interface ServiceDeskKpis {
   avgFirstResponseMinutes: number;
   avgResolutionMinutes?: number;
   avgCsat: number;
+  firstResponseSamples?: number;
+  resolutionSamples?: number;
+  csatSamples?: number;
 }
 
 export { SETA_NOC_QUEUES, SETADESK_FIN_DEFAULT_QUEUE, setaNocQueueLabel } from '../lib/setadesk-queues';
@@ -181,6 +186,39 @@ const STATUS_COLUMNS: Array<{ id: TicketStatus; label: string; color: string }> 
   { id: 'RESOLVED', label: 'Resolvido / Concluído', color: 'border-emerald-400 bg-emerald-50/40' },
 ];
 
+/** 17/12: no Financeiro/ADM as etapas falam de solicitação, não de atendimento em campo. */
+const FIN_STATUS_COLUMNS: Array<{ id: TicketStatus; label: string; color: string }> = [
+  { id: 'OPEN', label: 'Novas solicitações', color: 'border-blue-400 bg-blue-50/40' },
+  { id: 'IN_PROGRESS', label: 'Em análise', color: 'border-amber-400 bg-amber-50/40' },
+  { id: 'WAITING_CUSTOMER', label: 'Aguardando cliente', color: 'border-purple-400 bg-purple-50/40' },
+  { id: 'RESOLVED', label: 'Concluídas', color: 'border-emerald-400 bg-emerald-50/40' },
+];
+
+/** Minutos em texto curto: "45 min", "3 h 20 min", "2 d 4 h". */
+export function formatKpiMinutes(total: number): string {
+  const m = Math.max(0, Math.round(total || 0));
+  if (m < 60) return `${m} min`;
+  if (m < 24 * 60) {
+    const h = Math.floor(m / 60);
+    const r = m % 60;
+    return r ? `${h} h ${r} min` : `${h} h`;
+  }
+  const d = Math.floor(m / (24 * 60));
+  const h = Math.floor((m % (24 * 60)) / 60);
+  return h ? `${d} d ${h} h` : `${d} d`;
+}
+
+const PRIORITY_RANK: Record<string, number> = { CRITICAL: 0, HIGH: 1, MEDIUM: 2, LOW: 3 };
+
+/** Rotulo do status do chamado (o valor gravado continua o enum). */
+export const TICKET_STATUS_LABEL: Record<string, string> = {
+  OPEN: 'Aberto',
+  IN_PROGRESS: 'Em atendimento',
+  WAITING_CUSTOMER: 'Aguardando cliente',
+  RESOLVED: 'Resolvido',
+  CLOSED: 'Encerrado',
+};
+
 function computeLiveSlaCountdown(
   ticket: EnrichedServiceTicket,
   nowMs: number
@@ -226,8 +264,8 @@ function computeLiveSlaCountdown(
   if (sla.slaStatus === 'BREACHED') {
     return {
       slaStatus: 'BREACHED',
-      label: `SLA Violado há ${formatDuration(remainingMins)}`,
-      shortLabel: `Violado há ${formatDuration(remainingMins)}`,
+      label: `Prazo vencido há ${formatDuration(remainingMins)}`,
+      shortLabel: `Prazo vencido há ${formatDuration(remainingMins)}`,
       badgeCls: 'bg-rose-100 text-rose-700 border-rose-300',
       slaResolutionDueAt: sla.slaResolutionDueAt,
       slaFirstResponseDueAt: sla.slaFirstResponseDueAt,
@@ -357,6 +395,8 @@ export default function ServiceDeskTab({
   };
   const [ticketDetail, setTicketDetail] = useState<EnrichedServiceTicket | null>(null);
   const [ticketActionError, setTicketActionError] = useState<string | null>(null);
+  // 17/12 (Marcelo): "Excluir" no seletor de status do card/lista. Vai para a lixeira (restaurável).
+  const [listTrashError, setListTrashError] = useState<string | null>(null);
   const [deletingTicket, setDeletingTicket] = useState(false);
 
   useEffect(() => {
@@ -385,13 +425,15 @@ export default function ServiceDeskTab({
   // Create Ticket Modal
   const [showNewModal, setShowNewModal] = useState(false);
   const [emailModalPayload, setEmailModalPayload] = useState<ClientEmailInitialPayload | null>(null);
+  /** Sobe a cada e-mail enviado do chamado, para recarregar os arquivos anexados. */
+  const [sentEmailCount, setSentEmailCount] = useState(0);
   const [newSubject, setNewSubject] = useState('');
   const [newDesc, setNewDesc] = useState('');
   const [newCategory, setNewCategory] = useState<TicketCategory>('INCIDENT');
   const [newPriority, setNewPriority] = useState<TicketPriority>('HIGH');
   const [newChannel, setNewChannel] = useState<TicketChannel>('WEB_PORTAL');
   const [newContactId, setNewContactId] = useState<string>('');
-  const [newAssignee, setNewAssignee] = useState<string>(SETA_NOC_QUEUES[1]);
+  const [newAssignee, setNewAssignee] = useState<string>(SETA_NOC_QUEUES[0]);
   const [newContractId, setNewContractId] = useState<string>('');
   const [newEquipmentSerial, setNewEquipmentSerial] = useState<string>('');
 
@@ -516,6 +558,12 @@ export default function ServiceDeskTab({
     if (!formQueues.includes(newAssignee)) setNewAssignee(formQueues[0]);
   }, [formQueues, newAssignee]);
 
+  useEffect(() => {
+    const finForm = (newPipelineId || pipelineFilter) === 'pl-fin';
+    if (finForm && newCategory !== 'BILLING') setNewCategory('BILLING');
+    if (!finForm && newCategory === 'BILLING') setNewCategory('INCIDENT');
+  }, [newPipelineId, pipelineFilter, newCategory]);
+
   const sensitiveSearch = looksLikeCnpjOrAccountQuery(searchQuery);
   const ticketsForSearch = sensitiveSearch && serverSearchHits ? serverSearchHits : tickets;
   const filteredTickets = ticketsForSearch.filter((t) => {
@@ -565,6 +613,10 @@ export default function ServiceDeskTab({
 
   const listedTicket =
     tickets.find((t) => t.id === selectedTicketId || t.key === selectedTicketId) || null;
+  // 17/12 (Marcelo): visão do pipeline Financeiro/ADM sem termos de suporte técnico.
+  const isFinView = pipelineFilter === 'pl-fin';
+  const statusColumns = isFinView ? FIN_STATUS_COLUMNS : STATUS_COLUMNS;
+  const isFinForm = (newPipelineId || pipelineFilter) === 'pl-fin';
   const activeTicket =
     ticketDetail &&
     selectedTicketId &&
@@ -671,7 +723,7 @@ export default function ServiceDeskTab({
     };
     const item = map[p] || map.MEDIUM;
     return (
-      <span className={`px-2 py-0.5 rounded-md text-[10px] font-semibold border ${item.cls}`}>
+      <span className={`inline-block whitespace-nowrap px-2 py-0.5 rounded-md text-[10px] font-semibold border ${item.cls}`}>
         {item.label}
       </span>
     );
@@ -682,7 +734,7 @@ export default function ServiceDeskTab({
       INCIDENT: 'Incidente / Link / Voz',
       SUPPORT: 'Suporte Técnico / RMA Locação',
       BUG: 'Falha Core / Entroncamento E1',
-      BILLING: 'Faturamento & Contratos SV 31',
+      BILLING: 'Financeiro / Faturamento',
       FEATURE_REQUEST: 'Expansão / Mudança de Parque',
     };
     return map[cat] || cat;
@@ -692,7 +744,7 @@ export default function ServiceDeskTab({
     const info = computeLiveSlaCountdown(t, nowMs);
     return (
       <span
-        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold border ${info.badgeCls}`}
+        className={`inline-flex items-center gap-1 whitespace-nowrap px-2 py-0.5 rounded-full text-[10px] font-semibold border ${info.badgeCls}`}
       >
         {info.slaStatus === 'BREACHED' ? (
           <AlertTriangle className="w-3 h-3 shrink-0" />
@@ -742,7 +794,7 @@ export default function ServiceDeskTab({
     const contractObj = rentalContracts.find((c) => c.id === newContractId);
     await onCreateTicket({
       subject: newSubject.trim(),
-      description: newDesc.trim() || 'Chamado registrado via STI HUB Desk Service.',
+      description: newDesc.trim() || 'Chamado registrado via Desk Service.',
       category: newCategory,
       priority: newPriority,
       channel: newChannel,
@@ -799,6 +851,25 @@ export default function ServiceDeskTab({
     }
   };
 
+  const TRASH_OPTION = '__TRASH__';
+  const handleStatusSelect = async (t: { id: string; key: string }, value: string) => {
+    if (value !== TRASH_OPTION) {
+      onUpdateTicket(t.id, { status: value as TicketStatus });
+      return;
+    }
+    if (!onDeleteTicket) return;
+    const reason = window.prompt(ticketTrashConfirmText(t.key), '');
+    if (reason === null) return;
+    setListTrashError(null);
+    try {
+      await onDeleteTicket(t.id, reason.trim() || undefined);
+    } catch (err) {
+      setListTrashError(
+        err instanceof Error && err.message ? err.message : 'Não foi possível enviar o chamado para a lixeira.'
+      );
+    }
+  };
+
   const renderChamadosSidebarInner = (isMobileDrawer = false) => {
     const closeMobile = () => setChamadosMobileDrawerOpen(false);
     return (
@@ -815,17 +886,17 @@ export default function ServiceDeskTab({
               className="text-left min-w-0 cursor-pointer group"
             >
               <span className="text-[10px] font-semibold uppercase tracking-wider text-accent group-hover:text-accent transition block truncate">
-                MÓDULO • STI HUB DESK SERVICE
+                MÓDULO • DESK SERVICE
               </span>
               <span className="text-[10px] text-slate-500 font-semibold block truncate">
-                Filas e RMA Locação
+                Suporte Técnico e Financeiro
               </span>
             </button>
             {isMobileDrawer ? (
               <button
                 type="button"
                 onClick={closeMobile}
-                aria-label="Fechar Menu STI HUB Desk Service"
+                aria-label="Fechar Menu Desk Service"
                 className="p-1.5 rounded-md bg-slate-100 text-slate-700 hover:bg-slate-200 cursor-pointer shrink-0"
               >
                 <X className="w-4 h-4" />
@@ -834,8 +905,8 @@ export default function ServiceDeskTab({
               <button
                 type="button"
                 onClick={() => setSidebarCollapsed((v) => !v)}
-                title="Recolher menu lateral do STI HUB Desk Service"
-                aria-label="Recolher menu lateral do STI HUB Desk Service"
+                title="Recolher menu lateral do Desk Service"
+                aria-label="Recolher menu lateral do Desk Service"
                 className="p-1.5 rounded-md text-slate-500 hover:text-accent hover:bg-slate-100 transition cursor-pointer shrink-0"
               >
                 <PanelLeftClose className="w-4 h-4" />
@@ -865,10 +936,10 @@ export default function ServiceDeskTab({
                 <span className="flex items-center gap-2 truncate">
                   <LayoutDashboard
                     className={`w-4 h-4 shrink-0 ${
-                      chamadosMacroTab === 'DASHBOARD_CHAMADOS' ? 'text-accent' : 'text-accent'
+                      chamadosMacroTab === 'DASHBOARD_CHAMADOS' ? 'text-white' : 'text-accent'
                     }`}
                   />
-                  <span className="truncate">Dashboard de Chamados &amp; SLA</span>
+                  <span className="truncate">Painel de Chamados e SLA</span>
                 </span>
               </button>
             </div>
@@ -900,11 +971,11 @@ export default function ServiceDeskTab({
                     <Ticket
                       className={`w-4 h-4 shrink-0 ${
                         chamadosMacroTab === 'OPERATIONS' && !linkedOsOnlyFilter
-                          ? 'text-accent'
+                          ? 'text-white'
                           : 'text-accent'
                       }`}
                     />
-                    <span className="truncate">Fila de Chamados (5 Visões)</span>
+                    <span className="truncate">Fila de Chamados</span>
                   </span>
                   <span className="flex items-center gap-1 shrink-0">
                     <span
@@ -957,7 +1028,7 @@ export default function ServiceDeskTab({
                       })),
                       {
                         id: 'CRITICOS_SLA',
-                        label: 'Críticos / SLA (P1)',
+                        label: isFinView ? 'Urgentes (P1)' : 'Críticos / SLA (P1)',
                         active:
                           chamadosMacroTab === 'OPERATIONS' &&
                           priorityFilter === 'CRITICAL',
@@ -987,6 +1058,7 @@ export default function ServiceDeskTab({
                 )}
               </div>
 
+              {!isFinView && (
               <button
                 type="button"
                 onClick={() => {
@@ -1006,11 +1078,11 @@ export default function ServiceDeskTab({
                   <Wrench
                     className={`w-4 h-4 shrink-0 ${
                       chamadosMacroTab === 'OPERATIONS' && linkedOsOnlyFilter
-                        ? 'text-accent'
+                        ? 'text-white'
                         : 'text-accent'
                     }`}
                   />
-                  <span className="truncate">Ordens de Serviço Vinculadas</span>
+                  <span className="truncate">Chamados com O.S.</span>
                 </span>
                 <span
                   className={`px-1.5 py-0.2 rounded text-[10px] font-semibold ${
@@ -1019,9 +1091,10 @@ export default function ServiceDeskTab({
                       : 'bg-slate-200/80 text-slate-600'
                   }`}
                 >
-                  {serviceOrders.length}
+                  {pipelineTickets.filter((t) => t.serviceOrderId || t.serviceOrder).length}
                 </span>
               </button>
+              )}
             </div>
 
             {/* BLOCO 3: QUALIDADE & AUDITORIA */}
@@ -1045,10 +1118,10 @@ export default function ServiceDeskTab({
                 <span className="flex items-center gap-2 truncate">
                   <ShieldCheck
                     className={`w-4 h-4 shrink-0 ${
-                      chamadosMacroTab === 'DATA_HEALTH_CHAMADOS' ? 'text-[#00bda5]' : 'text-emerald-600'
+                      chamadosMacroTab === 'DATA_HEALTH_CHAMADOS' ? 'text-white' : 'text-emerald-600'
                     }`}
                   />
-                  <span className="truncate">Data Health (Chamados)</span>
+                  <span className="truncate">Data Health</span>
                 </span>
               </button>
               {onDeleteTicket && (
@@ -1071,9 +1144,9 @@ export default function ServiceDeskTab({
         </div>
 
         <div className="p-2.5 border-t border-slate-200 bg-white text-[10px] text-slate-500 space-y-0.5">
-          <div className="font-semibold text-accent">STI HUB DESK SERVICE</div>
+          <div className="font-semibold text-accent">DESK SERVICE</div>
           <div>SLA no Prazo: {scopedKpis.slaComplianceRate}%</div>
-          <div>5 Filas Operacionais Telecom</div>
+          <div>{allQueues.length} fila(s) neste pipeline</div>
         </div>
       </>
     );
@@ -1090,13 +1163,13 @@ export default function ServiceDeskTab({
             className="md:hidden inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded bg-accent text-white text-xs font-semibold shadow-xs cursor-pointer"
           >
             <Menu className="w-4 h-4" />
-            <span>Menu STI HUB Desk Service</span>
+            <span>Menu Desk Service</span>
           </button>
           <button
             type="button"
             onClick={() => setSidebarCollapsed((v) => !v)}
             className="hidden md:inline-flex p-1.5 rounded border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700 cursor-pointer"
-            title="Recolher/Expandir menu lateral do STI HUB Desk Service"
+            title="Recolher/Expandir menu lateral do Desk Service"
           >
             <Menu className="w-4 h-4" />
           </button>
@@ -1109,17 +1182,17 @@ export default function ServiceDeskTab({
               }}
               className="font-semibold text-accent hover:underline cursor-pointer"
             >
-              STI HUB Desk Service
+              Desk Service
             </button>
             <ChevronRight className="w-3.5 h-3.5 text-slate-400" />
             <span className="font-semibold text-slate-700">
               {chamadosMacroTab === 'DASHBOARD_CHAMADOS'
-                ? 'Visão Geral (Dashboard Chamados)'
+                ? 'Painel'
                 : chamadosMacroTab === 'DATA_HEALTH_CHAMADOS'
-                  ? 'Data Health (Chamados)'
+                  ? 'Data Health'
                   : linkedOsOnlyFilter
-                    ? 'Ordens de Serviço Vinculadas'
-                    : 'Operação de Chamados e Filas'}
+                    ? 'Chamados com O.S.'
+                    : 'Fila de Chamados'}
             </span>
           </div>
         </div>
@@ -1128,15 +1201,15 @@ export default function ServiceDeskTab({
           {[
             {
               id: 'OPERATIONS' as const,
-              label: `Operação de Chamados e Filas (${pipelineTickets.length})`,
+              label: `Fila de Chamados (${pipelineTickets.length})`,
             },
             {
               id: 'DASHBOARD_CHAMADOS' as const,
-              label: 'Visão Geral (Dashboard Chamados)',
+              label: 'Painel',
             },
             {
               id: 'DATA_HEALTH_CHAMADOS' as const,
-              label: 'Data Health (Chamados)',
+              label: 'Data Health',
             },
           ].map((tab) => {
             const act = chamadosMacroTab === tab.id;
@@ -1166,7 +1239,7 @@ export default function ServiceDeskTab({
             className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md bg-slate-100 hover:bg-slate-200 text-accent text-xs font-semibold border border-slate-300 transition"
           >
             <ExternalLink className="w-3.5 h-3.5 text-accent" />
-            <span>Abrir Portal do Cliente ({activeTicket ? activeTicket.key : '/portal'})</span>
+            <span>Portal do Cliente</span>
           </a>
 
           <button
@@ -1175,7 +1248,7 @@ export default function ServiceDeskTab({
             className="inline-flex items-center gap-1 px-3 py-1.5 rounded-md bg-accent hover:bg-accent-hover text-white text-xs font-semibold shadow-2xs transition cursor-pointer"
           >
             <Plus className="w-3.5 h-3.5" />
-            <span>Abrir Novo Chamado</span>
+            <span>Novo Chamado</span>
           </button>
         </div>
       </div>
@@ -1224,10 +1297,10 @@ export default function ServiceDeskTab({
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
               <div>
                 <span className="text-[10px] font-semibold uppercase tracking-wider text-indigo-700 block">
-                  DASHBOARD EXCLUSIVO • SISTEMA 3: STI HUB DESK SERVICE
+                  DESK SERVICE • PAINEL
                 </span>
                 <h3 className="text-base font-semibold text-slate-900">
-                  Indicadores de Atendimento, Cumprimento de SLA (FRT/MTTR) e Carga por Fila
+                  Atendimento, SLA e carga por fila
                 </h3>
               </div>
               <button
@@ -1235,7 +1308,7 @@ export default function ServiceDeskTab({
                 onClick={() => setChamadosMacroTab('OPERATIONS')}
                 className="px-3.5 py-2 rounded-xl bg-accent text-white text-xs font-semibold cursor-pointer"
               >
-                Ir para Operação de Tickets &rarr;
+                Ir para a fila de chamados &rarr;
               </button>
             </div>
 
@@ -1247,7 +1320,7 @@ export default function ServiceDeskTab({
                 <div className="space-y-2.5">
                   {allQueues.map((q) => {
                     const cnt = pipelineTickets.filter((t) => ticketMatchesQueue(t, q)).length;
-                    const pct = Math.max(12, Math.round((cnt / Math.max(1, pipelineTickets.length)) * 100));
+                    const pct = Math.round((cnt / Math.max(1, pipelineTickets.length)) * 100);
                     return (
                       <div key={q} className="space-y-1">
                         <div className="flex items-center justify-between">
@@ -1257,7 +1330,7 @@ export default function ServiceDeskTab({
                         <div className="w-full h-3 bg-slate-200 rounded-full overflow-hidden">
                           <div
                             className="h-full bg-accent rounded-full"
-                            style={{ width: `${pct}%` }}
+                            style={{ width: cnt > 0 ? `max(${pct}%, 6px)` : '0%' }}
                           />
                         </div>
                       </div>
@@ -1278,7 +1351,7 @@ export default function ServiceDeskTab({
                     { key: 'LOW', label: 'P4 • Baixa (SLA 8h / 48h)', color: 'bg-emerald-600' },
                   ].map((pr) => {
                     const cnt = pipelineTickets.filter((t) => t.priority === pr.key).length;
-                    const pct = Math.max(8, Math.round((cnt / Math.max(1, pipelineTickets.length)) * 100));
+                    const pct = Math.round((cnt / Math.max(1, pipelineTickets.length)) * 100);
                     return (
                       <div key={pr.key} className="space-y-1">
                         <div className="flex items-center justify-between">
@@ -1288,7 +1361,7 @@ export default function ServiceDeskTab({
                         <div className="w-full h-3 bg-slate-200 rounded-full overflow-hidden">
                           <div
                             className={`h-full rounded-full ${pr.color}`}
-                            style={{ width: `${pct}%` }}
+                            style={{ width: cnt > 0 ? `max(${pct}%, 6px)` : '0%' }}
                           />
                         </div>
                       </div>
@@ -1303,52 +1376,63 @@ export default function ServiceDeskTab({
 
       {chamadosMacroTab !== 'DATA_HEALTH_CHAMADOS' && (
         <div className="space-y-6">
+      {listTrashError && (
+        <div role="alert" className="flex items-center justify-between gap-3 px-4 py-2.5 rounded-xl border border-rose-200 bg-rose-50 text-xs text-rose-700">
+          <span>{listTrashError}</span>
+          <button type="button" onClick={() => setListTrashError(null)} className="font-semibold cursor-pointer">Fechar</button>
+        </div>
+      )}
       {/* STI-HUB SERVICE MANAGEMENT KPI FLASHCARDS (CLICÁVEIS) */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
         <div className="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm">
-          <span className="text-xs font-semibold text-slate-500">Chamados em Aberto</span>
+          <span className="text-xs font-semibold text-slate-500">{isFinView ? 'Solicitações em aberto' : 'Chamados em Aberto'}</span>
           <div className="text-2xl font-extrabold text-slate-900 mt-1">{scopedKpis.openCount}</div>
           <span className="text-[11px] text-slate-500">
-            Total histórico: {scopedKpis.totalTickets} protocolos
+            Total histórico: {scopedKpis.totalTickets} {isFinView ? 'solicitações' : 'protocolos'}
           </span>
         </div>
 
         <div className="bg-white rounded-2xl border border-rose-200 p-4 shadow-sm">
           <span className="text-xs font-semibold text-rose-700 flex items-center gap-1">
-            Incidentes Críticos (P1)
+            {isFinView ? 'Urgentes (P1)' : 'Incidentes Críticos (P1)'}
           </span>
           <div className="text-2xl font-extrabold text-rose-600 mt-1">{scopedKpis.criticalCount}</div>
           <span className="text-[11px] text-rose-700 font-semibold">
-            {scopedKpis.atRiskCount} em risco • {scopedKpis.breachedCount} violado(s)
+            {scopedKpis.atRiskCount} perto do prazo • {scopedKpis.breachedCount} fora do prazo
           </span>
         </div>
 
         <div className="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm">
-          <span className="text-xs font-semibold text-slate-500">Cumprimento de SLA</span>
+          <span className="text-xs font-semibold text-slate-500">{isFinView ? 'Respondidas no prazo' : 'Cumprimento de SLA'}</span>
           <div className="text-2xl font-extrabold text-emerald-600 mt-1">
             {scopedKpis.slaComplianceRate}%
           </div>
           <span className="text-[11px] text-emerald-700 font-semibold">
-            Meta Telecom Enterprise: &gt;= 95%
+            Meta: 95% ou mais
           </span>
         </div>
 
         <div className="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm">
-          <span className="text-xs font-semibold text-slate-500">TMA 1ª Resposta (Real)</span>
+          <span className="text-xs font-semibold text-slate-500">Tempo médio de 1ª resposta</span>
           <div className="text-2xl font-extrabold text-slate-900 mt-1">
-            {scopedKpis.avgFirstResponseMinutes} min
+            {scopedKpis.firstResponseSamples ? formatKpiMinutes(scopedKpis.avgFirstResponseMinutes) : '—'}
           </div>
           <span className="text-[11px] text-slate-500">
-            TMR Resolução: {scopedKpis.avgResolutionMinutes ?? 120} min
+            {isFinView ? 'Conclusão média' : 'Resolução média'}:{' '}
+            {scopedKpis.resolutionSamples ? formatKpiMinutes(scopedKpis.avgResolutionMinutes ?? 0) : isFinView ? 'nenhuma concluída ainda' : 'sem chamados resolvidos'}
           </span>
         </div>
 
         <div className="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm">
           <span className="text-xs font-semibold text-slate-500 flex items-center gap-1">
-            CSAT de Suporte
+            Satisfação do cliente
           </span>
-          <div className="text-2xl font-extrabold text-slate-900 mt-1">{scopedKpis.avgCsat} / 5.0</div>
-          <span className="text-[11px] text-emerald-700 font-semibold">Avaliação no Portal</span>
+          <div className="text-2xl font-extrabold text-slate-900 mt-1">
+            {scopedKpis.csatSamples ? `${scopedKpis.avgCsat.toLocaleString('pt-BR', { maximumFractionDigits: 1 })} / 5` : '—'}
+          </div>
+          <span className="text-[11px] text-emerald-700 font-semibold">
+            {scopedKpis.csatSamples ? `${scopedKpis.csatSamples} avaliação(ões) no portal` : 'Nota de 1 a 5 dada pelo cliente no portal; ainda sem avaliações'}
+          </span>
         </div>
       </div>
 
@@ -1361,7 +1445,7 @@ export default function ServiceDeskTab({
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Buscar TEC-123, FIN-45, S/N, empresa..."
+              placeholder={isFinView ? 'Buscar FIN-45, empresa, assunto...' : 'Buscar TEC-123, FIN-45, S/N, empresa...'}
               aria-busy={serverSearchPending}
               className="w-full pl-8 pr-3 py-1.5 rounded-xl border border-slate-200 text-xs bg-slate-50 focus:bg-white focus:outline-none focus:border-accent"
             />
@@ -1423,6 +1507,7 @@ export default function ServiceDeskTab({
             ))}
           </select>
 
+          {!isFinView && (
           <select
             value={categoryFilter}
             onChange={(e) => setCategoryFilter(e.target.value)}
@@ -1435,6 +1520,7 @@ export default function ServiceDeskTab({
             <option value="BILLING">Faturamento &amp; Contratos</option>
             <option value="FEATURE_REQUEST">Expansão / Mudança</option>
           </select>
+          )}
 
           <select
             value={priorityFilter}
@@ -1505,7 +1591,7 @@ export default function ServiceDeskTab({
                 >
                   Todos ({filteredTickets.length})
                 </button>
-                {STATUS_COLUMNS.map((col) => {
+                {statusColumns.map((col) => {
                   const cnt = filteredTickets.filter((t) =>
                     col.id === 'RESOLVED'
                       ? t.status === 'RESOLVED' || t.status === 'CLOSED'
@@ -1529,7 +1615,7 @@ export default function ServiceDeskTab({
               </div>
 
               <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
-                {STATUS_COLUMNS.filter(
+                {statusColumns.filter(
                   (col) => mobileStatusFilter === 'ALL' || col.id === mobileStatusFilter
                 ).map((col) => {
                   const colTickets = filteredTickets.filter((t) =>
@@ -1537,6 +1623,15 @@ export default function ServiceDeskTab({
                       ? t.status === 'RESOLVED' || t.status === 'CLOSED'
                       : t.status === col.id
                   );
+                  // Colunas em andamento: P1 primeiro e, na mesma prioridade, o mais antigo
+                  // (prazo de SLA mais perto). Resolvidos seguem do mais recente para o mais antigo.
+                  if (col.id !== 'RESOLVED') {
+                    colTickets.sort(
+                      (a, b) =>
+                        (PRIORITY_RANK[a.priority] ?? 9) - (PRIORITY_RANK[b.priority] ?? 9) ||
+                        String(a.createdAt || '').localeCompare(String(b.createdAt || ''))
+                    );
+                  }
                   return (
                     <div
                       key={col.id}
@@ -1601,7 +1696,7 @@ export default function ServiceDeskTab({
                                   onClick={(e) => e.stopPropagation()}
                                   onChange={(e) => {
                                     e.stopPropagation();
-                                    onUpdateTicket(t.id, { status: e.target.value as TicketStatus });
+                                    void handleStatusSelect(t, e.target.value);
                                   }}
                                   className="px-1.5 py-0.5 rounded border border-slate-200 bg-slate-50 text-[10px] text-slate-700"
                                 >
@@ -1609,6 +1704,7 @@ export default function ServiceDeskTab({
                                   <option value="IN_PROGRESS">Atendimento</option>
                                   <option value="WAITING_CUSTOMER">Aguardando</option>
                                   <option value="RESOLVED">Resolvido</option>
+                                  {onDeleteTicket && <option value={TRASH_OPTION}>Excluir (lixeira)</option>}
                                 </select>
                               </div>
                             </div>
@@ -1679,15 +1775,14 @@ export default function ServiceDeskTab({
                         <td className="py-3 px-3" onClick={(e) => e.stopPropagation()}>
                           <select
                             value={t.status}
-                            onChange={(e) =>
-                              onUpdateTicket(t.id, { status: e.target.value as TicketStatus })
-                            }
+                            onChange={(e) => void handleStatusSelect(t, e.target.value)}
                             className="px-2 py-1 rounded border border-slate-300 bg-white text-[11px] text-slate-800"
                           >
-                            <option value="OPEN">OPEN</option>
-                            <option value="IN_PROGRESS">IN_PROGRESS</option>
-                            <option value="WAITING_CUSTOMER">WAITING_CUSTOMER</option>
-                            <option value="RESOLVED">RESOLVED</option>
+                            <option value="OPEN">Aberto</option>
+                            <option value="IN_PROGRESS">Em atendimento</option>
+                            <option value="WAITING_CUSTOMER">Aguardando cliente</option>
+                            <option value="RESOLVED">Resolvido</option>
+                            {onDeleteTicket && <option value={TRASH_OPTION}>Excluir (lixeira)</option>}
                           </select>
                         </td>
                         <td className="py-3 px-3 text-right" onClick={(e) => e.stopPropagation()}>
@@ -1886,7 +1981,7 @@ export default function ServiceDeskTab({
                               {displayTicketSubject(t.subject)}
                             </div>
                             <span className="text-[10px] text-slate-500">
-                              {t.company?.name || 'Cliente Seta Telecom'} • Status: {t.status}
+                              {t.company?.name || 'Cliente Seta Telecom'} • {TICKET_STATUS_LABEL[t.status] || t.status}
                             </span>
                           </div>
                           <div className="flex items-center gap-1.5 shrink-0">
@@ -2067,7 +2162,7 @@ export default function ServiceDeskTab({
                     Fila / Especialista
                   </label>
                   <select
-                    value={activeTicket.assignee}
+                    value={ticketEffectiveQueue(activeTicket)}
                     onChange={(e) =>
                       onUpdateTicket(activeTicket.id, { assignee: e.target.value })
                     }
@@ -2233,6 +2328,8 @@ export default function ServiceDeskTab({
                 <p className="text-xs font-semibold text-slate-500">Nenhuma mensagem neste chamado ainda.</p>
               )}
 
+              <SentEmailAttachmentsList linkKey="ticketId" linkId={activeTicket.id} refreshKey={sentEmailCount} />
+
               {ticketThread.map((c) => (
                 <div
                   key={c.id}
@@ -2286,7 +2383,7 @@ export default function ServiceDeskTab({
                   }`}
                 >
                   <MessageSquare className="w-3.5 h-3.5" />
-                  Responder ao Cliente (Visível no Portal)
+                  Responder ao cliente (aparece no Portal)
                 </button>
                 <button
                   type="button"
@@ -2308,8 +2405,8 @@ export default function ServiceDeskTab({
                 onChange={(e) => setCommentBody(e.target.value)}
                 placeholder={
                   isInternalNote
-                    ? 'Escreva um diagnóstico interno de engenharia / Field Service (invisível para o cliente)...'
-                    : 'Escreva a resposta técnica para o cliente (registra 1ª resposta do SLA automaticamente)...'
+                    ? 'Escreva uma nota interna (o cliente não vê)...'
+                    : 'Escreva a resposta para o cliente. Ela aparece no Portal do Cliente e conta como 1ª resposta do SLA.'
                 }
                 className={`w-full px-3 py-2 rounded-xl border text-xs focus:outline-none ${
                   isInternalNote
@@ -2354,6 +2451,7 @@ export default function ServiceDeskTab({
         <ClientEmailComposerModal
           payload={emailModalPayload}
           onClose={() => setEmailModalPayload(null)}
+          onSentSuccess={() => setSentEmailCount((n) => n + 1)}
         />
       )}
 
@@ -2364,7 +2462,7 @@ export default function ServiceDeskTab({
             <div className="flex items-center justify-between">
               <h3 className="text-base font-semibold text-slate-900 flex items-center gap-2">
                 <Ticket className="w-4 h-4 text-accent" />
-                Abrir Novo Chamado no STI HUB Desk Service
+                Abrir Novo Chamado no Desk Service
               </h3>
               <button
                 type="button"
@@ -2394,14 +2492,14 @@ export default function ServiceDeskTab({
               )}
               <div>
                 <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  Assunto do Chamado / Incidente Telecom *
+                  {isFinForm ? 'Assunto da solicitação *' : 'Assunto do Chamado / Incidente Telecom *'}
                 </label>
                 <input
                   type="text"
                   required
                   value={newSubject}
                   onChange={(e) => setNewSubject(e.target.value)}
-                  placeholder="Ex: Queda de Tronco SIP / RMA de Gateway PABX IP em Locação"
+                  placeholder={isFinForm ? 'Ex: 2ª via do boleto de dezembro' : 'Ex: Queda de Tronco SIP / RMA de Gateway PABX IP em Locação'}
                   className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs"
                 />
               </div>
@@ -2414,11 +2512,17 @@ export default function ServiceDeskTab({
                     onChange={(e) => setNewCategory(e.target.value as TicketCategory)}
                     className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs bg-white"
                   >
-                    <option value="INCIDENT">Incidente / Link / Voz</option>
-                    <option value="SUPPORT">Suporte Técnico / RMA Locação</option>
-                    <option value="BUG">Falha Core / Entroncamento E1</option>
-                    <option value="BILLING">Faturamento &amp; Contratos</option>
-                    <option value="FEATURE_REQUEST">Expansão / Mudança de Parque</option>
+                    {isFinForm ? (
+                      <option value="BILLING">Financeiro / Administrativo</option>
+                    ) : (
+                      <>
+                        <option value="INCIDENT">Incidente / Link / Voz</option>
+                        <option value="SUPPORT">Suporte Técnico / RMA Locação</option>
+                        <option value="BUG">Falha Core / Entroncamento E1</option>
+                        <option value="BILLING">Faturamento &amp; Contratos</option>
+                        <option value="FEATURE_REQUEST">Expansão / Mudança de Parque</option>
+                      </>
+                    )}
                   </select>
                 </div>
 
@@ -2493,6 +2597,7 @@ export default function ServiceDeskTab({
                 </select>
               </div>
 
+              {!isFinForm && (
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">
@@ -2525,16 +2630,17 @@ export default function ServiceDeskTab({
                   />
                 </div>
               </div>
+              )}
 
               <div>
                 <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  Descrição Técnica Detalhada
+                  {isFinForm ? 'Descrição' : 'Descrição Técnica Detalhada'}
                 </label>
                 <textarea
                   rows={3}
                   value={newDesc}
                   onChange={(e) => setNewDesc(e.target.value)}
-                  placeholder="Descreva os sintomas, alarmes Zabbix, logs SIP ou solicitação de RMA..."
+                  placeholder={isFinForm ? 'Descreva o pedido: boleto, nota fiscal, valor, vencimento...' : 'Descreva os sintomas, alarmes Zabbix, logs SIP ou solicitação de RMA...'}
                   className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs"
                 />
               </div>
@@ -2563,7 +2669,7 @@ export default function ServiceDeskTab({
         <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4">
           <div className="bg-white rounded-2xl border border-slate-200 shadow-2xl max-w-2xl w-full p-6 space-y-4 max-h-[90vh] overflow-y-auto">
             <div className="flex items-center justify-between">
-              <h3 className="text-base font-semibold text-slate-900">Pipelines do SetaDesk</h3>
+              <h3 className="text-base font-semibold text-slate-900">Pipelines do Desk Service</h3>
               <button
                 type="button"
                 onClick={() => setShowPipelinesModal(false)}

@@ -165,7 +165,7 @@ describe('(4) no-store nas recusas 401/403', () => {
     const r401 = await s.call('GET', '/api/contacts');
     assert.equal(r401.status, 401);
     assert.ok(noStore(r401));
-    const r403 = await s.call('GET', '/api/contacts', s.ChamOnly.token);
+    const r403 = await s.call('GET', '/api/contacts', s.ErpOnly.token);
     assert.equal(r403.status, 403);
     assert.ok(noStore(r403));
     const r403b = await s.call('DELETE', `/api/contacts/${s.cA.id}`, s.ErpOnly.token);

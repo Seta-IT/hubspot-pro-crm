@@ -1,3 +1,5 @@
+import type { SentAttachmentMeta, SentAttachmentStore } from '../modules/email/sent-attachments-store';
+import { sentAttachmentSummary } from './sent-attachments-routes';
 import { stopFollowupForDeal } from '../modules/deals/proposal-followup-service';
 // ============================================================================
 // STI-hub — E-mail individual do CRM pela caixa Outlook 365 do proprio usuario (04/11/2026).
@@ -11,6 +13,7 @@ import { stopFollowupForDeal } from '../modules/deals/proposal-followup-service'
 //        attachments: filename + contentType + contentBase64 (memoria, allowlist+magic, <=2,5 MB)
 //   POST   /api/mailbox/sync                   -> busca respostas/enviados das minhas caixas
 //   GET    /api/mailbox/timeline?contactId=|companyId=|dealId=  -> e-mails da ficha
+//   DELETE /api/mailbox/messages/:id          -> "Excluir" do cartão (dono do e-mail ou admin; só o CRM, não o Outlook)
 //   GET    /api/mailbox/never-log              -> lista "Nunca registrar" (+ canManage)
 //   POST   /api/mailbox/never-log              -> { pattern }   (admin com 2FA)
 //   DELETE /api/mailbox/never-log/:pattern     -> remove        (admin com 2FA)
@@ -162,6 +165,8 @@ export interface MailboxDeps {
   sendLimiter: SlidingWindowRateLimiter;
   /** Remetente transacional (mesmo do ERP) quando a caixa Outlook não envia. */
   resend?: { apiKey: string; from: string } | null;
+  /** Guarda os arquivos anexados junto da ficha (contato/empresa/negócio) depois do envio. */
+  sentAttachments?: SentAttachmentStore | null;
 }
 
 export function newMailboxSendLimiter(): SlidingWindowRateLimiter {
@@ -640,6 +645,27 @@ export async function handleMailboxRoute(
     return { status: 200, body: { data: list.map(toTimelineEmail), total: list.length } };
   }
 
+  // ---------------------------------------------------------------- excluir e-mail da linha do tempo
+  if (sub.startsWith('/messages/') && m === 'DELETE') {
+    const id = sub.slice('/messages/'.length);
+    const notFound = { status: 404, body: { error: 'E-mail não encontrado.', code: 'MAILBOX_MESSAGE_NOT_FOUND' } };
+    if (!/^[A-Za-z0-9_.:-]{1,200}$/.test(id)) return notFound;
+    const msg = await deps.store.getMessage(id);
+    if (!msg) return notFound;
+    const ref = { contactId: msg.contactId, companyId: msg.companyId, dealId: msg.dealId };
+    // Mesmo criterio da timeline: fora da carteira o e-mail "nao existe" (404, sem revelar nada).
+    if (checkRecordAccess(deps.repo, actor, ref) || !canSeeRecordInScope(deps.repo, actor, ref)) return notFound;
+    const isOwner = Boolean(msg.ownerEmail) && String(msg.ownerEmail).toLowerCase() === actor.email;
+    if (!isOwner && !actor.isAdmin) {
+      audit(deps.repo, actor, query, 'EMAIL_DELETE_DENIED', `${m} ${cleanPath}`, 'BLOCKED', 'Excluir e-mail de outro usuario exige administrador.');
+      return { status: 403, body: { error: 'Só quem enviou ou recebeu o e-mail (ou um administrador) pode excluí-lo.', code: 'MAILBOX_MESSAGE_FORBIDDEN' } };
+    }
+    const removed = await deps.store.deleteMessage(id);
+    if (!removed) return notFound;
+    audit(deps.repo, actor, query, 'EMAIL_DELETED', `${m} ${cleanPath}`, 'SUCCESS', `E-mail ${id} (${msg.direction}, ${msg.occurredAt}) excluido do CRM.`);
+    return { status: 200, body: { data: { id, deleted: true } } };
+  }
+
   // A partir daqui o recurso precisa estar ligado.
   if (!enabled) return disabledResponse();
   const cfg = resolveMsGraphConfig()!;
@@ -827,6 +853,22 @@ export async function handleMailboxRoute(
       await deps.store.insertMessage(rec);
       item = toTimelineEmail(rec);
     }
+    // Arquivos anexados ficam guardados junto da ficha (o envio já saiu: falha aqui só avisa).
+    let storedAttachments: SentAttachmentMeta[] = [];
+    if (deps.sentAttachments && parsedAtt.attachments.length) {
+      try {
+        storedAttachments = await deps.sentAttachments.save({
+          module: 'CRM',
+          emailRef: item?.id || `graph:${sent.id}`,
+          subject: v.subject,
+          sentBy: actor.email,
+          links: { contactId: v.contactId || null, companyId: v.companyId || null, dealId: v.dealId || null },
+          files: parsedAtt.attachments.map((a) => ({ filename: a.filename, contentType: a.contentType, contentBase64: a.contentBytes })),
+        });
+      } catch (e) {
+        console.warn('[mailbox] anexos enviados, mas não foi possível guardá-los na ficha', { error: e instanceof Error ? e.message : String(e) });
+      }
+    }
     audit(deps.repo, actor, query, 'MAILBOX_EMAIL_SENT', `${m} ${cleanPath}`, 'SUCCESS',
       `E-mail enviado pela caixa ${account.mailboxAddress} para ${v.to.length + v.cc.length} destinatario(s); registrado: ${logIt ? 'sim' : 'nao'}; anexos: ${attachmentNames.length ? attachmentNames.join(', ') : 'nenhum'}.`);
     return {
@@ -839,6 +881,7 @@ export async function handleMailboxRoute(
           email: item,
           relay: publicClientEmailRelay(delivered.relay),
           fallback: Boolean(delivered.fallback),
+          attachments: storedAttachments.map(sentAttachmentSummary),
         },
       },
     };

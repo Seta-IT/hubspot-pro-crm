@@ -19,6 +19,8 @@ import {
 import {
   portalActionErrorMessage,
   PORTAL_UI_RATE_LIMIT_MESSAGE,
+  PORTAL_UI_CREATE_ERROR_MESSAGE,
+  PORTAL_UI_CREATE_INVALID_MESSAGE,
 } from '../src/app/portal/portal-feedback';
 import {
   SETADESK_ALIGN_SEQUENCE_SQL,
@@ -36,6 +38,7 @@ import {
   SETADESK_LEGACY_DEMO_TICKET_IDS,
   SETADESK_LEGACY_DEMO_TICKET_KEYS,
   ticketKeysNeededForRoute,
+  reservePipelineIdForTicketRoute,
 } from '../src/db/setadesk-store';
 import {
   assertUniquePipelineMailbox,
@@ -1577,5 +1580,30 @@ describe('SetaDesk - mascara no servidor e busca por CNPJ/conta', () => {
     assert.match(ui, /\/api\/tickets\?search=/);
     assert.match(ui, /displayTicketDescription\(activeTicket\.description\)/);
     assert.match(ui, /displayTicketCommentBody\(c\.body\)/);
+  });
+});
+
+describe('Desk Service 16/12 - chave reservada no mesmo pipeline do chamado', () => {
+  it('pipelineId informado manda; sem ele, BILLING vai para o Financeiro; o resto fica no padrao', () => {
+    assert.equal(reservePipelineIdForTicketRoute({ pipelineId: 'pl-tec', category: 'BILLING' }), 'pl-tec');
+    assert.equal(reservePipelineIdForTicketRoute({ category: 'BILLING' }), 'pl-fin');
+    assert.equal(reservePipelineIdForTicketRoute({ category: 'INCIDENT' }), null);
+    assert.equal(reservePipelineIdForTicketRoute({}), null);
+    assert.equal(reservePipelineIdForTicketRoute(null), null);
+  });
+
+  it('o pipeline da reserva e o mesmo que createServiceTicket escolhe (portal sem pipelineId)', () => {
+    const repo = createInMemoryRepository();
+    for (const body of [{ category: 'BILLING' }, { category: 'INCIDENT' }, { pipelineId: 'pl-fin', category: 'SUPPORT' }]) {
+      const t = repo.createServiceTicket({ subject: 'x', ...(body as Record<string, string>) } as never);
+      assert.equal(reservePipelineIdForTicketRoute(body) || 'pl-tec', t.pipelineId);
+    }
+  });
+
+  it('portal: falha ao abrir chamado mostra mensagem (antes ficava em silencio)', () => {
+    assert.equal(portalActionErrorMessage(429, 'CREATE'), PORTAL_UI_RATE_LIMIT_MESSAGE);
+    assert.equal(portalActionErrorMessage(400, 'CREATE'), PORTAL_UI_CREATE_INVALID_MESSAGE);
+    assert.equal(portalActionErrorMessage(503, 'CREATE'), PORTAL_UI_CREATE_ERROR_MESSAGE);
+    assert.equal(portalActionErrorMessage(null, 'CREATE'), PORTAL_UI_CREATE_ERROR_MESSAGE);
   });
 });

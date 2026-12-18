@@ -223,7 +223,7 @@ describe('compositor de e-mail — permissão, variáveis e UI', () => {
       deal: { title: 'Cloud', value: 1200 },
     });
     assert.equal(subject, 'Proposta para TOTVS');
-    assert.equal(body, 'Olá Ana / Ana, negócio Cloud (1200).');
+    assert.equal(body, `Olá Ana / Ana, negócio Cloud (${(1200).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })}).`);
     assert.equal(fillTemplateVars('x {{desconhecida}}', {}), 'x {{desconhecida}}');
   });
 
@@ -241,7 +241,7 @@ describe('compositor de e-mail — permissão, variáveis e UI', () => {
     assert.match(modal, /Modelos/);
     assert.match(modal, /Sequências/);
     assert.match(modal, /Documentos/);
-    assert.match(modal, /Meetings/);
+    assert.match(modal, /Reuniões/);
     assert.match(modal, /Orçamentos/);
     assert.match(modal, /composer-tab-documents/);
     assert.match(modal, /composer-tab-meetings/);

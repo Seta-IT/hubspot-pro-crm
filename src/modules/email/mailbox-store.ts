@@ -132,6 +132,9 @@ export interface MailboxStore {
   complementMessageLinks(id: string, links: { contactId?: string | null; companyId?: string | null; dealId?: string | null }): Promise<boolean>;
   findByConversation(conversationId: string): Promise<CrmEmailMessage | null>;
   listForRecord(ref: RecordRef, limit?: number): Promise<CrmEmailMessage[]>;
+  getMessage(id: string): Promise<CrmEmailMessage | null>;
+  /** "Excluir" da linha do tempo: apaga o registro do CRM (não mexe na caixa do Outlook). */
+  deleteMessage(id: string): Promise<boolean>;
 
   /** Registra abertura. Retorna sempre void (a rota publica nao revela nada). */
   recordOpen(trackingId: string, now?: number): Promise<void>;
@@ -261,6 +264,15 @@ export class MemoryMailboxStore implements MailboxStore {
       .sort((a, b) => b.occurredAt.localeCompare(a.occurredAt))
       .slice(0, limit)
       .map((m) => ({ ...m }));
+  }
+  async getMessage(id: string) {
+    const m = this.messages.find((x) => x.id === id);
+    return m ? { ...m } : null;
+  }
+  async deleteMessage(id: string) {
+    const before = this.messages.length;
+    this.messages = this.messages.filter((x) => x.id !== id);
+    return this.messages.length < before;
   }
   async trackingStats(trackingIds: string[]) {
     const set = new Set(trackingIds.slice(0, 5000));
@@ -573,6 +585,14 @@ export class PostgresMailboxStore implements MailboxStore {
     vals.push(Math.min(Math.max(1, limit), 200));
     const r = await (await this.db()).query(`SELECT * FROM crm_email_messages WHERE ${conds.join(' OR ')} ORDER BY occurred_at DESC LIMIT $${vals.length}`, vals);
     return r.rows.map(rowToMessage);
+  }
+  async getMessage(id: string) {
+    const r = await (await this.db()).query(`SELECT * FROM crm_email_messages WHERE id = $1 LIMIT 1`, [id]);
+    return r.rows[0] ? rowToMessage(r.rows[0]) : null;
+  }
+  async deleteMessage(id: string) {
+    const r = await (await this.db()).query(`DELETE FROM crm_email_messages WHERE id = $1`, [id]);
+    return (r.rowCount || 0) > 0;
   }
   async trackingStats(trackingIds: string[]) {
     const ids = trackingIds.filter((t) => typeof t === 'string' && t.length > 0).slice(0, 5000);

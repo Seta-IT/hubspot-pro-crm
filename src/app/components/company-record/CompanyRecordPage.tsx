@@ -46,7 +46,8 @@ import {
   type TimelinePayload,
 } from '../ActivityWindows';
 import { InlinePhoneField } from '../contact-record/ContactRecordSections';
-import RecordActivityFeed, { RecordRecentActivities } from '../record-page/RecordActivityFeed';
+import RecordActivityFeed, { RecordRecentActivities, requestTaskToggle, type EmailActivityActions } from '../record-page/RecordActivityFeed';
+import { DELETE_EMAIL_CONFIRM, draftFromEmailActivity, type EmailDraft } from '../../lib/email-activity';
 import RecordAskAiBar, { askAssistant } from '../record-page/RecordAskAiBar';
 import { agendaFromSources, type AgendaItem, type MoreOptionId } from '../../lib/activity-composer';
 import { buildDealAssociationPatch, type AssociationKind } from '../../lib/association-panel';
@@ -334,6 +335,40 @@ export default function CompanyRecordPage(props: CompanyRecordPageProps) {
   const createTask = async (payload: TaskPayload) => {
     await postJson('/api/tasks', { ...payload, companyId: payload.companyId || data.id }, 'Não foi possível criar a tarefa.');
     onShowToast?.('Tarefa criada.');
+    await reload();
+  };
+
+  const [emailDraft, setEmailDraft] = useState<EmailDraft | null>(null);
+  const emailActions: EmailActivityActions = {
+    onReply: canSendEmail
+      ? (it) => {
+          setEmailDraft(draftFromEmailActivity(it, 'reply'));
+          setEmailTo({ contact: null });
+        }
+      : undefined,
+    onForward: canSendEmail
+      ? (it) => {
+          setEmailDraft(draftFromEmailActivity(it, 'forward'));
+          setEmailTo({ contact: null });
+        }
+      : undefined,
+    onDelete: async (it) => {
+      const id = it.email?.messageId;
+      if (!id || !window.confirm(DELETE_EMAIL_CONFIRM)) return;
+      const r = await mailboxApi(`/messages/${encodeURIComponent(id)}`, { method: 'DELETE' });
+      onShowToast?.(r.ok ? 'E-mail excluído da linha do tempo.' : r.error || 'Não foi possível excluir o e-mail.');
+      if (r.ok) await loadEmails();
+    },
+  };
+
+  const toggleTask = async (taskId: string, done: boolean) => {
+    if (!f) return;
+    const r = await requestTaskToggle(f, taskId, done);
+    if (!r.ok) {
+      onShowToast?.(r.error);
+      throw new Error(r.error);
+    }
+    onShowToast?.(done ? 'Tarefa concluída.' : 'Tarefa reaberta.');
     await reload();
   };
 
@@ -688,7 +723,7 @@ export default function CompanyRecordPage(props: CompanyRecordPageProps) {
                       Ver todas
                     </button>
                   </div>
-                  <RecordRecentActivities items={activityItems} now={now} testIdPrefix="company" />
+                  <RecordRecentActivities items={activityItems} now={now} testIdPrefix="company" onToggleTask={toggleTask} emailActions={emailActions} />
                 </div>
                 <HubSpotRecordTasksSection
                   companyId={data.id}
@@ -700,7 +735,7 @@ export default function CompanyRecordPage(props: CompanyRecordPageProps) {
                 <CrmRecordAuditHistory entityType="COMPANY" entityId={data.id} refreshKey={data} />
               </div>
             ) : centerTab === 'ACTIVITIES' ? (
-              <RecordActivityFeed items={activityItems} now={now} testIdPrefix="company" />
+              <RecordActivityFeed items={activityItems} now={now} testIdPrefix="company" onToggleTask={toggleTask} emailActions={emailActions} />
             ) : (
               <div className="p-4 space-y-3 text-xs" data-testid="company-record-intelligence">
                 <p className="font-semibold text-slate-700">Inteligência da empresa</p>
@@ -792,10 +827,13 @@ export default function CompanyRecordPage(props: CompanyRecordPageProps) {
                   company={{ id: data.id, name: data.name, domain: data.domain }}
                   associatedContacts={data.contacts}
                   canSendEmail={canSendEmail}
-                  onClose={() => setEmailTo(null)}
+                  initialSubject={emailDraft?.subject}
+                  initialBodyHtml={emailDraft?.bodyHtml}
+                  initialTo={emailDraft?.to ?? undefined}
+                  onClose={() => { setEmailTo(null); setEmailDraft(null); }}
                   onSent={(result) => {
                     void loadEmails();
-                    if (!result?.fallback) setEmailTo(null);
+                    if (!result?.fallback) { setEmailTo(null); setEmailDraft(null); }
                   }}
                 />
               }

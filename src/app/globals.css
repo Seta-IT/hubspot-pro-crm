@@ -7,10 +7,12 @@
   --sti-accent: #1e3a6e;
   --sti-accent-hover: #162d57;
   --sti-accent-soft: #eef2f8;
-  /* Cabecalho por sistema: CRM #D9541E, Chamados verde, ERP azul.
-     Texto branco font-semibold no cabecalho. CRM #D9541E com branco ~4,0:1 (texto grande). */
+  /* Cabecalho por sistema: CRM azul-escuro discreto (17/12, laranja so como destaque),
+     Chamados verde, ERP azul. Texto branco no cabecalho. */
   --sti-header-erp: linear-gradient(#1e3a6e, #1e3a6e);
-  --sti-header-crm: linear-gradient(#D9541E, #D9541E);
+  --sti-header-crm: linear-gradient(#213343, #213343);
+  /* Menu lateral do CRM: um tom acima do cabecalho; item ativo marcado pelo accent. */
+  --sti-sidebar-crm: #2D3E50;
   --sti-header-service: linear-gradient(#047857, #047857);
   --hs-obsidian: #213343;
   --hs-charcoal: #33475b;
@@ -132,10 +134,13 @@ html, body {
 }
 
 
-/* Corporate typography: font-semibold (600) on titles, labels, buttons, tabs and menus.
+/* Corporate typography (17/12): 600 so em titulos e destaques; botoes, rotulos, abas e menus em 500.
    Tailwind font-* classes still override this rule (higher specificity).
    Body, descriptions, helpers, placeholders and secondary table cells stay regular (400). */
-h1, h2, h3, h4, h5, h6, th, strong, b, label, summary,
+h1, h2, h3, h4, h5, h6, strong, b {
+  font-weight: 600;
+}
+th, label, summary,
 button,
 [type="button"],
 [type="submit"],
@@ -144,5 +149,16 @@ button,
 [role="tab"],
 [role="menuitem"],
 [role="option"] {
-  font-weight: 600;
+  font-weight: 500;
+}
+
+/* Area do CRM (17/12): rotulos e titulos em frase normal, sem CAIXA ALTA espacada.
+   Vale so dentro de [data-crm-workspace]; ERP, Chamados e documentos impressos nao mudam. */
+[data-crm-workspace] .uppercase {
+  text-transform: none;
+}
+[data-crm-workspace] .tracking-wide,
+[data-crm-workspace] .tracking-wider,
+[data-crm-workspace] .tracking-widest {
+  letter-spacing: normal;
 }

@@ -379,7 +379,7 @@ describe('SetaDesk e-mail - processamento', () => {
     assert.equal(r.action === 'CREATED' && r.ticketKey, 'FIN-1031');
     assert.equal(s.state.tickets.length, 2);
     assert.equal(s.state.tickets[1].pipelineId, 'pl-fin');
-    assert.equal(s.state.tickets[1].queue, 'Financeiro & Faturamento Telecom');
+    assert.equal(s.state.tickets[1].queue, 'Financeiro Geral');
     assert.equal(s.state.comments.length, 0, 'nao vira comentario no TEC');
     assert.equal(s.state.related.length, 1);
     assert.equal(s.state.related[0].reason, 'THREAD_OTHER_PIPELINE');

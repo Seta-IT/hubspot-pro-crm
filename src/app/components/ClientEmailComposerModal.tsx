@@ -1,10 +1,12 @@
 'use client';
 
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { buildClientEmailGreeting } from '../lib/client-email-greeting';
 import { proposalEmailLinkGate, requestSignedProposalLink, type SignedLinkState } from '../lib/proposal-link-client';
 import { assignInternalFlowHref, signedLinkRecovery } from '../lib/proposal-validity-return';
 import { EMAIL_OUTLOOK_FALLBACK_NOTICE } from '../lib/client-email-send-ui';
+import SentEmailAttachmentsList, { type SentAttachmentLinkKey } from './email/SentEmailAttachmentsList';
+import EmailAttachmentPicker, { toUserAttachmentPayload, type PickedEmailAttachment } from './email/EmailAttachmentPicker';
 import { requestSignedInvoiceLink } from '../lib/invoice-link-client';
 import { buildContractEmailBody, buildContractEmailSubject } from '../lib/contract-email-payload';
 import {
@@ -50,6 +52,13 @@ import {
 import { formatBRL } from './ui-helpers';
 import { recordTimelineEvent } from '../lib/durable-storage';
 import { redactProposalLinkTokens } from '../lib/proposal-link-redact';
+import { insertAtCursor, renderEmailMergeFields, type EmailMergeField } from '../lib/email-merge-fields';
+import {
+  pickProposalEmailTemplate,
+  renderProposalEmail,
+  type ProposalEmailBudgetType,
+} from '../lib/proposal-email-templates';
+import { MergeFieldPicker } from './email/MergeFieldPicker';
 
 export type StiHubEmailDocType =
   | 'PROPOSAL'
@@ -90,6 +99,34 @@ export interface ClientEmailInitialPayload {
   /** OS vinculada: mostra a opcao de anexar o PDF da OS (montado no servidor). */
   serviceOrderId?: string | null;
   serviceOrderCode?: string | null;
+  /** Proposta: tipo do orçamento e valores dos campos chave (texto do e-mail por tipo). */
+  proposalEmail?: {
+    budgetType: ProposalEmailBudgetType;
+    mergeValues: Record<string, string>;
+  } | null;
+}
+
+type SavedEmailTemplate = { id: string; subject: string; body: string };
+
+/** Campos chave que este envio conhece (proposta + dados básicos do destinatário). */
+function composerMergeValues(p: ClientEmailInitialPayload, link: string): Record<string, string> {
+  const base: Record<string, string> = {};
+  if (p.companyName) base['company.name'] = p.companyName;
+  if (p.companyCnpj) base['company.cnpj'] = p.companyCnpj;
+  if (p.recipientEmail) base['contact.email'] = p.recipientEmail;
+  if (p.docType === 'PROPOSAL' && p.documentCode) base['proposal.code'] = p.documentCode;
+  const merged: Record<string, string> = { ...base, ...(p.proposalEmail?.mergeValues || {}) };
+  if (p.docType === 'PROPOSAL' && link) merged['proposal.link'] = link;
+  return merged;
+}
+
+function proposalEmailFor(
+  p: ClientEmailInitialPayload,
+  saved: readonly SavedEmailTemplate[] = []
+): { subject: string; body: string } | null {
+  if (!p.proposalEmail) return null;
+  const tpl = pickProposalEmailTemplate(p.proposalEmail.budgetType, saved);
+  return renderProposalEmail(tpl, composerMergeValues(p, defaultProposalPdfLink(p)));
 }
 
 const DOC_TYPE_META: Record<
@@ -123,8 +160,16 @@ const DOC_TYPE_META: Record<
   },
 };
 
-function buildDefaultSubject(p: ClientEmailInitialPayload, docType: StiHubEmailDocType): string {
+function buildDefaultSubject(
+  p: ClientEmailInitialPayload,
+  docType: StiHubEmailDocType,
+  saved: readonly SavedEmailTemplate[] = []
+): string {
   if (p.customSubject) return p.customSubject;
+  if (docType === 'PROPOSAL') {
+    const byType = proposalEmailFor(p, saved);
+    if (byType) return byType.subject;
+  }
   const comp = p.companyName || 'Cliente';
   const code = p.documentCode || '2026';
   switch (docType) {
@@ -151,8 +196,16 @@ function defaultProposalPdfLink(p: ClientEmailInitialPayload): string {
   );
 }
 
-function buildDefaultBody(p: ClientEmailInitialPayload, docType: StiHubEmailDocType): string {
+function buildDefaultBody(
+  p: ClientEmailInitialPayload,
+  docType: StiHubEmailDocType,
+  saved: readonly SavedEmailTemplate[] = []
+): string {
   if (p.customBody) return p.customBody;
+  if (docType === 'PROPOSAL') {
+    const byType = proposalEmailFor(p, saved);
+    if (byType) return byType.body;
+  }
   const contact = p.recipientName || 'Prezado(a) Cliente';
   const comp = p.companyName || 'sua empresa';
   const code = p.documentCode || 'Seta-2026';
@@ -327,7 +380,22 @@ export default function ClientEmailComposerModal({
   const [body, setBody] = useState<string>(() => buildDefaultBody(payload, payload.docType));
   const [subjectDirty, setSubjectDirty] = useState(false);
   const [bodyDirty, setBodyDirty] = useState(false);
+  const [savedTemplates, setSavedTemplates] = useState<SavedEmailTemplate[]>([]);
+  const subjectInputRef = useRef<HTMLInputElement | null>(null);
+  const bodyTextareaRef = useRef<HTMLTextAreaElement | null>(null);
   const [attachServiceOrder, setAttachServiceOrder] = useState<boolean>(Boolean(payload.serviceOrderId));
+  /** Arquivos escolhidos pelo usuário (além dos documentos que o sistema já anexa). */
+  const [userFiles, setUserFiles] = useState<PickedEmailAttachment[]>([]);
+  // Arquivos já enviados por e-mail neste documento (proposta, fatura, contrato ou OS).
+  const sentFilesLink: { key: SentAttachmentLinkKey; id: string } | null = payload.proposalId
+    ? { key: 'proposalId', id: payload.proposalId }
+    : payload.contractId
+      ? { key: 'contractId', id: payload.contractId }
+      : payload.invoiceId
+        ? { key: 'invoiceId', id: payload.invoiceId }
+        : payload.serviceOrderId
+          ? { key: 'serviceOrderId', id: payload.serviceOrderId }
+          : null;
   // OS: o documento enviado e a Ordem de Servico (o tipo tecnico do e-mail segue Chamado).
   const docBadge = payload.serviceOrderId ? 'Ordem de Serviço' : DOC_TYPE_META[docType].badge;
   const invoiceAvailInitial = payload.invoiceAttachments;
@@ -516,12 +584,71 @@ export default function ClientEmailComposerModal({
     contractId: payload.contractId,
   });
 
+  // Proposta: o texto do tipo pode ter sido editado em Configurações > Modelos de e-mail.
+  // Carrega os modelos e, se o vendedor ainda não mexeu, troca pelo texto salvo.
+  useEffect(() => {
+    if (!payload.proposalEmail || payload.customBody) return;
+    let active = true;
+    fetch('/api/email-templates', { cache: 'no-store' })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((j) => {
+        if (!active || !j || !Array.isArray(j.data)) return;
+        const list: SavedEmailTemplate[] = j.data
+          .filter((t: unknown): t is SavedEmailTemplate => Boolean(t && typeof (t as SavedEmailTemplate).id === 'string'))
+          .map((t: SavedEmailTemplate) => ({ id: t.id, subject: String(t.subject || ''), body: String(t.body || '') }));
+        setSavedTemplates(list);
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, [payload]);
+
+  useEffect(() => {
+    if (!savedTemplates.length || docType !== 'PROPOSAL' || !payload.proposalEmail) return;
+    const next = proposalEmailFor(payload, savedTemplates);
+    if (!next) return;
+    const unsigned = defaultProposalPdfLink(payload);
+    const swap = (t: string) => (signedProposalUrl && unsigned && t.includes(unsigned) ? t.split(unsigned).join(signedProposalUrl) : t);
+    if (!subjectDirty && !payload.customSubject) setSubject(next.subject);
+    if (!bodyDirty) setBody(swap(next.body));
+    // só quando os modelos chegam
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [savedTemplates]);
+
+  /** Valores dos campos chave neste envio (o link já assinado, quando houver). */
+  const mergeValues = useMemo(
+    () => composerMergeValues(payload, signedProposalUrl || defaultProposalPdfLink(payload)),
+    [payload, signedProposalUrl]
+  );
+
+  const insertMergeField = (target: 'subject' | 'body', field: EmailMergeField) => {
+    // Valor conhecido entra direto; sem valor, entra o campo {{chave}} (trocado no envio, se houver).
+    const known = mergeValues[field.key];
+    const text = known && known.trim() ? known : `{{${field.key}}}`;
+    const el = target === 'subject' ? subjectInputRef.current : bodyTextareaRef.current;
+    const current = target === 'subject' ? subject : body;
+    const { value, cursor } = insertAtCursor(current, text, el?.selectionStart, el?.selectionEnd);
+    if (target === 'subject') {
+      setSubjectDirty(true);
+      setSubject(value);
+    } else {
+      setBodyDirty(true);
+      setBody(value);
+    }
+    requestAnimationFrame(() => {
+      if (!el) return;
+      el.focus();
+      el.setSelectionRange(cursor, cursor);
+    });
+  };
+
   const handleSwitchDocType = (nextType: StiHubEmailDocType) => {
     setDocType(nextType);
     setCcChips(parseRecipientList(DOC_TYPE_META[nextType].defaultCc));
     const updatedPayload = { ...payload, customSubject: undefined, customBody: undefined };
-    setSubject(buildDefaultSubject(updatedPayload, nextType));
-    const nextBody = buildDefaultBody(updatedPayload, nextType);
+    setSubject(buildDefaultSubject(updatedPayload, nextType, savedTemplates));
+    const nextBody = buildDefaultBody(updatedPayload, nextType, savedTemplates);
     const unsigned = defaultProposalPdfLink(payload);
     setBody(signedProposalUrl && unsigned && nextBody.includes(unsigned) ? nextBody.split(unsigned).join(signedProposalUrl) : nextBody);
     setSubjectDirty(false);
@@ -529,7 +656,7 @@ export default function ClientEmailComposerModal({
   };
 
   const outgoingText = useMemo(() => {
-    let text = body;
+    let text = renderEmailMergeFields(body, mergeValues);
     const avail = invoiceAvail;
     const attach = isContractSend ? selectedContractAttach : selectedAttach;
     if ((isInvoiceSend || isContractSend) && avail) {
@@ -550,7 +677,7 @@ export default function ClientEmailComposerModal({
       }
     }
     return text;
-  }, [body, isInvoiceSend, isContractSend, invoiceAvail, selectedAttach, selectedContractAttach]);
+  }, [body, mergeValues, isInvoiceSend, isContractSend, invoiceAvail, selectedAttach, selectedContractAttach]);
 
   const handleSendEmail = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -585,7 +712,7 @@ export default function ClientEmailComposerModal({
           to: toEmail.trim(),
           cc: ccEmail.trim(),
           bcc: bccEmail.trim() || undefined,
-          subject: subject.trim(),
+          subject: renderEmailMergeFields(subject, mergeValues).trim(),
           body: outgoingText,
           companyName: payload.companyName,
           documentCode: payload.documentCode,
@@ -600,6 +727,7 @@ export default function ClientEmailComposerModal({
           contractId: isContractSend ? payload.contractId || undefined : undefined,
           selectedAttachments,
           attachServiceOrderId: payload.serviceOrderId && attachServiceOrder ? payload.serviceOrderId : undefined,
+          userAttachments: userFiles.length ? toUserAttachmentPayload(userFiles) : undefined,
         }),
       });
       if (!res.ok) {
@@ -638,7 +766,10 @@ export default function ClientEmailComposerModal({
         cc: ccEmail || null,
         subject: subject.trim(),
         protocol,
-        attachments: Array.isArray(selectedAttachments) ? selectedAttachments.map((x) => String(x)) : [],
+        attachments: [
+          ...(Array.isArray(selectedAttachments) ? selectedAttachments.map((x) => String(x)) : []),
+          ...userFiles.map((f) => f.filename),
+        ],
       };
       setEmailHistory((prev) => mergeEmailHistoryEntries(prev, historyEntry));
 
@@ -799,6 +930,7 @@ export default function ClientEmailComposerModal({
               <div className="flex items-center gap-2 py-1.5">
                 <span className="w-16 shrink-0 text-xs font-semibold text-slate-500">Assunto</span>
                 <input
+                  ref={subjectInputRef}
                   type="text"
                   required
                   value={subject}
@@ -807,6 +939,12 @@ export default function ClientEmailComposerModal({
                     setSubject(e.target.value);
                   }}
                   className="w-full outline-none bg-transparent text-slate-900 py-1"
+                />
+                <MergeFieldPicker
+                  label="Campo"
+                  align="right"
+                  onPick={(f) => insertMergeField('subject', f)}
+                  testId="client-email-subject-field"
                 />
               </div>
             </div>
@@ -939,13 +1077,26 @@ export default function ClientEmailComposerModal({
             </div>
             )}
 
+            <div className="p-3 rounded-md border border-slate-200 bg-slate-50/60">
+              <EmailAttachmentPicker value={userFiles} onChange={setUserFiles} disabled={sending} />
+            </div>
+
             <EmailSendHistoryPanel entries={emailHistory} compact />
+            {sentFilesLink && <SentEmailAttachmentsList linkKey={sentFilesLink.key} linkId={sentFilesLink.id} />}
 
             <div>
-              <label className="block font-semibold text-slate-700 mb-1">
-                Mensagem
-              </label>
+              <div className="flex items-center justify-between mb-1">
+                <label className="block font-semibold text-slate-700">
+                  Mensagem
+                </label>
+                <MergeFieldPicker
+                  align="right"
+                  onPick={(f) => insertMergeField('body', f)}
+                  testId="client-email-body-field"
+                />
+              </div>
               <textarea
+                ref={bodyTextareaRef}
                 rows={10}
                 value={body}
                 onChange={(e) => {

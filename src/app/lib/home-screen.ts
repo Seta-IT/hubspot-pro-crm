@@ -39,7 +39,7 @@ export interface HomeModuleAccess {
 export const HOME_SYSTEMS: HomeSystemDefinition[] = [
   { id: 'CRM', label: 'CRM', description: 'Negócios, contatos, empresas e marketing' },
   { id: 'ERP', label: 'ERP', description: 'Orçamentos, propostas, contratos e financeiro' },
-  { id: 'CHAMADOS', label: 'STI HUB Desk Service', description: 'Fila de tickets, SLA e atendimento NOC' },
+  { id: 'CHAMADOS', label: 'Desk Service', description: 'Fila de tickets, SLA e atendimento ao cliente' },
 ];
 
 export const HOME_SCREENS: HomeScreenDefinition[] = [
@@ -50,7 +50,7 @@ export const HOME_SCREENS: HomeScreenDefinition[] = [
   { id: 'ERP_PROPOSALS', system: 'ERP', label: 'Orçamentos / Propostas', description: 'Propostas comerciais, de locação e de serviços' },
   { id: 'ERP_CONTRACTS', system: 'ERP', label: 'Contratos', description: 'Contratos de locação, serviços e assinaturas' },
   { id: 'CHAMADOS_OVERVIEW', system: 'CHAMADOS', label: 'Visão Geral (Dashboard de Chamados)', description: 'Dashboard de chamados e SLA' },
-  { id: 'CHAMADOS_QUEUE', system: 'CHAMADOS', label: 'Fila de Tickets', description: 'Fila operacional de chamados NOC 24x7' },
+  { id: 'CHAMADOS_QUEUE', system: 'CHAMADOS', label: 'Fila de Tickets', description: 'Fila operacional de chamados por pipeline (Suporte e Financeiro)' },
 ];
 
 const SYSTEM_ORDER: HomeSystemId[] = ['CRM', 'ERP', 'CHAMADOS'];
@@ -284,7 +284,7 @@ export function validateHomeScreenPatch(body: unknown, targetAccess: HomeModuleA
     return {
       ok: false,
       code: 'HOME_SCREEN_MODULE_FORBIDDEN',
-      error: `O usuário não tem acesso ao sistema ${def.system === 'CHAMADOS' ? 'STI HUB Desk Service' : def.system}, portanto essa tela não pode ser a inicial.`,
+      error: `O usuário não tem acesso ao sistema ${def.system === 'CHAMADOS' ? 'Desk Service' : def.system}, portanto essa tela não pode ser a inicial.`,
     };
   }
   return { ok: true, screenId: def.id };

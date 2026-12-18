@@ -170,10 +170,10 @@ export const BASE_CONHECIMENTO: EntradaConhecimento[] = [
   },
   {
     id: 'chamados',
-    titulo: 'Chamados (STI HUB Desk Service)',
+    titulo: 'Chamados (Desk Service)',
     chaves: [['chamado', 3], ['chamados', 3], ['ticket', 3], ['desk', 3], ['service desk', 4], ['sla', 3], ['jira', 3], ['abrir chamado', 5], ['suporte', 1]],
     resposta:
-      'Chamados ficam no STI HUB Desk Service (módulo Chamados). Cada um tem chave (ex.: SETA-123), prioridade, SLA e responsável. Eu consulto pela chave ou pelo assunto e abro chamados novos (com confirmação). Se você não tem o módulo Chamados liberado, não consigo ver nem abrir.',
+      'Chamados ficam no Desk Service (módulo Chamados). Cada um tem chave (ex.: SETA-123), prioridade, SLA e responsável. Eu consulto pela chave ou pelo assunto e abro chamados novos (com confirmação). Se você não tem o módulo Chamados liberado, não consigo ver nem abrir.',
   },
   {
     id: 'estoque-produtos',

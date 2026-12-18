@@ -242,6 +242,7 @@ import {
 } from './GestaoClickEnrichedModals';
 
 import { formatPhoneForDisplay } from '../lib/phone-format';
+import LpuPanel from './LpuPanel';
 export interface ErpOverviewPayload {
   kpis: {
     monthlyRentalMrr: number;
@@ -1099,18 +1100,12 @@ export default function ErpGestaoClickTab({
       if (next !== current) window.history.replaceState(null, '', next);
     };
     const openProposalEmail = (prop: ErpCommercialProposal) => {
+      // Texto por tipo de orçamento (Produtos, Spare Parts, Locação, Serviços, Conjunto).
       setEmailModalPayload({
-        docType: 'PROPOSAL',
+        ...buildProposalCrmEmailPayload({ proposal: prop }),
         recipientName: prop.careOf || prop.contactName || prop.companyName,
         recipientEmail: prop.contactEmail || '',
-        companyName: prop.companyName,
-        companyCnpj: prop.companyCnpj,
-        companyId: prop.companyId,
-        contactId: prop.contactId,
-        documentCode: prop.code,
         amountBrl: prop.monthlyRecurringTotal,
-        proposalId: prop.id,
-        customSubject: `Proposta Comercial ${prop.code} — Seta Telecom (${prop.companyName})`,
       });
       forgetSendReturn();
     };
@@ -2468,17 +2463,12 @@ export default function ErpGestaoClickTab({
                         return;
                       }
                       setEmailModalPayload({
-                        docType: "PROPOSAL",
+                        ...buildProposalCrmEmailPayload({ proposal: prop }),
                         recipientName: prop.careOf || prop.contactName || prop.companyName,
                         recipientEmail: prop.contactEmail || "",
-                        companyName: prop.companyName,
-                        companyCnpj: prop.companyCnpj,
-                        companyId: prop.companyId,
-                        documentCode: prop.code,
                         amountBrl: prop.monthlyRecurringTotal,
+                        documentCode: showCode(prop),
                         publicPdfUrl: signed.url,
-                        proposalId: prop.id,
-                        customSubject: `Proposta Comercial ${showCode(prop)} — Seta Telecom (${prop.companyName})`,
                       });
                       onShowToast(`Link assinado de ${showCode(prop)} copiado para envio por e-mail!`);
                     }}
@@ -5989,7 +5979,7 @@ export default function ErpGestaoClickTab({
             />
           )}
 
-          {activeSection === 'ORCAMENTOS' && renderProposalsList()}
+          {activeSection === 'ORCAMENTOS' && (activeSubId === 'ORC_LPU' ? <LpuPanel /> : renderProposalsList())}
           {activeSection === 'CONTRATOS' && renderContractsList()}
           {activeSection === 'FISCAL' && renderInvoicesList()}
 

@@ -1,4 +1,5 @@
 import { proposalHasSale } from '../modules/erp/proposal-sale-lock';
+import { latestLoginAt } from '../app/lib/last-access';
 import { diffRecordFields } from '../modules/crm-audit/record-audit';
 import { mergeGcServiceOrders, type GcServiceOrderConflict } from './erp-service-orders-table';
 import {
@@ -23,6 +24,7 @@ import { DEFAULT_PROPOSAL_INTRODUCTION, displayProposalTitle } from '../app/lib/
 import { applyProposalCommercialNotesDefault, proposalNoteDefaultTypeKey } from '../app/lib/proposal-note-defaults';
 import { calendarDaysBetween, parseIsoDate } from '../app/lib/br-date';
 import { resolveProposalValidityForSave } from '../app/lib/proposal-validity';
+import { PROPOSAL_EMAIL_TEMPLATES } from '../app/lib/proposal-email-template-defs';
 import { buildDefaultTechnicalSupportClauses, isTechnicalSupportProposal } from '../app/lib/proposal-technical-clauses';
 import { burnPasswordVerification, hashPasswordScrypt, isScryptPasswordHash, LOGIN_GENERIC_ERROR, verifyStoredPassword } from './password-hash';
 import fs from 'fs';
@@ -4770,11 +4772,12 @@ export class CrmRepository {
       new Date(now.getTime() + slaSpec.resolveHours * 60 * 60 * 1000).toISOString();
 
     const defaultAssigneeMap: Record<string, string> = {
-      INCIDENT: 'NOC N2 - Voz SIP, PABX IP & SD-WAN',
-      BUG: 'NOC N3 - Engenharia Core & Entroncamento E1',
-      BILLING: 'Financeiro & Faturamento Telecom',
-      FEATURE_REQUEST: 'Field Service - RMA & Substituição de Locação',
-      SUPPORT: 'NOC N1 - Triagem & Monitoramento Zabbix',
+      // Filas de 17/12 (pedido do Marcelo).
+      INCIDENT: 'Suporte N2',
+      BUG: 'Suporte N2',
+      BILLING: 'Financeiro Geral',
+      FEATURE_REQUEST: 'Instalação e Configuração',
+      SUPPORT: 'Suporte N1 - RMA',
     };
 
     const category = input.category || 'SUPPORT';
@@ -4783,7 +4786,7 @@ export class CrmRepository {
       id: input.id || `tkt-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       key: nextKey,
       subject: input.subject.trim(),
-      description: (input.description || 'Chamado registrado no STI HUB Desk Service.').trim(),
+      description: (input.description || 'Chamado registrado no Desk Service.').trim(),
       category,
       priority,
       status: input.status || 'OPEN',
@@ -4791,7 +4794,7 @@ export class CrmRepository {
       contactId: input.contactId ?? null,
       companyId: input.companyId ?? null,
       dealId: input.dealId ?? null,
-      assignee: input.assignee || defaultAssigneeMap[category] || 'NOC N1 - Triagem & Monitoramento Zabbix',
+      assignee: input.assignee || defaultAssigneeMap[category] || 'Suporte N1 - RMA',
       contractId: input.contractId ?? null,
       serviceOrderId: input.serviceOrderId ?? null,
       equipmentSerial: input.equipmentSerial ?? null,
@@ -4830,7 +4833,7 @@ export class CrmRepository {
       companyId: ticket.companyId,
       dealId: ticket.dealId,
       metadata: { ticketId: ticket.id, ticketKey: ticket.key, priority: ticket.priority },
-      actor: 'STI HUB Desk Service (NOC Seta Telecom)',
+      actor: 'Desk Service (NOC Seta Telecom)',
     });
 
     this.save();
@@ -8801,6 +8804,7 @@ export class CrmRepository {
     if (!Array.isArray(this.state.emailTemplates)) {
       this.state.emailTemplates = createInitialSeedState().emailTemplates || [];
     }
+    this.seedProposalEmailTemplates();
     if (!Array.isArray(this.state.snippets)) {
       this.state.snippets = createInitialSeedState().snippets || [];
     }
@@ -8981,6 +8985,38 @@ export class CrmRepository {
       return true;
     }
     return false;
+  }
+
+  /**
+   * E-mail de proposta por tipo de orçamento (18/12/2026): grava os 5 modelos padrão em
+   * Modelos de e-mail uma única vez. Se a equipe editar, vale a edição; se excluir, não volta.
+   */
+  private seedProposalEmailTemplates(): void {
+    const seeded = new Set(this.state.seededEmailTemplateIds || []);
+    const list = this.state.emailTemplates!;
+    const now = new Date().toISOString();
+    let changed = false;
+    for (const def of PROPOSAL_EMAIL_TEMPLATES) {
+      if (seeded.has(def.id)) continue;
+      seeded.add(def.id);
+      changed = true;
+      if (list.some((t) => t.id === def.id)) continue;
+      list.push({
+        id: def.id,
+        name: def.name,
+        category: "PROPOSTA",
+        subject: def.subject,
+        body: def.body,
+        createdBy: "Sistema STI-hub",
+        usageCount: 0,
+        createdAt: now,
+        updatedAt: now,
+      });
+    }
+    if (changed) {
+      this.state.seededEmailTemplateIds = [...seeded];
+      this.save();
+    }
   }
 
   listEmailTemplates(): CrmEmailTemplate[] {
@@ -10180,7 +10216,10 @@ export class CrmRepository {
         // homeScreen: um selo mais antigo nunca sobrescreve (nem apaga) a tela definida depois.
         delete patch.homeScreen;
         delete patch.homeScreenUpdatedAt;
+        // Ultimo acesso: um selo antigo nunca volta lastLoginAt para tras (fica o mais recente).
+        const newestLogin = latestLoginAt(existing.lastLoginAt, patch.lastLoginAt as string | null | undefined);
         Object.assign(existing, patch);
+        existing.lastLoginAt = newestLogin;
         applyNewerHomeScreen(existing);
       } else {
         rbac.users.push(patch as unknown as StiHubUserRecord);
