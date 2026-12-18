@@ -241,7 +241,7 @@ describe('compositor de e-mail — permissão, variáveis e UI', () => {
     assert.match(modal, /Modelos/);
     assert.match(modal, /Sequências/);
     assert.match(modal, /Documentos/);
-    assert.match(modal, /Meetings/);
+    assert.match(modal, /Reuniões/);
     assert.match(modal, /Orçamentos/);
     assert.match(modal, /composer-tab-documents/);
     assert.match(modal, /composer-tab-meetings/);

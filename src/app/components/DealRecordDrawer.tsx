@@ -56,7 +56,9 @@ import {
 } from './ActivityWindows';
 import { agendaFromSources, type ActivityAssoc, type AgendaItem, type MoreOptionId } from '../lib/activity-composer';
 import RecordActivityFeed, { requestTaskToggle } from './record-page/RecordActivityFeed';
-import { toActivityItems, type TaskLike } from '../lib/contact-record';
+import { toActivityItems, type ActivityItem, type EmailLike, type TaskLike } from '../lib/contact-record';
+import { DELETE_EMAIL_CONFIRM, draftFromEmailActivity, type EmailDraft } from '../lib/email-activity';
+import { mailboxApi } from './email/mailbox-client';
 import { buildDealAssociationPatch, readAssocIds, type AssociationKind } from '../lib/association-panel';
 import {
   buildPipelineChangePatch,
@@ -353,6 +355,9 @@ export default function DealRecordDrawer({
   const [collapsedCards, setCollapsedCards] = useState<Record<string, boolean>>({});
   const [emailOpen, setEmailOpen] = useState(false);
   const [emailTarget, setEmailTarget] = useState<Contact | null>(null);
+  const [emailDraft, setEmailDraft] = useState<EmailDraft | null>(null);
+  // E-mails da caixa (enviados pelo compositor e sincronizados do Outlook) ligados a este negócio.
+  const [dealEmails, setDealEmails] = useState<EmailLike[]>([]);
   const [showAllAbout, setShowAllAbout] = useState(false);
   const [viewAllKind, setViewAllKind] = useState<
     'contacts' | 'companies' | 'tickets' | 'deals' | 'proposals' | 'contracts' | 'payments' | null
@@ -443,7 +448,39 @@ export default function DealRecordDrawer({
     void loadDealTasks();
   }, [loadDealTasks, timeline]);
 
-  const activityItems = useMemo(() => toActivityItems({ timeline, tasks: dealTasks }), [timeline, dealTasks]);
+  const loadDealEmails = React.useCallback(async () => {
+    const r = await mailboxApi<EmailLike[]>(`/timeline?dealId=${encodeURIComponent(deal.id)}`);
+    setDealEmails(r.ok && Array.isArray(r.data) ? r.data : []);
+  }, [deal.id]);
+  useEffect(() => {
+    void loadDealEmails();
+  }, [loadDealEmails, timeline]);
+
+  const activityItems = useMemo(() => toActivityItems({ timeline, tasks: dealTasks, emails: dealEmails }), [timeline, dealTasks, dealEmails]);
+
+  const emailActions = {
+    onReply: canSendEmail
+      ? (it: ActivityItem) => {
+          setEmailTarget(null);
+          setEmailDraft(draftFromEmailActivity(it, 'reply'));
+          setEmailOpen(true);
+        }
+      : undefined,
+    onForward: canSendEmail
+      ? (it: ActivityItem) => {
+          setEmailTarget(null);
+          setEmailDraft(draftFromEmailActivity(it, 'forward'));
+          setEmailOpen(true);
+        }
+      : undefined,
+    onDelete: async (it: ActivityItem) => {
+      const id = it.email?.messageId;
+      if (!id || !window.confirm(DELETE_EMAIL_CONFIRM)) return;
+      const r = await mailboxApi(`/messages/${encodeURIComponent(id)}`, { method: 'DELETE' });
+      onShowToast?.(r.ok ? 'E-mail excluído da linha do tempo.' : r.error || 'Não foi possível excluir o e-mail.');
+      if (r.ok) await loadDealEmails();
+    },
+  };
 
   const toggleTask = async (taskId: string, done: boolean) => {
     const r = await requestTaskToggle(fetch, taskId, done);
@@ -738,6 +775,7 @@ export default function DealRecordDrawer({
 
   const openComposer = (contact?: Contact | null) => {
     if (!canSendEmail) return;
+    setEmailDraft(null);
     setEmailTarget(contact || null);
     setEmailOpen(true);
     setCenterTab('ACTIVITIES');
@@ -1556,21 +1594,25 @@ export default function DealRecordDrawer({
                     items={activityItems}
                     testIdPrefix="deal"
                     onToggleTask={toggleTask}
+                    emailActions={emailActions}
                     toolbar={
-                      <div className="flex justify-end gap-3">
+                      <div className="flex justify-end gap-2">
                         <button
                           type="button"
                           onClick={() => openActivity('LOG', 'EMAIL')}
-                          className="text-[11px] font-semibold text-slate-500 hover:text-slate-800 cursor-pointer"
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border border-slate-300 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
                         >
-                          Registrar e-mail
+                          Registrar um e-mail
                         </button>
                         <button
                           type="button"
-                          onClick={() => setEmailOpen(true)}
-                          className="text-[11px] font-semibold text-accent hover:underline cursor-pointer"
+                          onClick={() => { setEmailDraft(null); setEmailOpen(true); }}
+                          disabled={!canSendEmail}
+                          title={canSendEmail ? undefined : 'Seu perfil não tem permissão para enviar e-mails.'}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border border-slate-300 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                          data-testid="deal-create-email"
                         >
-                          Enviar por e-mail
+                          Criar um e-mail
                         </button>
                       </div>
                     }
@@ -1940,6 +1982,7 @@ export default function DealRecordDrawer({
       </div>
       {emailOpen && (
         <CrmEmailComposerModal
+          key={emailDraft ? `${emailDraft.subject}:${emailDraft.bodyHtml.length}` : 'novo'}
           record={{ dealId: deal.id, contactId: deal.contactId, companyId: deal.companyId }}
           recordKind="deal"
           defaultTo={contactEmailForRead((emailTarget || deal.contact)?.email)}
@@ -1960,8 +2003,14 @@ export default function DealRecordDrawer({
           deal={{ id: deal.id, title: deal.title, value: deal.value }}
           associatedContacts={associatedContacts}
           canSendEmail={canSendEmail}
-          onClose={() => { setEmailOpen(false); setEmailTarget(null); }}
-          onSent={(result) => { if (!result?.fallback) { setEmailOpen(false); setEmailTarget(null); } }}
+          initialSubject={emailDraft?.subject}
+          initialBodyHtml={emailDraft?.bodyHtml}
+          initialTo={emailDraft?.to ?? undefined}
+          onClose={() => { setEmailOpen(false); setEmailTarget(null); setEmailDraft(null); }}
+          onSent={(result) => {
+            void loadDealEmails();
+            if (!result?.fallback) { setEmailOpen(false); setEmailTarget(null); setEmailDraft(null); }
+          }}
         />
       )}
       {assocPicker && (

@@ -10,6 +10,9 @@ import React, { useMemo, useState } from 'react';
 import { Check, Search } from 'lucide-react';
 import { ACTIVITY_TABS, activityTypeLabel, buildActivityTimeline, type ActivityDateRange, type ActivityItem, type ActivityTab } from '../../lib/contact-record';
 import { formatDateTimeBR } from '../ui-helpers';
+import EmailActivityCard, { type EmailActivityActions } from './EmailActivityCard';
+
+export type { EmailActivityActions } from './EmailActivityCard';
 
 /** Marca (true) ou desmarca (false) a tarefa como concluída. Erros já devem ter virado aviso. */
 export type ToggleTaskHandler = (taskId: string, done: boolean) => Promise<void>;
@@ -77,12 +80,15 @@ export function RecordActivityItemCard({
   collapsed = false,
   testIdPrefix,
   onToggleTask,
+  emailActions,
 }: {
   it: ActivityItem;
   collapsed?: boolean;
   testIdPrefix: string;
   onToggleTask?: ToggleTaskHandler;
+  emailActions?: EmailActivityActions;
 }) {
+  if (it.email) return <EmailActivityCard it={it} collapsed={collapsed} testIdPrefix={testIdPrefix} actions={emailActions} />;
   const check = it.taskId && onToggleTask ? <TaskCheck it={it} onToggleTask={onToggleTask} testIdPrefix={testIdPrefix} /> : null;
   return (
     <div className={`rounded-lg border bg-white p-3 ${it.overdue ? 'border-rose-200' : 'border-slate-200'}`} data-testid={`${testIdPrefix}-activity-item`} data-kind={it.kind}>
@@ -112,16 +118,18 @@ export function RecordRecentActivities({
   limit = 3,
   testIdPrefix,
   onToggleTask,
+  emailActions,
 }: {
   items: ActivityItem[];
   now?: Date;
   limit?: number;
   testIdPrefix: string;
   onToggleTask?: ToggleTaskHandler;
+  emailActions?: EmailActivityActions;
 }) {
   const recent = useMemo(() => buildActivityTimeline(items, { now }).groups.flatMap((g) => g.items).slice(0, limit), [items, now, limit]);
   if (!items.length) return <p className="text-xs font-semibold text-slate-500">Nenhuma atividade registrada.</p>;
-  return <>{recent.map((it) => <RecordActivityItemCard key={it.id} it={it} testIdPrefix={testIdPrefix} onToggleTask={onToggleTask} />)}</>;
+  return <>{recent.map((it) => <RecordActivityItemCard key={it.id} it={it} testIdPrefix={testIdPrefix} onToggleTask={onToggleTask} emailActions={emailActions} />)}</>;
 }
 
 export default function RecordActivityFeed({
@@ -130,11 +138,14 @@ export default function RecordActivityFeed({
   testIdPrefix,
   onToggleTask,
   toolbar,
+  emailActions,
 }: {
   items: ActivityItem[];
   now?: Date;
   testIdPrefix: string;
   onToggleTask?: ToggleTaskHandler;
+  /** Responder / Encaminhar / Excluir nos cartões de e-mail. */
+  emailActions?: EmailActivityActions;
   /** Ações extras abaixo dos filtros (ex.: Registrar e-mail no negócio). */
   toolbar?: React.ReactNode;
 }) {
@@ -147,7 +158,7 @@ export default function RecordActivityFeed({
     () => buildActivityTimeline(items, { tab: activityTab, type: activityType, search: activitySearch, range: activityRange, now }),
     [items, activityTab, activityType, activitySearch, activityRange, now]
   );
-  const renderItem = (it: ActivityItem) => <RecordActivityItemCard key={it.id} it={it} collapsed={collapsed} testIdPrefix={testIdPrefix} onToggleTask={onToggleTask} />;
+  const renderItem = (it: ActivityItem) => <RecordActivityItemCard key={it.id} it={it} collapsed={collapsed} testIdPrefix={testIdPrefix} onToggleTask={onToggleTask} emailActions={emailActions} />;
 
   return (
     <div className="p-3 space-y-3" data-testid={`${testIdPrefix}-record-activities`}>

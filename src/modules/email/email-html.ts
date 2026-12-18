@@ -55,6 +55,19 @@ export function decodeHtmlEntities(s: string): string {
   });
 }
 
+/**
+ * Texto entre tags: o HTML do editor (innerHTML) já vem com "&amp;", "&lt;" etc. Decodifica as
+ * entidades conhecidas antes de escapar de novo, para "P&D" não virar "P&amp;amp;D" no envio.
+ * Entidade desconhecida fica como texto literal (e é escapada).
+ */
+function escapeTextSegment(s: string): string {
+  const decoded = String(s ?? '').replace(/&(#x[0-9a-fA-F]+|#\d+|[a-zA-Z][a-zA-Z0-9]+);/g, (whole, e: string) => {
+    if (e[0] !== '#' && !Object.prototype.hasOwnProperty.call(NAMED_ENTITIES, e)) return whole;
+    return decodeHtmlEntities(whole);
+  });
+  return escapeHtml(decoded);
+}
+
 function stripControls(s: string): string {
   return s.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]/g, '');
 }
@@ -278,13 +291,13 @@ export function sanitizeEmailHtml(input: string, opts?: SanitizeEmailHtmlOptions
   while (i < raw.length && out.length < EMAIL_HTML_MAX_OUTPUT) {
     const lt = raw.indexOf('<', i);
     if (lt === -1) {
-      out += escapeHtml(raw.slice(i));
+      out += escapeTextSegment(raw.slice(i));
       break;
     }
-    if (lt > i) out += escapeHtml(raw.slice(i, lt));
+    if (lt > i) out += escapeTextSegment(raw.slice(i, lt));
     const mk = nextMarkup(raw, lt);
     if (!mk) {
-      out += escapeHtml(raw.slice(lt));
+      out += escapeTextSegment(raw.slice(lt));
       break;
     }
     if (mk.comment) {
