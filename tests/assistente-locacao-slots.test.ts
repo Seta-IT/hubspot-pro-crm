@@ -150,9 +150,14 @@ describe('t195u — conversa da MK Jacuípe (locação) reproduzida exatamente',
     assert.equal(c.fluxo?.indice, 'IGP-M');
     assert.equal(c.fluxo?.forma, 'boleto');
 
-    // 5) Escolhe a unidade (número da lista): cartão de confirmação completo.
-    const r5 = await c.diz('1');
+    // 5) Escolhe a unidade (número da lista): antes do cartão, confirma frete e prazo de entrega.
+    const r5a = await c.diz('1');
+    assert.equal(r5a.tipo, 'texto', JSON.stringify(r5a));
+    assert.match(r5a.texto, /Antes de montar o rascunho, confirme:\n1\. Valor do frete.*\n2\. Prazo de entrega/);
+    // 6) "ok" mantém o padrão: cartão de confirmação completo.
+    const r5 = await c.diz('ok');
     confereCartaoMk(r5);
+    assert.ok(r5.proposta.linhas.includes('Frete: a definir (confirmado)'));
     assert.equal(d.llm.calls, 0, 'nada vai ao modelo');
     semFaturas(calls);
     assert.ok(!calls.some((x) => x.method === 'POST'), 'nada gravado antes do Confirmar');
@@ -178,8 +183,13 @@ describe('t195u — conversa da MK Jacuípe (locação) reproduzida exatamente',
     const { api, calls } = fakeApi([MK_MATRIZ, MK_MANAUS, JACUZZI]);
     const d = deps(api);
     const c = conversa(d);
-    const r1 = await c.diz(PEDIDO);
+    const r0 = await c.diz(PEDIDO);
+    assert.equal(r0.tipo, 'texto');
+    assert.match(r0.texto, /Antes de montar o rascunho, confirme/);
+    const r1 = await c.diz('frete incluso, entrega em 5 dias úteis');
     confereCartaoMk(r1, 'Boleto', 'IPCA');
+    assert.ok(r1.proposta.linhas.includes('Frete: incluso (sem cobrança à parte)'));
+    assert.ok(r1.proposta.linhas.includes('Prazo de entrega: 5 dias úteis após o aceite'), r1.proposta.linhas.join('\n'));
     assert.ok(r1.proposta.linhas.some((l: string) => /IPCA \(padrão\)/.test(l)));
     confereCartaoMk(await c.diz('IGP-M'), 'Boleto', 'IGP-M');
     confereCartaoMk(await c.diz('pix'), 'Pix', 'IGP-M');
@@ -214,8 +224,13 @@ describe('t195u — conversa da MK Jacuípe (locação) reproduzida exatamente',
       { papel: 'assistente', texto: 'Forma de pagamento: Boleto, Pix ou Ted / Transferência? (padrão boleto)' },
     ];
     const c = conversa(d, { mensagens: historico, fluxo: null });
-    const r = await c.diz('boleto');
+    const r0 = await c.diz('boleto');
+    assert.equal(r0.tipo, 'texto', JSON.stringify(r0));
+    assert.match(r0.texto, /Antes de montar o rascunho, confirme/);
+    const r = await c.diz('1 frete 120\n2 a combinar');
     confereCartaoMk(r, 'Boleto', 'IGP-M');
+    assert.ok(r.proposta.linhas.some((l: string) => /^Frete: R\$\s?120,00$/.test(l)));
+    assert.ok(r.proposta.linhas.includes('Prazo de entrega: conforme disponibilidade (confirmado)'));
     assert.equal(d.llm.calls, 0);
     semFaturas(calls);
   });
@@ -231,7 +246,11 @@ describe('t195u — conversa da MK Jacuípe (locação) reproduzida exatamente',
     const c2 = conversa(d, { mensagens: c1.mensagens, fluxo: salvo });
     const r = await c2.diz('pix');
     assert.equal(r.tipo, 'escolha_cliente');
-    const fim = await c2.diz('Escolhida', { tipo: 'cliente', indice: 0 });
+    const entrega = await c2.diz('Escolhida', { tipo: 'cliente', indice: 0 });
+    assert.match(entrega.texto, /Antes de montar o rascunho, confirme/);
+    const salvo2 = JSON.parse(JSON.stringify(c2.fluxo));
+    const c3 = conversa(d, { mensagens: c2.mensagens, fluxo: salvo2 });
+    const fim = await c3.diz('ok');
     confereCartaoMk(fim, 'Pix', 'IGP-M');
     assert.equal(d.llm.calls, 0);
   });

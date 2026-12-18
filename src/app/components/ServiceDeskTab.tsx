@@ -68,6 +68,7 @@ import { displayTicketCommentBody, displayTicketCompanyCnpj, displayTicketDescri
 /** E1: tamanho da pagina das listas de chamados na tela. */
 const TICKET_LIST_PAGE_SIZE = 50;
 import ClientEmailComposerModal, { ClientEmailInitialPayload } from './ClientEmailComposerModal';
+import SentEmailAttachmentsList from './email/SentEmailAttachmentsList';
 import DataHealthTab from './DataHealthTab';
 import ServiceDeskTrashDialog from './ServiceDeskTrashDialog';
 import {
@@ -394,6 +395,8 @@ export default function ServiceDeskTab({
   };
   const [ticketDetail, setTicketDetail] = useState<EnrichedServiceTicket | null>(null);
   const [ticketActionError, setTicketActionError] = useState<string | null>(null);
+  // 17/12 (Marcelo): "Excluir" no seletor de status do card/lista. Vai para a lixeira (restaurável).
+  const [listTrashError, setListTrashError] = useState<string | null>(null);
   const [deletingTicket, setDeletingTicket] = useState(false);
 
   useEffect(() => {
@@ -422,6 +425,8 @@ export default function ServiceDeskTab({
   // Create Ticket Modal
   const [showNewModal, setShowNewModal] = useState(false);
   const [emailModalPayload, setEmailModalPayload] = useState<ClientEmailInitialPayload | null>(null);
+  /** Sobe a cada e-mail enviado do chamado, para recarregar os arquivos anexados. */
+  const [sentEmailCount, setSentEmailCount] = useState(0);
   const [newSubject, setNewSubject] = useState('');
   const [newDesc, setNewDesc] = useState('');
   const [newCategory, setNewCategory] = useState<TicketCategory>('INCIDENT');
@@ -843,6 +848,25 @@ export default function ServiceDeskTab({
       );
     } finally {
       setDeletingTicket(false);
+    }
+  };
+
+  const TRASH_OPTION = '__TRASH__';
+  const handleStatusSelect = async (t: { id: string; key: string }, value: string) => {
+    if (value !== TRASH_OPTION) {
+      onUpdateTicket(t.id, { status: value as TicketStatus });
+      return;
+    }
+    if (!onDeleteTicket) return;
+    const reason = window.prompt(ticketTrashConfirmText(t.key), '');
+    if (reason === null) return;
+    setListTrashError(null);
+    try {
+      await onDeleteTicket(t.id, reason.trim() || undefined);
+    } catch (err) {
+      setListTrashError(
+        err instanceof Error && err.message ? err.message : 'Não foi possível enviar o chamado para a lixeira.'
+      );
     }
   };
 
@@ -1352,6 +1376,12 @@ export default function ServiceDeskTab({
 
       {chamadosMacroTab !== 'DATA_HEALTH_CHAMADOS' && (
         <div className="space-y-6">
+      {listTrashError && (
+        <div role="alert" className="flex items-center justify-between gap-3 px-4 py-2.5 rounded-xl border border-rose-200 bg-rose-50 text-xs text-rose-700">
+          <span>{listTrashError}</span>
+          <button type="button" onClick={() => setListTrashError(null)} className="font-semibold cursor-pointer">Fechar</button>
+        </div>
+      )}
       {/* STI-HUB SERVICE MANAGEMENT KPI FLASHCARDS (CLICÁVEIS) */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
         <div className="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm">
@@ -1666,7 +1696,7 @@ export default function ServiceDeskTab({
                                   onClick={(e) => e.stopPropagation()}
                                   onChange={(e) => {
                                     e.stopPropagation();
-                                    onUpdateTicket(t.id, { status: e.target.value as TicketStatus });
+                                    void handleStatusSelect(t, e.target.value);
                                   }}
                                   className="px-1.5 py-0.5 rounded border border-slate-200 bg-slate-50 text-[10px] text-slate-700"
                                 >
@@ -1674,6 +1704,7 @@ export default function ServiceDeskTab({
                                   <option value="IN_PROGRESS">Atendimento</option>
                                   <option value="WAITING_CUSTOMER">Aguardando</option>
                                   <option value="RESOLVED">Resolvido</option>
+                                  {onDeleteTicket && <option value={TRASH_OPTION}>Excluir (lixeira)</option>}
                                 </select>
                               </div>
                             </div>
@@ -1744,15 +1775,14 @@ export default function ServiceDeskTab({
                         <td className="py-3 px-3" onClick={(e) => e.stopPropagation()}>
                           <select
                             value={t.status}
-                            onChange={(e) =>
-                              onUpdateTicket(t.id, { status: e.target.value as TicketStatus })
-                            }
+                            onChange={(e) => void handleStatusSelect(t, e.target.value)}
                             className="px-2 py-1 rounded border border-slate-300 bg-white text-[11px] text-slate-800"
                           >
                             <option value="OPEN">Aberto</option>
                             <option value="IN_PROGRESS">Em atendimento</option>
                             <option value="WAITING_CUSTOMER">Aguardando cliente</option>
                             <option value="RESOLVED">Resolvido</option>
+                            {onDeleteTicket && <option value={TRASH_OPTION}>Excluir (lixeira)</option>}
                           </select>
                         </td>
                         <td className="py-3 px-3 text-right" onClick={(e) => e.stopPropagation()}>
@@ -2298,6 +2328,8 @@ export default function ServiceDeskTab({
                 <p className="text-xs font-semibold text-slate-500">Nenhuma mensagem neste chamado ainda.</p>
               )}
 
+              <SentEmailAttachmentsList linkKey="ticketId" linkId={activeTicket.id} refreshKey={sentEmailCount} />
+
               {ticketThread.map((c) => (
                 <div
                   key={c.id}
@@ -2419,6 +2451,7 @@ export default function ServiceDeskTab({
         <ClientEmailComposerModal
           payload={emailModalPayload}
           onClose={() => setEmailModalPayload(null)}
+          onSentSuccess={() => setSentEmailCount((n) => n + 1)}
         />
       )}
 

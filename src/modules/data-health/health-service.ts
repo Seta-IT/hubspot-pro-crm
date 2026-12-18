@@ -4,6 +4,7 @@ import {
   companyFieldChanges,
   countMoved,
   orientCompanyMerge,
+  orientManualCompanyMerge,
   repointCompanyReferences,
   scoreCompanyPair,
 } from '../crm-base/company-unification';
@@ -492,6 +493,14 @@ export class DataHealthService {
       origin?: CrmCompanyMergeOrigin;
       /** Nota da sugestão (recalculada no servidor quando ausente). */
       suggestion?: CrmCompanyMergeSuggestionNote | null;
+      /**
+       * Mescla MANUAL "de/para" escolhida no modal do orçamento (ERP): fica o registro que o usuário
+       * escolheu (primaryId), sem reorientar para a ligada ao ERP. CNPJs diferentes só com
+       * confirmDifferentCnpj. Nunca usado por Auto-Clean, Data Health nem pelo MERGE comum.
+       */
+      manualSelection?: boolean;
+      /** Confirmação explícita de CNPJs diferentes (só vale com manualSelection). */
+      confirmDifferentCnpj?: boolean;
     }
   ): MergeExecutionResult {
     const result = this.mergeRecordsInternal(repo, params);
@@ -573,6 +582,14 @@ export class DataHealthService {
       source?: CrmRecordAuditEntry['source'];
       origin?: CrmCompanyMergeOrigin;
       suggestion?: CrmCompanyMergeSuggestionNote | null;
+      /**
+       * Mescla MANUAL "de/para" escolhida no modal do orçamento (ERP): fica o registro que o usuário
+       * escolheu (primaryId), sem reorientar para a ligada ao ERP. CNPJs diferentes só com
+       * confirmDifferentCnpj. Nunca usado por Auto-Clean, Data Health nem pelo MERGE comum.
+       */
+      manualSelection?: boolean;
+      /** Confirmação explícita de CNPJs diferentes (só vale com manualSelection). */
+      confirmDifferentCnpj?: boolean;
     }
   ): MergeExecutionResult {
     const state = repo.getState();
@@ -705,7 +722,13 @@ export class DataHealthService {
     }
     // Decisão 15/12 (2): fica sempre a empresa ligada ao ERP; Seta, CNPJs distintos e dois
     // clientes diferentes do ERP são bloqueados. A mensagem de CNPJ mantém o "Bloqueio Fiscal".
-    const oriented = orientCompanyMerge(requestedPrimary, requestedDuplicate);
+    let oriented: ReturnType<typeof orientCompanyMerge>;
+    if (params.manualSelection) {
+      // Modal do orçamento (Marcéllo 16/12): "Eu escolho o que juntar, o sistema somente sugere".
+      oriented = orientManualCompanyMerge(requestedPrimary, requestedDuplicate, Boolean(params.confirmDifferentCnpj));
+    } else {
+      oriented = orientCompanyMerge(requestedPrimary, requestedDuplicate);
+    }
     if (!oriented.ok) {
       if (oriented.block.code === 'CONFLICTING_CNPJ_MERGE_BLOCKED') {
         throw new Error(
@@ -716,13 +739,21 @@ export class DataHealthService {
     }
     const primaryComp = oriented.keep;
     const duplicateComp = oriented.merge;
-    if (haveConflictingCnpjs(primaryComp.cnpj, duplicateComp.cnpj)) {
+    if (
+      haveConflictingCnpjs(primaryComp.cnpj, duplicateComp.cnpj) &&
+      !(params.manualSelection && params.confirmDifferentCnpj)
+    ) {
       throw new Error(
         `Bloqueio Fiscal: Empresas com CNPJs diferentes (${primaryComp.cnpj} vs ${duplicateComp.cnpj}) não podem ser unificadas (cada CNPJ possui personalidade jurídica e faturamento próprios).`
       );
     }
     const missingCnpjBlock = getCompanyMergeBlock(primaryComp.cnpj, duplicateComp.cnpj);
-    if (missingCnpjBlock && !params.confirmMissingCnpj) {
+    // Mescla manual de/para: a escolha no modal já é a confirmação explícita (inclusive sem CNPJ).
+    if (
+      missingCnpjBlock &&
+      !params.confirmMissingCnpj &&
+      !(params.manualSelection && missingCnpjBlock.code === 'MISSING_CNPJ_MERGE_BLOCKED')
+    ) {
       // Sem CNPJ em algum lado: merge só MANUAL e com confirmação explícita (confirmMissingCnpj)
       throw new Error(missingCnpjBlock.reason);
     }
@@ -797,6 +828,18 @@ export class DataHealthService {
       baseAfter: getCompanyBase(updatedCompany),
       movedCounts,
       suggestion,
+      ...(params.manualSelection
+        ? {
+            manualSelection: true,
+            sourceCnpjs: [
+              { companyId: primaryComp.id, cnpj: primaryComp.cnpj || null },
+              { companyId: duplicateComp.id, cnpj: duplicateComp.cnpj || null },
+            ],
+            differentCnpjs: haveConflictingCnpjs(primaryComp.cnpj, duplicateComp.cnpj),
+            confirmDifferentCnpj: Boolean(params.confirmDifferentCnpj),
+            resultCnpj: updatedCompany.cnpj || null,
+          }
+        : {}),
       changes: companyFieldChanges(keptBefore, updatedCompany),
     };
 

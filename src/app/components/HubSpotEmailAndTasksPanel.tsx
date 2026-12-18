@@ -984,7 +984,7 @@ export function HubSpotRecordTasksSection({
         <div className="flex items-center gap-2">
           <CheckSquare className="w-4 h-4 text-[#0091ae]" />
           <h4 className="text-xs font-semibold uppercase tracking-wider text-[#33475b]">
-            Tarefas &amp; Follow-ups STI HUB CRM ({openTasks.length} abertas • {completedTasks.length} concluídas)
+            Tarefas ({openTasks.length} abertas • {completedTasks.length} concluídas)
           </h4>
         </div>
         <button

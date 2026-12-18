@@ -51,9 +51,8 @@ import {
   enrichmentFeedbackMessage,
   mergeContactDetailWithListed,
   toActivityItems,
-  type ActivityItem,
-} from '../../lib/contact-record';
-import RecordActivityFeed, { RecordRecentActivities } from '../record-page/RecordActivityFeed';
+  type ActivityItem, type HubSpotHistoryLike } from '../../lib/contact-record';
+import RecordActivityFeed, { RecordRecentActivities, requestTaskToggle } from '../record-page/RecordActivityFeed';
 import { getBuyingRoleBadge, getLifecycleBadge } from '../ui-helpers';
 import {
   ContactAbmEditForm,
@@ -193,6 +192,19 @@ export default function ContactRecordPage(props: ContactRecordPageProps) {
     const r = await mailboxApi<TimelineEmailView[]>(`/timeline?contactId=${encodeURIComponent(contactId)}`);
     if (r.ok) setEmails(r.data || []);
   }, [contactId]);
+  const [hubspotHistory, setHubspotHistory] = useState<HubSpotHistoryLike[]>([]);
+  const loadHubspotHistory = useCallback(async () => {
+    try {
+      const r = await fetch(`/api/hubspot-history?contactId=${encodeURIComponent(contactId)}`, { cache: 'no-store' });
+      const j = r.ok ? await r.json() : null;
+      setHubspotHistory(Array.isArray(j?.data) ? j.data : []);
+    } catch {
+      setHubspotHistory([]);
+    }
+  }, [contactId]);
+  useEffect(() => {
+    void loadHubspotHistory();
+  }, [loadHubspotHistory]);
 
   useEffect(() => {
     if (initialData) return;
@@ -228,8 +240,8 @@ export default function ContactRecordPage(props: ContactRecordPageProps) {
   }, [load, listed]);
 
   const activityItems: ActivityItem[] = useMemo(
-    () => (data ? toActivityItems({ timeline: data.timeline, tasks: data.tasks, emails, now }) : []),
-    [data, emails, now]
+    () => (data ? toActivityItems({ timeline: data.timeline, tasks: data.tasks, emails, history: hubspotHistory, now }) : []),
+    [data, emails, now, hubspotHistory]
   );
 
   if (load.state === 'loading') {
@@ -306,6 +318,17 @@ export default function ContactRecordPage(props: ContactRecordPageProps) {
   const createTask = async (payload: TaskPayload) => {
     await postJson('/api/tasks', { ...payload, contactId: payload.contactId || data.id }, 'Não foi possível criar a tarefa.');
     onShowToast?.('Tarefa criada.');
+    await reload();
+  };
+
+  const toggleTask = async (taskId: string, done: boolean) => {
+    if (!f) return;
+    const r = await requestTaskToggle(f, taskId, done);
+    if (!r.ok) {
+      onShowToast?.(r.error);
+      throw new Error(r.error);
+    }
+    onShowToast?.(done ? 'Tarefa concluída.' : 'Tarefa reaberta.');
     await reload();
   };
 
@@ -587,7 +610,7 @@ export default function ContactRecordPage(props: ContactRecordPageProps) {
                       Ver todas
                     </button>
                   </div>
-                  <RecordRecentActivities items={activityItems} now={now} testIdPrefix="contact" />
+                  <RecordRecentActivities items={activityItems} now={now} testIdPrefix="contact" onToggleTask={toggleTask} />
                 </div>
                 <HubSpotRecordTasksSection
                   contactId={data.id}
@@ -599,7 +622,7 @@ export default function ContactRecordPage(props: ContactRecordPageProps) {
                 <CrmRecordAuditHistory entityType="CONTACT" entityId={data.id} refreshKey={data} />
               </div>
             ) : centerTab === 'ACTIVITIES' ? (
-              <RecordActivityFeed items={activityItems} now={now} testIdPrefix="contact" />
+              <RecordActivityFeed items={activityItems} now={now} testIdPrefix="contact" onToggleTask={toggleTask} />
             ) : (
               <div className="p-4 space-y-3 text-xs" data-testid="contact-record-intelligence">
                 <p className="font-semibold text-slate-700">Inteligência do contato</p>

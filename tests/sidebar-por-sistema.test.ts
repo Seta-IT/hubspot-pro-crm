@@ -6,7 +6,8 @@ import { join } from 'node:path';
 
 const page = readFileSync(join(process.cwd(), 'src/app/page.tsx'), 'utf8');
 
-const CRM_SHELL = 'rounded-lg overflow-hidden border border-slate-300 shadow-md bg-[#f3f5f8]';
+// 17/12: moldura mais leve (borda clara, sem sombra) e marcada com data-crm-workspace.
+const CRM_SHELL = 'data-crm-workspace className="rounded-lg overflow-hidden border border-[#e5e8ed] bg-[#f5f8fa]';
 
 describe('Barra lateral por sistema (t236u/t237u)', () => {
   it('o casco com CrmSidebar só aparece no CRM (isCrmActive), não no ERP nem em Chamados', () => {

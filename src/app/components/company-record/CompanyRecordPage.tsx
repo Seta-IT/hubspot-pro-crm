@@ -46,12 +46,12 @@ import {
   type TimelinePayload,
 } from '../ActivityWindows';
 import { InlinePhoneField } from '../contact-record/ContactRecordSections';
-import RecordActivityFeed, { RecordRecentActivities } from '../record-page/RecordActivityFeed';
+import RecordActivityFeed, { RecordRecentActivities, requestTaskToggle } from '../record-page/RecordActivityFeed';
 import RecordAskAiBar, { askAssistant } from '../record-page/RecordAskAiBar';
 import { agendaFromSources, type AgendaItem, type MoreOptionId } from '../../lib/activity-composer';
 import { buildDealAssociationPatch, type AssociationKind } from '../../lib/association-panel';
 import { companyDomainHref } from '../../lib/assoc-record-card';
-import { contactEmailList, enrichmentFeedbackMessage, toActivityItems, type ActivityItem } from '../../lib/contact-record';
+import { contactEmailList, enrichmentFeedbackMessage, toActivityItems, type ActivityItem, type HubSpotHistoryLike } from '../../lib/contact-record';
 import {
   buildCompanyContactAssociationPatch,
   companyAddress,
@@ -207,6 +207,19 @@ export default function CompanyRecordPage(props: CompanyRecordPageProps) {
     const r = await mailboxApi<TimelineEmailView[]>(`/timeline?companyId=${encodeURIComponent(companyId)}`);
     if (r.ok) setEmails(r.data || []);
   }, [companyId]);
+  const [hubspotHistory, setHubspotHistory] = useState<HubSpotHistoryLike[]>([]);
+  const loadHubspotHistory = useCallback(async () => {
+    try {
+      const r = await fetch(`/api/hubspot-history?companyId=${encodeURIComponent(companyId)}`, { cache: 'no-store' });
+      const j = r.ok ? await r.json() : null;
+      setHubspotHistory(Array.isArray(j?.data) ? j.data : []);
+    } catch {
+      setHubspotHistory([]);
+    }
+  }, [companyId]);
+  useEffect(() => {
+    void loadHubspotHistory();
+  }, [loadHubspotHistory]);
 
   useEffect(() => {
     if (initialData) return;
@@ -237,8 +250,8 @@ export default function CompanyRecordPage(props: CompanyRecordPageProps) {
 
   const data = load.state === 'ready' ? load.data : null;
   const activityItems: ActivityItem[] = useMemo(
-    () => (data ? toActivityItems({ timeline: data.timeline || [], tasks: data.tasks || [], emails, now }) : []),
-    [data, emails, now]
+    () => (data ? toActivityItems({ timeline: data.timeline || [], tasks: data.tasks || [], emails, history: hubspotHistory, now }) : []),
+    [data, emails, now, hubspotHistory]
   );
 
   if (load.state === 'loading') {
@@ -321,6 +334,17 @@ export default function CompanyRecordPage(props: CompanyRecordPageProps) {
   const createTask = async (payload: TaskPayload) => {
     await postJson('/api/tasks', { ...payload, companyId: payload.companyId || data.id }, 'Não foi possível criar a tarefa.');
     onShowToast?.('Tarefa criada.');
+    await reload();
+  };
+
+  const toggleTask = async (taskId: string, done: boolean) => {
+    if (!f) return;
+    const r = await requestTaskToggle(f, taskId, done);
+    if (!r.ok) {
+      onShowToast?.(r.error);
+      throw new Error(r.error);
+    }
+    onShowToast?.(done ? 'Tarefa concluída.' : 'Tarefa reaberta.');
     await reload();
   };
 
@@ -675,7 +699,7 @@ export default function CompanyRecordPage(props: CompanyRecordPageProps) {
                       Ver todas
                     </button>
                   </div>
-                  <RecordRecentActivities items={activityItems} now={now} testIdPrefix="company" />
+                  <RecordRecentActivities items={activityItems} now={now} testIdPrefix="company" onToggleTask={toggleTask} />
                 </div>
                 <HubSpotRecordTasksSection
                   companyId={data.id}
@@ -687,7 +711,7 @@ export default function CompanyRecordPage(props: CompanyRecordPageProps) {
                 <CrmRecordAuditHistory entityType="COMPANY" entityId={data.id} refreshKey={data} />
               </div>
             ) : centerTab === 'ACTIVITIES' ? (
-              <RecordActivityFeed items={activityItems} now={now} testIdPrefix="company" />
+              <RecordActivityFeed items={activityItems} now={now} testIdPrefix="company" onToggleTask={toggleTask} />
             ) : (
               <div className="p-4 space-y-3 text-xs" data-testid="company-record-intelligence">
                 <p className="font-semibold text-slate-700">Inteligência da empresa</p>

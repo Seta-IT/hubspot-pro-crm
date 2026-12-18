@@ -207,6 +207,64 @@ export async function handleIamIntegrationKeys(req: IntegrationHttpRequest, deps
     return json(200, { data: rec });
   }
 
+  // Aplicativos conectados por OAuth (Claude, ChatGPT, Cursor...): lista as concessoes ativas
+  // (cliente + usuario) e permite desconectar, revogando todos os tokens daquela concessao.
+  const ca = /^\/api\/iam\/integration-keys\/connected-apps(?:\/([A-Za-z0-9._:-]{1,120})\/([A-Za-z0-9._@-]{1,120})\/revoke)?$/.exec(path);
+  if (ca) {
+    const [, revokeClientId, revokeUserId] = ca;
+    if (revokeClientId && revokeUserId) {
+      if (method !== 'POST') return problem(405, 'METHOD_NOT_ALLOWED', 'Use POST.', {}, { Allow: 'POST' });
+      const n = await store.revokeTokensForGrant(revokeClientId, revokeUserId, deps.now().toISOString());
+      await log(n > 0 ? 200 : 404, 'iam.connected_apps.revoke', null, n > 0 ? null : 'NOT_FOUND', {
+        targetUserId: revokeUserId,
+        details: { clientId: revokeClientId, revokedTokens: n },
+      });
+      return n > 0
+        ? json(200, { data: { clientId: revokeClientId, userId: revokeUserId, revokedTokens: n } })
+        : problem(404, 'NOT_FOUND', 'Conexao inexistente ou ja desconectada.');
+    }
+    if (method !== 'GET') return problem(405, 'METHOD_NOT_ALLOWED', 'Use GET.', {}, { Allow: 'GET' });
+    const tokens = await store.listActiveOAuthTokens(deps.now().toISOString());
+    const grants = new Map<string, { clientId: string; userId: string; scope: string; portfolioScope: string; connectedAt: string; lastActivityAt: string; activeTokens: number }>();
+    for (const t of tokens) {
+      const k = `${t.clientId}\u0000${t.userId}`;
+      const g = grants.get(k);
+      if (!g) {
+        grants.set(k, { clientId: t.clientId, userId: t.userId, scope: t.scope, portfolioScope: t.portfolioScope, connectedAt: t.createdAt, lastActivityAt: t.createdAt, activeTokens: 1 });
+        continue;
+      }
+      g.activeTokens += 1;
+      if (t.createdAt < g.connectedAt) g.connectedAt = t.createdAt;
+      if (t.createdAt > g.lastActivityAt) {
+        g.lastActivityAt = t.createdAt;
+        g.scope = t.scope;
+        g.portfolioScope = t.portfolioScope;
+      }
+    }
+    const clientCache = new Map<string, Awaited<ReturnType<typeof store.getOAuthClient>>>();
+    const data = [];
+    for (const g of grants.values()) {
+      if (!clientCache.has(g.clientId)) clientCache.set(g.clientId, await store.getOAuthClient(g.clientId));
+      const client = clientCache.get(g.clientId);
+      const hosts = [...new Set((client?.redirectUris || []).map((u) => { try { return new URL(u).host; } catch { return ''; } }).filter(Boolean))];
+      data.push({
+        clientId: g.clientId,
+        clientName: client?.clientName || 'Aplicativo sem nome',
+        redirectHosts: hosts,
+        clientRevoked: Boolean(client?.revokedAt),
+        userId: g.userId,
+        scopes: g.scope.split(/\s+/).filter(Boolean),
+        portfolioScope: g.portfolioScope,
+        connectedAt: g.connectedAt,
+        lastActivityAt: g.lastActivityAt,
+        activeTokens: g.activeTokens,
+      });
+    }
+    data.sort((a, b) => (a.lastActivityAt < b.lastActivityAt ? 1 : -1));
+    await log(200, 'iam.connected_apps.list', null);
+    return json(200, { data, total: data.length });
+  }
+
   const m = /^\/api\/iam\/integration-keys(?:\/([A-Za-z0-9_]{1,80}))?(\/revoke)?$/.exec(path);
   if (!m) return problem(404, 'ROUTE_NOT_FOUND', 'Rota inexistente.');
   const [, id, revokeSuffix] = m;

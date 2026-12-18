@@ -178,6 +178,8 @@ import { assertUniquePipelineMailbox } from '../api/setadesk-pipeline-guards';
 import { omitMaskedTicketOverwrite } from '../app/lib/setadesk-ticket-search';
 import type { SetaDeskPipeline } from './types';
 import type { CrmCompanyAlias, CrmCompanyMergeSnapshot } from './types';
+import type { SalesGoal } from './types';
+import { mergePropertyDefinitions, type CrmPropertyDefinition } from '../modules/properties/property-definitions';
 import {
   CRM_RECORD_AUDIT_MAX,
   COMPANY_MERGE_SNAPSHOT_MAX,
@@ -1331,7 +1333,7 @@ export class CrmRepository {
           ? parsed.marketingCampaigns
           : seedFallback.marketingCampaigns || [],
       marketingSegments:
-        Array.isArray(parsed.marketingSegments) && parsed.marketingSegments.length > 0
+        Array.isArray(parsed.marketingSegments)
           ? parsed.marketingSegments
           : seedFallback.marketingSegments || [],
       marketingLandingPages:
@@ -3146,6 +3148,30 @@ export class CrmRepository {
     return list.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
   }
 
+  /**
+   * Importação do HubSpot (regra 17/12): completa um evento existente em vez de duplicar.
+   * Só preenche o texto se estiver vazio e grava o id do HubSpot no metadata; nada é apagado.
+   */
+  complementTimelineEvent(id: string, patch: { body?: string; metadata?: Record<string, unknown> }): TimelineEvent | null {
+    const evt = this.state.timelineEvents.find((e) => e.id === id);
+    if (!evt) return null;
+    let changed = false;
+    if (patch.body && !String(evt.body || '').trim()) {
+      evt.body = patch.body;
+      changed = true;
+    }
+    for (const [k, v] of Object.entries(patch.metadata || {})) {
+      if (v === undefined || v === null || v === '') continue;
+      const md = (evt.metadata || (evt.metadata = {})) as Record<string, unknown>;
+      if (md[k] === undefined || md[k] === null || md[k] === '') {
+        md[k] = v;
+        changed = true;
+      }
+    }
+    if (changed) this.save();
+    return evt;
+  }
+
   createTimelineEvent(
     input: Partial<TimelineEvent> & { type: TimelineEvent['type']; title: string }
   ): TimelineEvent {
@@ -3919,7 +3945,7 @@ export class CrmRepository {
 
     return this.state.marketingSegments.map((seg) => {
       if (seg.type === 'STATIC') {
-        return { ...seg };
+        return { ...seg, count: (seg.matchedContactIds || []).length };
       }
       const crit = seg.criteria || {};
       const matched = contacts.filter((c) => {
@@ -3978,9 +4004,74 @@ export class CrmRepository {
       createdAt: now,
       updatedAt: now,
     };
+    if (seg.type === 'STATIC') {
+      const known = new Set(this.state.contacts.map((c) => c.id));
+      const ids = Array.from(new Set((input.matchedContactIds || []).map(String))).filter((id) => known.has(id));
+      seg.matchedContactIds = ids;
+      seg.count = ids.length;
+      seg.description = input.description || '';
+      seg.filterExpression = input.filterExpression || '';
+      seg.criteria = input.criteria || {};
+    }
+    if (input.createdBy) seg.createdBy = input.createdBy;
+    if (input.hubspotListId) seg.hubspotListId = input.hubspotListId;
     this.state.marketingSegments.unshift(seg);
     this.save();
     return this.listMarketingSegments().find((s) => s.id === seg.id) || seg;
+  }
+
+  /** Lista (segmento) pelo id, sem recalcular os dinâmicos. */
+  getMarketingSegmentRaw(id: string): MarketingSegment | null {
+    return (this.state.marketingSegments || []).find((s) => s.id === id) || null;
+  }
+
+  updateMarketingSegment(id: string, patch: { name?: string; description?: string }): MarketingSegment | null {
+    const seg = this.getMarketingSegmentRaw(id);
+    if (!seg) return null;
+    if (patch.name !== undefined) seg.name = patch.name.trim();
+    if (patch.description !== undefined) seg.description = patch.description;
+    seg.updatedAt = new Date().toISOString();
+    this.save();
+    return { ...seg };
+  }
+
+  deleteMarketingSegment(id: string): boolean {
+    const list = this.state.marketingSegments || [];
+    const idx = list.findIndex((s) => s.id === id);
+    if (idx < 0) return false;
+    list.splice(idx, 1);
+    this.save();
+    return true;
+  }
+
+  /** Inclui/retira contatos de uma lista estática. Ignora ids de contatos que não existem. */
+  updateStaticListMembers(
+    id: string,
+    add: string[],
+    remove: string[]
+  ): { list: MarketingSegment; added: number; removed: number } | null {
+    const seg = this.getMarketingSegmentRaw(id);
+    if (!seg || seg.type !== 'STATIC') return null;
+    const members = new Set(seg.matchedContactIds || []);
+    const known = new Set(this.state.contacts.map((c) => c.id));
+    let added = 0;
+    let removed = 0;
+    for (const cid of add) {
+      if (known.has(cid) && !members.has(cid)) {
+        members.add(cid);
+        added++;
+      }
+    }
+    for (const cid of remove) {
+      if (members.delete(cid)) removed++;
+    }
+    if (added || removed) {
+      seg.matchedContactIds = Array.from(members);
+      seg.count = members.size;
+      seg.updatedAt = new Date().toISOString();
+      this.save();
+    }
+    return { list: { ...seg }, added, removed };
   }
 
   listMarketingLandingPages(): MarketingLandingPage[] {
@@ -8956,6 +9047,61 @@ export class CrmRepository {
     if (this.state.emailTemplates.length === before) return false;
     this.save();
     return true;
+  }
+
+  /** Propriedades do CRM (de fábrica + criadas/editadas pelo administrador). */
+  listPropertyDefinitions(): CrmPropertyDefinition[] {
+    return mergePropertyDefinitions(this.state.crmPropertyDefinitions);
+  }
+
+  /** Grava (cria ou substitui por objeto+nome) uma definição de propriedade. */
+  savePropertyDefinition(def: CrmPropertyDefinition): CrmPropertyDefinition {
+    if (!Array.isArray(this.state.crmPropertyDefinitions)) this.state.crmPropertyDefinitions = [];
+    const list = this.state.crmPropertyDefinitions;
+    const idx = list.findIndex((d) => d.objectType === def.objectType && d.name === def.name);
+    if (idx >= 0) list[idx] = def;
+    else list.push(def);
+    this.save();
+    return mergePropertyDefinitions(list).find((d) => d.objectType === def.objectType && d.name === def.name)!;
+  }
+
+  /** Metas de vendas (Previsão). */
+  listSalesGoals(): SalesGoal[] {
+    return [...(this.state.salesGoals || [])];
+  }
+
+  /**
+   * Grava metas por vendedor e mês. value <= 0 (ou null) remove a meta daquele mês.
+   * Retorna as metas resultantes.
+   */
+  upsertSalesGoals(
+    goals: Array<{ ownerId: string; ownerName?: string; month: string; value: number | null }>,
+    updatedBy?: string
+  ): SalesGoal[] {
+    if (!Array.isArray(this.state.salesGoals)) this.state.salesGoals = [];
+    const list = this.state.salesGoals;
+    const now = new Date().toISOString();
+    for (const g of goals) {
+      const idx = list.findIndex((x) => x.ownerId === g.ownerId && x.month === g.month);
+      const value = Number(g.value) || 0;
+      if (value <= 0) {
+        if (idx >= 0) list.splice(idx, 1);
+        continue;
+      }
+      const next: SalesGoal = {
+        id: idx >= 0 ? list[idx].id : `goal-${g.ownerId}-${g.month}`,
+        ownerId: g.ownerId,
+        ownerName: g.ownerName || (idx >= 0 ? list[idx].ownerName : undefined),
+        month: g.month,
+        value,
+        updatedAt: now,
+        updatedBy,
+      };
+      if (idx >= 0) list[idx] = next;
+      else list.push(next);
+    }
+    this.save();
+    return [...list];
   }
 
   listSnippets(): CrmSnippet[] {

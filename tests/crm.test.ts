@@ -2381,8 +2381,9 @@ describe('15. Hardening CISO: 2FA Real (Google Authenticator RFC 6238 TOTP + E-m
     assert.equal(crmDashSrc.includes('Acompanhe o <span className="text-[#1e3a6e]">fluxo de caixa</span>'), false);
     assert.equal(crmDashSrc.includes('344 Contratos'), false);
     assert.equal(crmDashSrc.includes('2.077 Orçamentos'), false);
-    assert.ok(crmDashSrc.includes('Pipeline Total em Aberto (CRM)'));
-    assert.ok(crmDashSrc.includes('Forecast Ponderado (Sales Hub)'));
+    // 17/12: títulos sem jargão "(CRM)" / "(Sales Hub)".
+    assert.ok(crmDashSrc.includes('Pipeline em aberto'));
+    assert.ok(crmDashSrc.includes('Previsão ponderada'));
     assert.ok(crmDashSrc.includes('+ Novo Negócio (Deal)'));
 
     // 2. Sidebar do CRM não contém "Auditoria Base ERP" e Sidebar do ERP contém "Data Health (ERP)"
@@ -3760,8 +3761,9 @@ describe("Padronização da Arquitetura de Navegação nos 3 Sistemas (CRM, ERP 
     const sdSrc = fs.readFileSync(path.join(rootDir, "src/app/components/ServiceDeskTab.tsx"), "utf8");
 
     // 1. Indicadores de topo 100% contextuais por sistema ativo
-    assert.ok(pageSrc.includes("Forecast CRM:"));
-    assert.ok(pageSrc.includes("Saúde CRM:"));
+    // 17/12: Forecast e Saúde do CRM saíram do topo (ficam no Início e no Data Health).
+    assert.ok(!pageSrc.includes("Forecast CRM:"));
+    assert.ok(!pageSrc.includes("Saúde CRM:"));
     assert.ok(pageSrc.includes("Valor mensal:") || pageSrc.includes("MRR Locação:"));
     assert.ok(pageSrc.includes("Saúde ERP:"));
     assert.ok(pageSrc.includes("SLA no Prazo:"));

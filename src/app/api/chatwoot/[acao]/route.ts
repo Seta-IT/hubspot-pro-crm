@@ -15,7 +15,7 @@ import { SlidingWindowRateLimiter } from '../../../../api/password-reset';
 import { readChatwootConfig, CHATWOOT_LIMITS } from '../../../../modules/chatwoot/config';
 import { createChatwootClient, type ChatwootClient } from '../../../../modules/chatwoot/client';
 import { createChatwootApiCaller } from '../../../../modules/chatwoot/api-caller';
-import { contexto, criarEmpresa, enviarProposta, vincularEmpresa, type ChatwootDeps } from '../../../../modules/chatwoot/service';
+import { contexto, criarEmpresa, enviarProposta, origemPermitida, vincularEmpresa, type ChatwootDeps } from '../../../../modules/chatwoot/service';
 import { abrirChamado, chamadoDaConversa } from '../../../../modules/chatwoot/desk-panel';
 import { parseDeskRoutes } from '../../../../modules/chatwoot/desk-config';
 import { createPostgresChatwootDeskStore } from '../../../../modules/chatwoot/desk-store';
@@ -60,8 +60,7 @@ async function handle(req: NextRequest, acao: string): Promise<NextResponse> {
     return json(401, { error: 'Entre no STI-hub para usar o painel.', code: 'MFA_AUTH_REQUIRED' });
   }
   if (method !== 'GET') {
-    const origin = req.headers.get('origin');
-    if (!origin || origin !== new URL(req.url).origin) return json(403, { error: 'Origem não permitida.', code: 'ORIGEM' });
+    if (!origemPermitida(req.headers.get('origin'), new URL(req.url).origin)) return json(403, { error: 'Origem não permitida.', code: 'ORIGEM' });
   }
   const uid = String(claims.uid);
   if (!limiter.hit(`u:${uid}`) || (acao === 'enviar' && !limiterEnvio.hit(`u:${uid}`))) {

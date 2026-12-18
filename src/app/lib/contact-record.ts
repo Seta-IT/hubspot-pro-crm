@@ -166,6 +166,33 @@ export const ACTIVITY_TABS: Array<{ id: ActivityTab; label: string }> = [
 ];
 export type ActivityDateRange = 'ANY' | '7' | '30' | '90';
 
+/**
+ * Rótulo em português do tipo de atividade (singular), para o selo de cada item na
+ * linha do tempo. Nunca mostrar o código técnico (HEALTH_ALERT, STAGE_CHANGE...) ao usuário.
+ */
+export const ACTIVITY_TYPE_LABEL: Record<string, string> = {
+  NOTE: 'Observação',
+  EMAIL: 'E-mail',
+  CALL: 'Chamada',
+  TASK: 'Tarefa',
+  MEETING: 'Reunião',
+  STAGE_CHANGE: 'Mudança de etapa',
+  ENRICHMENT: 'Enriquecimento',
+  HEALTH_ALERT: 'Alerta de qualidade de dados',
+  WORKFLOW_ACTION: 'Automação',
+  FORM_SUBMITTED: 'Formulário enviado',
+  TICKET_EVENT: 'Chamado',
+};
+
+export function activityTypeLabel(type: string | null | undefined): string {
+  const key = String(type || '').trim().toUpperCase();
+  if (!key) return 'Atividade';
+  if (ACTIVITY_TYPE_LABEL[key]) return ACTIVITY_TYPE_LABEL[key];
+  // Tipo desconhecido: "ALGUM_TIPO" vira "Algum tipo" em vez do código cru.
+  const words = key.replace(/[_-]+/g, ' ').toLowerCase().trim();
+  return words.charAt(0).toUpperCase() + words.slice(1);
+}
+
 export type TimelineEventLike = {
   id: string;
   type: string;
@@ -173,6 +200,8 @@ export type TimelineEventLike = {
   body?: string | null;
   actor?: string | null;
   createdAt: string;
+  /** createTask/completeTask gravam metadata.taskId nos eventos TASK que espelham a tarefa. */
+  metadata?: Record<string, unknown> | null;
 };
 export type TaskLike = {
   id: string;
@@ -210,6 +239,10 @@ export type ActivityItem = {
   at: string;
   overdue: boolean;
   meta?: string;
+  /** Só em tarefas do STI-hub: id para marcar/desmarcar como concluída na linha do tempo. */
+  taskId?: string;
+  /** Tarefa concluída (círculo marcado). */
+  done?: boolean;
 };
 
 export type ActivityGroup = { key: string; label: string; items: ActivityItem[] };
@@ -256,10 +289,24 @@ export function monthGroupKey(iso: string): { key: string; label: string } {
 
 const TASK_PRIORITY_LABEL: Record<string, string> = { HIGH: 'Alta', MEDIUM: 'Média', LOW: 'Baixa', NONE: 'Sem prioridade' };
 
+export type HubSpotHistoryLike = {
+  id: string;
+  kind: string;
+  title?: string;
+  body?: string;
+  outcome?: string;
+  status?: string;
+  durationMin?: number | null;
+  ownerName?: string;
+  occurredAt: string;
+};
+
 export function toActivityItems(input: {
   timeline?: TimelineEventLike[] | null;
   tasks?: TaskLike[] | null;
   emails?: EmailLike[] | null;
+  /** Histórico importado do HubSpot (GET /api/hubspot-history). */
+  history?: HubSpotHistoryLike[] | null;
   now?: Date;
 }): ActivityItem[] {
   const now = input.now || new Date();
@@ -295,11 +342,33 @@ export function toActivityItems(input: {
       actor: String(t.assignedTo || ''),
       at: due || t.createdAt,
       overdue,
+      taskId: t.id,
+      done,
       meta: `${done ? 'Concluída' : overdue ? 'Vencida' : 'Aberta'}${t.priority ? ` · Prioridade ${TASK_PRIORITY_LABEL[String(t.priority)] || t.priority}` : ''}`,
     });
   }
+  for (const h of input.history || []) {
+    const kind = KIND_BY_TYPE[String(h.kind || '').toUpperCase()] || 'OTHER';
+    const bits = [h.outcome, h.status, h.durationMin ? `${h.durationMin} min` : '', 'Importado do HubSpot'].filter(Boolean);
+    items.push({
+      id: `hs:${h.id}`,
+      kind,
+      sourceType: String(h.kind || ''),
+      title: String(h.title || ''),
+      body: String(h.body || ''),
+      actor: String(h.ownerName || ''),
+      at: h.occurredAt,
+      overdue: false,
+      meta: bits.join(' · '),
+    });
+  }
+  const taskIds = new Set((input.tasks || []).map((t) => String(t.id)));
   for (const ev of input.timeline || []) {
     const kind = KIND_BY_TYPE[String(ev.type || '').toUpperCase()] || 'OTHER';
+    // "Tarefa agendada [...]" e "Tarefa concluída: ..." espelham uma tarefa que já aparece
+    // como card próprio (com o círculo de concluir): não repetir na linha do tempo.
+    const mirrorOf = ev.metadata && typeof ev.metadata === 'object' ? String((ev.metadata as Record<string, unknown>).taskId || '') : '';
+    if (kind === 'TASK' && mirrorOf && taskIds.has(mirrorOf)) continue;
     items.push({
       id: `tl:${ev.id}`,
       kind,

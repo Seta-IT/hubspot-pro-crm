@@ -9,6 +9,7 @@ import CrmRecordEmailSection from './email/CrmRecordEmailSection';
 import AssocRecordCard from './AssocRecordCard';
 import { contactEmailForRead } from '../../modules/data-health/invented-contact-email';
 import { formatDateTimeBR, getBuyingRoleBadge, getLifecycleBadge } from './ui-helpers';
+import { activityTypeLabel } from '../lib/contact-record';
 import {
   ContactAbmEditForm,
   ContactInsightCards,
@@ -350,7 +351,7 @@ export default function ContactDetailDrawer({
                   >
                     <div className="flex items-center justify-between text-[11px]">
                       <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-700 font-semibold">
-                        {evt.type}
+                        {activityTypeLabel(evt.type)}
                       </span>
                       <span className="text-slate-400">{formatDateTimeBR(evt.createdAt)}</span>
                     </div>

@@ -25,7 +25,7 @@ import { z } from 'zod';
 import { foldTexto, formatarCnpj } from './identificadores';
 import {
   FORMAS_PAGAMENTO, INDICES_REAJUSTE, PERGUNTA_TIPO_PROPOSTA, ROTULO_FORMA_PAGAMENTO, ROTULO_TIPO_PROPOSTA, TIPOS_PROPOSTA,
-  MENSAGEM_SEM_CARTAO, normalizarFormaPagamento, normalizarIndice, pedidoNovaProposta, tipoPropostaDaConversa, tipoPropostaNoTexto,
+  MENSAGEM_SEM_CARTAO, normalizarFormaPagamento, normalizarIndice, pedidoNovaProposta, perguntaEntrega, pontosDaPerguntaEntrega, tipoPropostaDaConversa, tipoPropostaNoTexto,
   type FormaPagamento, type IndiceReajuste, type TipoProposta,
 } from './proposta-tipo';
 import { formatBRL, parseNumeroBR, resolverEmpresa, type ApiCaller } from './tools';
@@ -38,7 +38,10 @@ type Msg = { papel: 'usuario' | 'assistente'; texto: string };
 // ---------------------------------------------------------------------------
 export const CAMPOS_FLUXO = ['tipo', 'cliente', 'produto', 'quantidade', 'valor', 'frete', 'prazo', 'forma', 'meses', 'setup', 'indice'] as const;
 export type CampoFluxo = (typeof CAMPOS_FLUXO)[number];
-export const ETAPAS_FLUXO = ['tipo', 'cliente', 'produto', 'modelo', 'acessorios', 'meses', 'pronto'] as const;
+export const ETAPAS_FLUXO = ['tipo', 'cliente', 'produto', 'modelo', 'acessorios', 'meses', 'entrega', 'pronto'] as const;
+/** Pontos que o vendedor confirma antes do cartão (16/12/2026): frete e prazo de entrega. */
+export const CONFIRMAVEIS = ['frete', 'prazo'] as const;
+export type Confirmavel = (typeof CONFIRMAVEIS)[number];
 
 const itemFluxoSchema = z.object({
   codigo: z.string().trim().max(60).optional(),
@@ -71,6 +74,8 @@ export const fluxoSchema = z.object({
   setup: z.number().min(0).max(100_000_000).optional(),
   indice: z.enum(INDICES_REAJUSTE).optional(),
   pergunta: z.array(z.enum(CAMPOS_FLUXO)).max(8).optional(),
+  /** Frete / prazo confirmados como "a definir" ou padrão (não pergunta de novo). */
+  confirmados: z.array(z.enum(CONFIRMAVEIS)).max(2).optional(),
 });
 export type FluxoProposta = z.infer<typeof fluxoSchema>;
 export type ItemFluxo = z.infer<typeof itemFluxoSchema>;
@@ -319,6 +324,9 @@ export interface Slots {
   freteIncluso?: boolean;
   freteADefinir?: boolean;
   prazoEntrega?: string;
+  prazoADefinir?: boolean;
+  /** Campos pedidos respondidos com "ok"/"padrão" (ex.: "4 ok"). */
+  confirmados?: Confirmavel[];
   forma?: FormaPagamento | 'cartao';
   prazoMeses?: number;
   setup?: number;
@@ -330,7 +338,8 @@ export interface Slots {
 }
 
 const num = (v: string): number | undefined => {
-  const n = parseNumeroBR(v);
+  // "frete 300, 15 dias": a vírgula de separação não é decimal.
+  const n = parseNumeroBR(String(v).replace(/[.,]+$/, ''));
   return typeof n === 'number' && Number.isFinite(n) ? n : undefined;
 };
 
@@ -394,9 +403,9 @@ export function lerLinha(linhaBruta: string, campo?: CampoFluxo, etapa?: FluxoPr
   if (/\b(?:frete\s*)?(?:incluso|incluido|inclusa|incluida|gratis|gratuito|cif)\b|\bsem (?:custo de )?frete\b|\bfrete (?:zero|0)\b/.test(t)) {
     s.freteIncluso = true;
     consumir(/\b(?:o\s+)?(?:frete\s*)?(?:e\s+|ja\s+|esta\s+)?(?:incluso|incluido|inclusa|incluida|gratis|gratuito|cif)\b|\bsem (?:custo de )?frete\b|\bfrete (?:zero|0)\b/g);
-  } else if (/\bfrete\s*(?:a definir|fob|por conta do cliente)\b/.test(t)) {
+  } else if (/\bfrete\s*(?:e\s+)?(?:a definir|a combinar|a calcular|fob|por conta do cliente|padrao)\b/.test(t) || (campo === 'frete' && /^(?:a definir|a combinar|a calcular|fob|por conta do cliente)$/.test(t))) {
     s.freteADefinir = true;
-    consumir(/\bfrete\s*(?:a definir|fob|por conta do cliente)\b/g);
+    consumir(/\bfrete\s*(?:e\s+)?(?:a definir|a combinar|a calcular|fob|por conta do cliente|padrao)\b|^(?:a definir|a combinar|a calcular|fob|por conta do cliente)$/g);
   } else {
     const fm = t.match(/\bfrete\s*(?:de\s*)?(?:r\$\s*)?(\d[\d.,]*)/);
     if (fm) {
@@ -416,6 +425,9 @@ export function lerLinha(linhaBruta: string, campo?: CampoFluxo, etapa?: FluxoPr
   } else if (/\b(imediat[oa]|pronta entrega|a pronta entrega)\b/.test(t)) {
     s.prazoEntrega = 'Imediato (pronta entrega)';
     consumir(/\b(?:prazo(?: de entrega)?\s*)?(?:a\s+)?(?:imediat[oa]|pronta entrega)\b/g);
+  } else if (/\b(?:prazo(?: de entrega)?|entrega)\s*(?:e\s+)?(?:a definir|a combinar|padrao|conforme disponibilidade)\b/.test(t) || (campo === 'prazo' && /^(?:a definir|a combinar|conforme disponibilidade)$/.test(t))) {
+    s.prazoADefinir = true;
+    consumir(/\b(?:prazo(?: de entrega)?|entrega)\s*(?:e\s+)?(?:a definir|a combinar|padrao|conforme disponibilidade)\b|^(?:a definir|a combinar|conforme disponibilidade)$/g);
   }
   // Setup / índice
   if (/\bsem setup\b/.test(t)) { s.semSetup = true; consumir(/\bsem setup\b/g); }
@@ -497,7 +509,10 @@ export function lerResposta(texto: string, fluxo: Pick<FluxoProposta, 'pergunta'
         campo = fluxo.pergunta?.[n - 1];
       }
     }
+    // Uma pergunta só pendente (ex.: "Qual o valor do frete?"): a resposta é desse campo.
+    if (!campo && linhas.length === 1 && fluxo.pergunta?.length === 1 && fluxo.etapa === 'entrega') campo = fluxo.pergunta[0];
     const s = lerLinha(resto, campo, linhas.length > 1 ? undefined : fluxo.etapa, fluxo.tipo);
+    if (s.aceitar && campo && (CONFIRMAVEIS as readonly string[]).includes(campo)) out.confirmados = [...(out.confirmados || []), campo as Confirmavel];
     for (const [k, v] of Object.entries(s)) {
       if (v === undefined) continue;
       if (k === 'termo' && out.termo) continue;
@@ -550,6 +565,8 @@ export function camposPedidosNoTexto(textoAssistente: string): CampoFluxo[] | nu
 export function fluxoDoHistorico(mensagens: Msg[]): FluxoProposta | null {
   const anterior = mensagens.length >= 2 ? mensagens[mensagens.length - 2] : null;
   if (!anterior || anterior.papel !== 'assistente') return null;
+  // Pergunta de frete/prazo sem estado salvo = rascunho do modelo (itens livres): segue com ele.
+  if (pontosDaPerguntaEntrega(anterior.texto)) return null;
   const campos = camposPedidosNoTexto(anterior.texto);
   if (!campos) return null;
   const f = novoFluxo(tipoPropostaDaConversa(mensagens.slice(0, -1)));
@@ -583,7 +600,16 @@ export function respostaCurtaDeCampo(texto: string): boolean {
   if (!t || t.split(/\s+/).length > 5 || pedidoNovoForaDoFluxo(texto) || pedidoNovaProposta(texto)) return false;
   if (/^\d[\d.,]*$/.test(t)) return true;
   const s = lerLinha(texto, undefined, undefined, 'locacao');
-  return !!(s.forma || s.indice || s.aceitar || s.prazoMeses || s.valor !== undefined || s.freteIncluso || s.frete !== undefined || s.prazoEntrega || s.setup !== undefined || s.semSetup);
+  return !!(s.forma || s.indice || s.aceitar || s.prazoMeses || s.valor !== undefined || s.freteIncluso || s.frete !== undefined || s.freteADefinir || s.prazoEntrega || s.prazoADefinir || s.setup !== undefined || s.semSetup);
+}
+
+/** Resposta à pergunta de frete / prazo de entrega ("frete 150 e 10 dias úteis", "1 incluso\n2 ok")? */
+export function respostaDeEntrega(texto: string, perguntaAnterior: string): boolean {
+  const pergunta = pontosDaPerguntaEntrega(perguntaAnterior);
+  if (!pergunta || pedidoNovoForaDoFluxo(texto) || pedidoNovaProposta(texto)) return false;
+  if (foldTexto(texto).split(/\s+/).length > 14) return false;
+  const s = lerResposta(texto, { pergunta, etapa: 'entrega', tipo: 'produtos' });
+  return !!(s.aceitar || s.confirmados?.length || s.frete !== undefined || s.freteIncluso || s.freteADefinir || s.prazoEntrega || s.prazoADefinir);
 }
 
 /**
@@ -673,14 +699,33 @@ function aplicarSlots(f: FluxoProposta, s: Slots): string[] {
   else if (s.valor !== undefined) { f.valor = s.valor; anotado.push(`valor ${formatBRL(s.valor)}${sufixo}`); }
   if (s.freteIncluso) { f.freteIncluso = true; delete f.frete; anotado.push('frete incluso'); }
   if (s.frete !== undefined) { f.frete = s.frete; delete f.freteIncluso; anotado.push(`frete ${formatBRL(s.frete)}`); }
-  if (s.freteADefinir) { delete f.frete; delete f.freteIncluso; anotado.push('frete a definir'); }
+  if (s.freteADefinir) { delete f.frete; delete f.freteIncluso; confirmar(f, 'frete'); anotado.push('frete a definir'); }
   if (s.prazoEntrega) { f.prazoEntrega = s.prazoEntrega; anotado.push(`prazo de entrega ${s.prazoEntrega}`); }
+  if (s.prazoADefinir) { delete f.prazoEntrega; confirmar(f, 'prazo'); anotado.push('prazo de entrega conforme disponibilidade'); }
+  for (const c of s.confirmados || []) {
+    if (c === 'frete' && !f.frete && !f.freteIncluso) { confirmar(f, 'frete'); anotado.push('frete a definir'); }
+    if (c === 'prazo' && !f.prazoEntrega) { confirmar(f, 'prazo'); anotado.push('prazo de entrega conforme disponibilidade'); }
+  }
   if (s.forma && s.forma !== 'cartao') { f.forma = s.forma; anotado.push(`pagamento ${ROTULO_FORMA_PAGAMENTO[s.forma]}`); }
   if (s.prazoMeses) { f.prazoMeses = s.prazoMeses; anotado.push(`${s.prazoMeses} meses`); }
   if (s.setup !== undefined) { f.setup = s.setup; anotado.push(`setup ${formatBRL(s.setup)}`); }
   if (s.semSetup) { delete f.setup; anotado.push('sem setup'); }
   if (s.indice) { f.indice = s.indice; anotado.push(`reajuste ${s.indice}`); }
   return anotado;
+}
+
+function confirmar(f: FluxoProposta, c: Confirmavel) {
+  if (!f.confirmados?.includes(c)) f.confirmados = [...(f.confirmados || []), c];
+}
+
+/** Frete e prazo de entrega ainda sem resposta (Produtos e Locação). */
+export function pendentesEntrega(f: Pick<FluxoProposta, 'tipo' | 'frete' | 'freteIncluso' | 'prazoEntrega' | 'confirmados'>): Confirmavel[] {
+  if (f.tipo !== 'produtos' && f.tipo !== 'locacao') return [];
+  const c = f.confirmados || [];
+  const out: Confirmavel[] = [];
+  if (!f.frete && !f.freteIncluso && !c.includes('frete')) out.push('frete');
+  if (!f.prazoEntrega && !c.includes('prazo')) out.push('prazo');
+  return out;
 }
 
 const mesmoTexto = (a?: string, b?: string) => !!a && !!b && compactPn(foldTexto(a)) === compactPn(foldTexto(b));
@@ -765,6 +810,10 @@ export async function avancarFluxo(e: EntradaFluxo, ctx: CtxFluxo): Promise<Said
     if (f.etapa === 'acessorios') {
       if (s.recusar) return aplicarSelecao(f, { tipo: 'acessorios', itens: [] }, ctx);
       if (s.aceitar) return aplicarSelecao(f, { tipo: 'acessorios', itens: [], aceitarMarcados: true } as any, ctx);
+    }
+    if (f.etapa === 'entrega' && s.aceitar) {
+      delete s.aceitar;
+      s.confirmados = [...(s.confirmados || []), ...pendentesEntrega(f)];
     }
     if (f.etapa === 'pronto' && s.aceitar && VAZIO({ ...s, aceitar: undefined })) {
       // "sim"/"ok" com tudo preenchido: mostra o cartão de novo (a gravação continua no Confirmar).
@@ -931,7 +980,7 @@ async function continuar(f: FluxoProposta, ctx: CtxFluxo, anotado: string[]): Pr
       const quem = f.clienteOk ? ` para ${f.clienteOk.split(' — ')[0]}` : '';
       return textoSaida(
         `${anotacao(anotado)}Proposta de ${ROTULO_TIPO_PROPOSTA[f.tipo]}${quem}. Qual produto e quantidade? (ex.: 1 switch Cisco 3850)\n` +
-          'Eu busco no cadastro e mostro os modelos para você escolher. Frete, prazo de entrega e forma de pagamento usam o padrão e aparecem no cartão para ajuste.',
+          'Eu busco no cadastro e mostro os modelos para você escolher. Antes do rascunho eu confirmo com você o frete e o prazo de entrega.',
         f,
       );
     }
@@ -974,7 +1023,14 @@ async function continuar(f: FluxoProposta, ctx: CtxFluxo, anotado: string[]): Pr
     f.pergunta = ['meses'];
     return textoSaida(`${anotacao(anotado)}Qual o prazo do contrato de locação em meses? (ex.: 12, 24, 36)`, f);
   }
-  // 6) Cartão de confirmação (frete, prazo e forma com padrão, ajustáveis).
+  // 6) Frete e prazo de entrega: confirma antes do cartão (pedido do Marcéllo, 16/12/2026).
+  const pendentes = pendentesEntrega(f);
+  if (pendentes.length) {
+    f.etapa = 'entrega';
+    f.pergunta = pendentes;
+    return textoSaida(`${anotacao(anotado)}${perguntaEntrega(pendentes)}`, f);
+  }
+  // 7) Cartão de confirmação (forma de pagamento com padrão, ajustável).
   f.etapa = 'pronto';
   const args: Record<string, unknown> = {
     cliente: f.clienteOk,
@@ -982,6 +1038,8 @@ async function continuar(f: FluxoProposta, ctx: CtxFluxo, anotado: string[]): Pr
     itens: f.itens.map((i) => ({ descricao: i.descricao, quantidade: i.quantidade, ...(i.valor ? { valor_unitario: i.valor } : {}), ...(i.codigo ? { codigo: i.codigo } : {}) })),
     ...(f.freteIncluso ? { frete_incluso: true } : f.frete ? { frete: f.frete } : {}),
     ...(f.prazoEntrega ? { prazo_entrega: f.prazoEntrega } : {}),
+    ...(!f.frete && !f.freteIncluso && f.confirmados?.includes('frete') ? { frete_a_definir: true } : {}),
+    ...(!f.prazoEntrega && f.confirmados?.includes('prazo') ? { prazo_entrega_padrao: true } : {}),
     ...(f.forma ? { forma_pagamento: f.forma } : {}),
     ...(f.tipo === 'locacao' ? { prazo_meses: f.prazoMeses, ...(f.setup ? { setup: f.setup } : {}), ...(f.indice ? { indice_reajuste: f.indice } : {}) } : {}),
   };
@@ -991,6 +1049,36 @@ async function continuar(f: FluxoProposta, ctx: CtxFluxo, anotado: string[]): Pr
     texto: `${anotacao(anotado)}Preparei o rascunho para você conferir. Para ajustar, é só dizer (ex.: "frete 150", "prazo 10 dias", "pix", "valor 3.500").`,
     fluxo: f,
   };
+}
+
+/**
+ * Caminho do modelo (pedido com itens livres): o usuário respondeu à pergunta de frete / prazo
+ * de entrega ("ok", "frete 150", "10 dias"). Completa os argumentos com o que ele disse, para
+ * a pergunta não voltar mesmo que o modelo esqueça o campo.
+ */
+export function completarEntregaDaConversa(a: any, mensagens: Msg[]): void {
+  if (!a || typeof a !== 'object' || (a.tipo_proposta !== 'produtos' && a.tipo_proposta !== 'locacao')) return;
+  let k = mensagens.length - 1;
+  while (k >= 0 && !(mensagens[k].papel === 'assistente' && pontosDaPerguntaEntrega(mensagens[k].texto))) k--;
+  if (k < 0) return;
+  const pergunta = pontosDaPerguntaEntrega(mensagens[k].texto) || [];
+  const temFrete = () => !!(a.frete || a.frete_incluso || a.frete_a_definir);
+  const temPrazo = () => !!(a.prazo_entrega || a.prazo_entrega_padrao);
+  for (const m of mensagens.slice(k + 1)) {
+    if (m.papel !== 'usuario') continue;
+    const s = lerResposta(m.texto, { pergunta, etapa: 'entrega', tipo: a.tipo_proposta });
+    const ok = !!s.aceitar && !s.frete && !s.freteIncluso && !s.prazoEntrega;
+    const conf = s.confirmados || [];
+    if (!temFrete()) {
+      if (s.freteIncluso) a.frete_incluso = true;
+      else if (s.frete) a.frete = s.frete;
+      else if (s.freteADefinir || conf.includes('frete') || (ok && pergunta.includes('frete'))) a.frete_a_definir = true;
+    }
+    if (!temPrazo()) {
+      if (s.prazoEntrega) a.prazo_entrega = s.prazoEntrega;
+      else if (s.prazoADefinir || conf.includes('prazo') || (ok && pergunta.includes('prazo'))) a.prazo_entrega_padrao = true;
+    }
+  }
 }
 
 export const __test = { compactPn };

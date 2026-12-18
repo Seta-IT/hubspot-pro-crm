@@ -15,7 +15,7 @@ async function main() {
     return;
   }
   const pool = getPostgresPool()!;
-  const applied = await applySetaDeskMigrations(pool);
+  const applied = await applySetaDeskMigrations(pool, { includeGated: true });
   const all = await pool.query<{ id: string; applied_at: Date }>(
     'SELECT id, applied_at FROM setadesk_schema_migrations ORDER BY id'
   );

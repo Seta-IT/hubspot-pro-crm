@@ -20,6 +20,7 @@ import { formatBRL } from './ui-helpers';
 import { ClientEmailInitialPayload } from './ClientEmailComposerModal';
 import MarketingEmailsManager from './MarketingEmailsManager';
 import MarketingCampaignStudio from './MarketingCampaignStudio';
+import StaticListsPanel from './StaticListsPanel';
 import type {
   AccountEngagementSummary,
   MarketingCampaign,
@@ -721,10 +722,11 @@ export function MarketingHubSuiteTop({
       {/* VIEW 3: DYNAMIC SEGMENTS, ACCOUNT-BASED ENGAGEMENT & LGPD PREFERENCE CENTER */}
       {activeView === 'SEGMENTS_SCORING' && (
         <div className="space-y-4 text-xs">
+          <StaticListsPanel />
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
             <div className="bg-white rounded-xl border border-slate-200 p-5 space-y-3">
               <h3 className="text-sm font-semibold text-slate-900">
-                Segmentos Dinâmicos &amp; Listas Inteligentes (Avaliados em Tempo Real)
+                Novo segmento dinâmico (critérios avaliados em tempo real)
               </h3>
               <form onSubmit={handleAddSegment} className="flex flex-wrap gap-2">
                 <input

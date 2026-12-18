@@ -7,7 +7,8 @@
 //
 // Permissoes de aplicacao esperadas (escopo RBAC do Exchange limitado as caixas
 // das filas): Mail.Read (leitura) e Mail.Send (envio). Este cliente:
-//   - le mensagens (GET), sem marcar como lidas e sem mover (nenhum PATCH/move);
+//   - le mensagens (GET), sem marcar como lidas e sem mover (nenhum PATCH/move nas mensagens);
+//   - assinaturas do webhook (POST/PATCH /subscriptions, SO com SETADESK_EMAIL_WEBHOOK_ENABLED);
 //   - envia respostas por POST /messages/{id}/reply (Mail.Send; o Graph preenche
 //     In-Reply-To/References) e, se a original nao existir mais, POST /sendMail.
 // Nunca loga token, assertion, chave, tenant ou client id. Erros so com codigo.
@@ -116,6 +117,27 @@ export interface SetaDeskGraphClient {
   sendReply(input: SendReplyInput): Promise<{ mode: 'REPLY' | 'SEND_MAIL' }>;
 }
 
+/** Assinatura (change notification) do Graph; so os campos usados (nunca clientState). */
+export interface GraphSubscription {
+  id: string;
+  expirationDateTime: string;
+}
+
+export interface CreateSubscriptionInput {
+  mailbox: string;
+  notificationUrl: string;
+  /** Mesma URL do webhook: recebe missed, subscriptionRemoved e reauthorizationRequired. */
+  lifecycleNotificationUrl: string;
+  clientState: string;
+  expirationDateTime: string;
+}
+
+/** Operacoes de assinatura (Mail.Read). Fica fora de SetaDeskGraphClient para nao quebrar quem so le/envia. */
+export interface SetaDeskGraphSubscriptionsApi {
+  createSubscription(input: CreateSubscriptionInput): Promise<GraphSubscription>;
+  renewSubscription(subscriptionId: string, expirationDateTime: string): Promise<GraphSubscription>;
+}
+
 const MESSAGE_SELECT = [
   'id', 'internetMessageId', 'conversationId', 'subject', 'from', 'sender', 'toRecipients', 'ccRecipients',
   'bccRecipients', 'replyTo', 'receivedDateTime', 'internetMessageHeaders', 'body', 'hasAttachments', 'isDraft',
@@ -145,7 +167,7 @@ export function createSetaDeskGraphClient(opts: {
   timeoutMs?: number;
   now?: () => number;
   pageSize?: number;
-}): SetaDeskGraphClient {
+}): SetaDeskGraphClient & SetaDeskGraphSubscriptionsApi {
   const timeoutMs = Math.max(1, opts.timeoutMs ?? SETADESK_GRAPH_TIMEOUT_MS);
   // Timeout de 15 s por chamada: AbortController + corrida com timer (vale mesmo se o fetch ignorar o signal).
   async function timedFetch(url: string, init: { method?: string; headers?: Record<string, string>; body?: string }) {
@@ -228,7 +250,37 @@ export function createSetaDeskGraphClient(opts: {
 
   const userPath = (mailbox: string) => `${SETADESK_GRAPH_BASE}/users/${encodeURIComponent(mailbox)}`;
 
+  function toSubscription(j: any): GraphSubscription {
+    if (!j || typeof j.id !== 'string' || typeof j.expirationDateTime !== 'string') {
+      throw new SetaDeskGraphError('GRAPH_SUBSCRIPTION_INVALID', 502);
+    }
+    return { id: j.id, expirationDateTime: j.expirationDateTime };
+  }
+
   return {
+    async createSubscription(input) {
+      const j = await call(`${SETADESK_GRAPH_BASE}/subscriptions`, {
+        method: 'POST',
+        body: {
+          changeType: 'created',
+          notificationUrl: input.notificationUrl,
+          lifecycleNotificationUrl: input.lifecycleNotificationUrl,
+          resource: `users/${input.mailbox}/mailFolders('inbox')/messages`,
+          expirationDateTime: input.expirationDateTime,
+          clientState: input.clientState,
+        },
+      });
+      return toSubscription(j);
+    },
+
+    async renewSubscription(subscriptionId, expirationDateTime) {
+      const j = await call(`${SETADESK_GRAPH_BASE}/subscriptions/${encodeURIComponent(subscriptionId)}`, {
+        method: 'PATCH',
+        body: { expirationDateTime },
+      });
+      return toSubscription(j);
+    },
+
     async deltaPage(mailbox, cursorUrl, sinceIso) {
       let url: string;
       if (cursorUrl) {

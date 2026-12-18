@@ -23,7 +23,7 @@ import type { ErpCommercialProposal } from '../../db/types';
 import { isProposalValidityExpired, formatProposalValidUntilPtBr } from '../../app/lib/proposal-validity';
 import {
   FORMA_PAGAMENTO_ERP, INDICES_REAJUSTE, MENSAGEM_SEM_CARTAO, PERGUNTA_SERVICO_MODO, PERGUNTA_TIPO_PROPOSTA, ROTULO_FORMA_PAGAMENTO, ROTULO_INDICE,
-  ROTULO_TIPO_PROPOSTA, TIPOS_PROPOSTA, normalizarFormaPagamento, normalizarIndice, normalizarTipoProposta, perguntaCamposDoTipo,
+  ROTULO_TIPO_PROPOSTA, TIPOS_PROPOSTA, normalizarFormaPagamento, normalizarIndice, normalizarTipoProposta, perguntaCamposDoTipo, perguntaEntrega, type PontoEntrega,
   type FormaPagamento, type IndiceReajuste, type TipoProposta,
 } from './proposta-tipo';
 import { extrairIdentificadores, foldTexto, formatarCnpj, soDigitos, type Identificador } from './identificadores';
@@ -773,6 +773,10 @@ const propostaSchema = z
     /** Frete incluso no preco (sem cobranca a parte). */
     frete_incluso: z.boolean().optional(),
     prazo_entrega: z.string().trim().max(120).optional(),
+    /** O vendedor confirmou que o frete fica a definir (16/12/2026: frete é perguntado antes do cartão). */
+    frete_a_definir: z.boolean().optional(),
+    /** O vendedor confirmou o prazo de entrega padrão (conforme disponibilidade). */
+    prazo_entrega_padrao: z.boolean().optional(),
     forma_pagamento: z.enum(['boleto', 'pix', 'ted']).optional(),
     observacoes: z.string().trim().max(1000).optional(),
   })
@@ -872,7 +876,14 @@ function faltandoProposta(a: any): string | null {
     faltam.push(tipo === 'produtos' ? 'os itens com quantidade' : tipo === 'locacao' ? 'os equipamentos com quantidade' : 'a descrição do serviço');
   }
   if (mensalTipo(tipo) && !a.prazo_meses) faltam.push('o prazo do contrato em meses');
-  if (!faltam.length) return null;
+  // Frete e prazo de entrega: confirmados antes do rascunho (Produtos e Locação, 16/12/2026).
+  const entrega: PontoEntrega[] = [];
+  if (tipo === 'produtos' || tipo === 'locacao') {
+    if (!a.frete && !a.frete_incluso && !a.frete_a_definir) entrega.push('frete');
+    if (!a.prazo_entrega && !a.prazo_entrega_padrao) entrega.push('prazo');
+  }
+  if (!faltam.length) return entrega.length ? perguntaEntrega(entrega) : null;
+  for (const c of entrega) faltam.push(c === 'frete' ? 'o valor do frete (ou "incluso" / "a definir")' : 'o prazo de entrega (ou "a combinar")');
   return `${perguntaCamposDoTipo(tipo as TipoProposta)}\nAinda falta: ${faltam.join(', ')}.`;
 }
 
@@ -888,6 +899,8 @@ function coagirProposta(a: any): any {
   if (out.frete === 0) delete out.frete;
   if (out.frete_incluso !== true) delete out.frete_incluso;
   if (out.frete_incluso) delete out.frete;
+  if (out.frete_a_definir !== true || out.frete || out.frete_incluso) delete out.frete_a_definir;
+  if (out.prazo_entrega_padrao !== true || out.prazo_entrega) delete out.prazo_entrega_padrao;
   // Servico pontual e produtos nao tem prazo de contrato (pagamento unico).
   if (out.tipo_proposta === 'servico_pontual' || out.tipo_proposta === 'produtos') {
     delete out.prazo_meses;
@@ -896,6 +909,8 @@ function coagirProposta(a: any): any {
   if (out.tipo_proposta === 'servico_pontual' || out.tipo_proposta === 'servico_mensal') {
     delete out.frete;
     delete out.frete_incluso;
+    delete out.frete_a_definir;
+    delete out.prazo_entrega_padrao;
   }
   return out;
 }
@@ -909,7 +924,8 @@ const criarRascunhoProposta: AssistenteTool<PropostaArgs> = {
   coagir: coagirProposta,
   descricao:
     'Cria uma proposta/orçamento como RASCUNHO no ERP (não envia ao cliente). Exige tipo_proposta: se o usuário não disse o tipo (Produtos, Serviços pontual ou mensal, Locação), NÃO chame esta ferramenta; pergunte o tipo primeiro. ' +
-    'Campos por tipo: locacao = prazo_meses, valor mensal por item, setup (ativação, valor único à parte) e indice_reajuste; servico_mensal = prazo_meses, valor mensal, setup opcional, indice_reajuste; servico_pontual = valor do serviço (pagamento único), sem prazo; produtos = itens com quantidade e valor, frete e prazo_entrega. ' +
+    'Campos por tipo: locacao = prazo_meses, valor mensal por item, setup (ativação, valor único à parte), indice_reajuste, frete e prazo_entrega; servico_mensal = prazo_meses, valor mensal, setup opcional, indice_reajuste; servico_pontual = valor do serviço (pagamento único), sem prazo; produtos = itens com quantidade e valor, frete e prazo_entrega. ' +
+    'Em produtos e locação, confirme com o usuário o frete e o prazo de entrega antes de chamar (se ele mantiver o padrão, use frete_a_definir / prazo_entrega_padrao); em locação e serviço mensal, o prazo do contrato em meses. ' +
     'forma_pagamento só boleto, pix ou ted (Ted / Transferência); nunca cartão. Valor unitário é opcional: sem valor, o item fica a definir.',
   tipo: 'gravacao',
   parameters: {
@@ -942,7 +958,9 @@ const criarRascunhoProposta: AssistenteTool<PropostaArgs> = {
       indice_reajuste: { type: 'string', enum: [...INDICES_REAJUSTE], description: 'Índice de reajuste (locação e serviço mensal). Padrão IPCA.' },
       frete: { type: 'number', description: 'Valor do frete (produtos ou locação).' },
       frete_incluso: { type: 'boolean', description: 'true quando o usuário disser frete incluso.' },
-      prazo_entrega: { type: 'string', description: 'Prazo de entrega (produtos), ex.: "10 dias úteis".' },
+      prazo_entrega: { type: 'string', description: 'Prazo de entrega (produtos e locação), ex.: "10 dias úteis".' },
+      frete_a_definir: { type: 'boolean', description: 'true só quando o usuário confirmar que o frete fica a definir / a combinar / padrão. Sem frete, frete_incluso ou isto, pergunte o frete antes.' },
+      prazo_entrega_padrao: { type: 'boolean', description: 'true só quando o usuário confirmar o prazo de entrega padrão (a combinar / conforme disponibilidade). Sem prazo_entrega ou isto, pergunte o prazo antes.' },
       forma_pagamento: { type: 'string', enum: ['boleto', 'pix', 'ted'], description: 'Boleto, Pix ou Ted / Transferência. Padrão boleto.' },
       observacoes: { type: 'string', description: 'Observações internas (opcional).' },
     },
@@ -969,12 +987,12 @@ const criarRascunhoProposta: AssistenteTool<PropostaArgs> = {
         ...(mensal ? [`${a.tipo_proposta === 'locacao' ? 'Setup / ativação' : 'Setup / implantação'}: ${a.setup ? `${formatBRL(a.setup)} (pagamento único, à parte da mensalidade)` : 'sem setup'}`] : []),
         ...(mensal ? [`Índice de reajuste: ${ROTULO_INDICE[(a.indice_reajuste || 'IPCA') as IndiceReajuste]}${a.indice_reajuste ? '' : ' (padrão)'}`] : []),
         ...(a.tipo_proposta === 'produtos' || a.tipo_proposta === 'locacao'
-          ? [`Frete: ${a.frete_incluso ? 'incluso (sem cobrança à parte)' : a.frete ? formatBRL(a.frete) : 'a definir (padrão; ajuste se precisar)'}`]
+          ? [`Frete: ${a.frete_incluso ? 'incluso (sem cobrança à parte)' : a.frete ? formatBRL(a.frete) : a.frete_a_definir ? 'a definir (confirmado)' : 'a definir (padrão; ajuste se precisar)'}`]
           : []),
         ...(a.prazo_entrega
           ? [`Prazo de entrega: ${a.prazo_entrega}`]
           : a.tipo_proposta === 'produtos' || a.tipo_proposta === 'locacao'
-            ? ['Prazo de entrega: conforme disponibilidade (padrão do sistema)']
+            ? [`Prazo de entrega: conforme disponibilidade (${a.prazo_entrega_padrao ? 'confirmado' : 'padrão do sistema'})`]
             : []),
         `Forma de pagamento: ${ROTULO_FORMA_PAGAMENTO[(a.forma_pagamento || 'boleto') as FormaPagamento]}${a.forma_pagamento ? '' : ' (padrão; pode ser Pix ou Ted / Transferência)'}`,
         ...(semValor(a) ? ['Há itens sem valor: preencha no ERP.'] : []),
