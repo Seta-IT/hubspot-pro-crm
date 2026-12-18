@@ -1,3 +1,5 @@
+import type { SentAttachmentMeta, SentAttachmentStore } from '../modules/email/sent-attachments-store';
+import { sentAttachmentSummary } from './sent-attachments-routes';
 import { stopFollowupForDeal } from '../modules/deals/proposal-followup-service';
 // ============================================================================
 // STI-hub — E-mail individual do CRM pela caixa Outlook 365 do proprio usuario (04/11/2026).
@@ -28,6 +30,9 @@ import {
   GraphError,
   isMailboxFeatureEnabled,
   listGraphFolderSince,
+  listGraphCalendarView,
+  tokenHasCalendarScope,
+  isCalendarSyncEnabled,
   newOAuthState,
   newPkcePair,
   OAUTH_STATE_TTL_MS,
@@ -42,6 +47,7 @@ import { buildTrackedEmailBody, newTrackingId } from '../modules/email/mail-trac
 import { applyServerInlineImages } from '../modules/email/mailbox-inline-images';
 import { parseMailboxAttachments, toGraphFileAttachment, type GraphFileAttachment } from '../modules/email/mailbox-attachments';
 import { SETA_LOGO_ALT, SETA_LOGO_CID, SETA_LOGO_CONTENT_BASE64, SETA_LOGO_CONTENT_TYPE, SETA_LOGO_FILENAME } from '../modules/email/seta-logo';
+import { buildCalendarMeeting, calendarExternalId, CALENDAR_SYNC_FUTURE_DAYS, CALENDAR_SYNC_PAST_DAYS } from '../modules/email/calendar-meetings';
 import { normalizeEmailAddress, normalizeNeverLogPattern, NEVER_LOG_MAX_ENTRIES, shouldLogEmail } from '../modules/email/never-log';
 import {
   newMailboxId,
@@ -158,6 +164,8 @@ export interface MailboxDeps {
   sendLimiter: SlidingWindowRateLimiter;
   /** Remetente transacional (mesmo do ERP) quando a caixa Outlook não envia. */
   resend?: { apiKey: string; from: string } | null;
+  /** Guarda os arquivos anexados junto da ficha (contato/empresa/negócio) depois do envio. */
+  sentAttachments?: SentAttachmentStore | null;
 }
 
 export function newMailboxSendLimiter(): SlidingWindowRateLimiter {
@@ -351,6 +359,11 @@ function checkRecordAccess(repo: CrmRepository, actor: MailboxActor, ref: { cont
 
 /** Token de acesso valido (renova se preciso). Falha de renovacao => caixa em RECONECTAR. */
 export async function getAccessToken(deps: MailboxDeps, account: MailboxAccount): Promise<string | null> {
+  return (await getAccessTokenInfo(deps, account))?.token || null;
+}
+
+/** Token de acesso e escopos concedidos (para saber se a agenda está liberada). */
+export async function getAccessTokenInfo(deps: MailboxDeps, account: MailboxAccount): Promise<{ token: string; scope: string } | null> {
   const cfg = resolveMsGraphConfig();
   if (!cfg || !account.tokenCipher || account.status !== 'ATIVADO') return null;
   let tokens: GraphTokens;
@@ -360,11 +373,11 @@ export async function getAccessToken(deps: MailboxDeps, account: MailboxAccount)
     await deps.store.updateAccount(account.id, { status: 'RECONECTAR', tokenCipher: null });
     return null;
   }
-  if (tokens.expiresAt > Date.now() + 30_000) return tokens.accessToken;
+  if (tokens.expiresAt > Date.now() + 30_000) return { token: tokens.accessToken, scope: tokens.scope || '' };
   try {
-    const next = await refreshGraphTokens(cfg, deps.fetch, tokens.refreshToken);
+    const next = await refreshGraphTokens(cfg, deps.fetch, tokens.refreshToken, tokens.scope);
     await deps.store.updateAccount(account.id, { tokenCipher: sealMailboxSecret(JSON.stringify(next), account.id), tokenExpiresAt: next.expiresAt });
-    return next.accessToken;
+    return { token: next.accessToken, scope: next.scope || '' };
   } catch {
     await deps.store.updateAccount(account.id, { status: 'RECONECTAR', tokenCipher: null });
     return null;
@@ -386,6 +399,10 @@ export interface MailboxSyncResult {
   sent: number;
   skipped: number;
   needsReconnect: number;
+  /** Reuniões da agenda registradas agora (só com MS_GRAPH_CALENDAR_SYNC=1 e Calendars.Read concedido). */
+  meetings?: number;
+  /** Caixas conectadas antes da agenda ser ligada: precisam reconectar para liberar a agenda. */
+  calendarNeedsReconnect?: number;
 }
 
 /** Sincroniza as caixas informadas: respostas (inbox) e enviados pelo Outlook (sentitems). */
@@ -395,12 +412,23 @@ export async function syncMailboxes(deps: MailboxDeps, accounts: MailboxAccount[
   const contacts = contactIndex(deps.repo);
   for (const acc of accounts) {
     if (acc.status !== 'ATIVADO') continue;
-    const token = await getAccessToken(deps, acc);
+    const info = await getAccessTokenInfo(deps, acc);
+    const token = info?.token || null;
     if (!token) {
       out.needsReconnect++;
       continue;
     }
     out.accounts++;
+    if (isCalendarSyncEnabled()) {
+      if (!tokenHasCalendarScope(info?.scope)) out.calendarNeedsReconnect = (out.calendarNeedsReconnect || 0) + 1;
+      else {
+        try {
+          out.meetings = (out.meetings || 0) + (await syncCalendarMeetings(deps, acc, token, contacts, patterns));
+        } catch {
+          /* agenda nunca derruba a sincronização do e-mail */
+        }
+      }
+    }
     for (const folder of ['inbox', 'sentitems'] as const) {
       const sinceField = folder === 'inbox' ? 'lastSyncInboxAt' : 'lastSyncSentAt';
       const since = acc[sinceField] || new Date(Date.now() - MAILBOX_SYNC_LOOKBACK_MS).toISOString();
@@ -474,6 +502,40 @@ export async function syncMailboxes(deps: MailboxDeps, accounts: MailboxAccount[
     }
   }
   return out;
+}
+
+/** Registra no CRM as reuniões da agenda com contatos (janela: 7 dias atrás a 30 dias à frente). */
+async function syncCalendarMeetings(
+  deps: MailboxDeps,
+  acc: MailboxAccount,
+  token: string,
+  contacts: Map<string, { id: string; companyId: string | null }>,
+  patterns: string[]
+): Promise<number> {
+  const now = Date.now();
+  const events = await listGraphCalendarView(
+    deps.fetch,
+    token,
+    new Date(now - CALENDAR_SYNC_PAST_DAYS * 86_400_000).toISOString(),
+    new Date(now + CALENDAR_SYNC_FUTURE_DAYS * 86_400_000).toISOString()
+  );
+  if (!events.length) return 0;
+  const known = new Set(
+    deps.repo
+      .listTimelineEvents({ type: 'MEETING' })
+      .map((e) => String((e.metadata as { externalId?: unknown })?.externalId || ''))
+      .filter(Boolean)
+  );
+  let created = 0;
+  for (const ev of events) {
+    if (known.has(calendarExternalId(ev.id))) continue;
+    const payload = buildCalendarMeeting(ev, acc.ownerEmail, contacts, (addrs) => shouldLogEmail(addrs, patterns));
+    if (!payload) continue;
+    deps.repo.createTimelineEvent(payload);
+    known.add(calendarExternalId(ev.id));
+    created++;
+  }
+  return created;
 }
 
 export async function handleMailboxRoute(
@@ -769,6 +831,22 @@ export async function handleMailboxRoute(
       await deps.store.insertMessage(rec);
       item = toTimelineEmail(rec);
     }
+    // Arquivos anexados ficam guardados junto da ficha (o envio já saiu: falha aqui só avisa).
+    let storedAttachments: SentAttachmentMeta[] = [];
+    if (deps.sentAttachments && parsedAtt.attachments.length) {
+      try {
+        storedAttachments = await deps.sentAttachments.save({
+          module: 'CRM',
+          emailRef: item?.id || `graph:${sent.id}`,
+          subject: v.subject,
+          sentBy: actor.email,
+          links: { contactId: v.contactId || null, companyId: v.companyId || null, dealId: v.dealId || null },
+          files: parsedAtt.attachments.map((a) => ({ filename: a.filename, contentType: a.contentType, contentBase64: a.contentBytes })),
+        });
+      } catch (e) {
+        console.warn('[mailbox] anexos enviados, mas não foi possível guardá-los na ficha', { error: e instanceof Error ? e.message : String(e) });
+      }
+    }
     audit(deps.repo, actor, query, 'MAILBOX_EMAIL_SENT', `${m} ${cleanPath}`, 'SUCCESS',
       `E-mail enviado pela caixa ${account.mailboxAddress} para ${v.to.length + v.cc.length} destinatario(s); registrado: ${logIt ? 'sim' : 'nao'}; anexos: ${attachmentNames.length ? attachmentNames.join(', ') : 'nenhum'}.`);
     return {
@@ -781,6 +859,7 @@ export async function handleMailboxRoute(
           email: item,
           relay: publicClientEmailRelay(delivered.relay),
           fallback: Boolean(delivered.fallback),
+          attachments: storedAttachments.map(sentAttachmentSummary),
         },
       },
     };

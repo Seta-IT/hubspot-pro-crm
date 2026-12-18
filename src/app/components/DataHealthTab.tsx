@@ -27,6 +27,7 @@ import {
 import { AutoCleanResult, DataHealthSummaryReport } from '../../modules/data-health/health-service';
 import { formatBRL } from './ui-helpers';
 import HubspotPendingPanel from './HubspotPendingPanel';
+import HubspotHistoryImportPanel from './HubspotHistoryImportPanel';
 import {
   DH_BLOCK_SIZE,
   DH_COUNTS_URL,
@@ -45,10 +46,30 @@ import type { HpAccessHint } from '../lib/hubspot-pending-ui';
 import { formatPhoneForDisplay } from '../lib/phone-format';
 import { MirrorOrphansPanel } from './MirrorOrphansPanel';
 import { AuditCapacityPanel } from './AuditCapacityPanel';
+import { ticketQueueLabel } from '../lib/setadesk-queues';
 export interface DuplicatesPayload {
   contactDuplicates: DuplicateCandidatePair<Contact>[];
   companyDuplicates: DuplicateCandidatePair<Company>[];
   totalDuplicates: number;
+  /** #129: o bootstrap veio enquanto o índice de duplicados ainda era montado em segundo plano (totais = 0 provisórios). */
+  pending?: boolean;
+}
+
+/** Tempo máximo de espera pelos pares duplicados; depois disso a aba mostra erro em vez de ficar carregando para sempre. */
+export const DUPLICATES_LOAD_TIMEOUT_MS = 120_000;
+
+/** Contador da aba "Pares Duplicados": "…" enquanto o cálculo em segundo plano não terminou e os pares não chegaram. */
+export function duplicatesTabCounter(input: {
+  pending: boolean;
+  load: 'idle' | 'loading' | 'error' | 'ready';
+  bootstrapTotal: number | string;
+  loadedTotal: number | null | undefined;
+  deferred: boolean;
+  plainTotal: number | null | undefined;
+}): number | string {
+  if (input.pending && input.load !== 'ready') return input.load === 'error' ? '!' : '…';
+  if (input.deferred) return input.load !== 'ready' ? (input.load === 'error' ? '!' : input.bootstrapTotal) : input.loadedTotal ?? 0;
+  return input.plainTotal ?? 0;
 }
 
 interface DataHealthTabProps {
@@ -99,12 +120,24 @@ export default function DataHealthTab({
     | 'CRM'
     | 'ERP'
     | 'CHAMADOS';
+  // Data Health de chamados (16/12): nota e pendencias calculadas dos chamados reais (antes "95" fixo).
+  const ticketHealthIssues = (tk: ServiceTicket): string[] => {
+    const issues: string[] = [];
+    if (!tk.companyId) issues.push('sem empresa');
+    if (!tk.contactId && !tk.requesterEmail) issues.push('sem solicitante');
+    if (!ticketQueueLabel(tk)) issues.push('sem fila');
+    return issues;
+  };
+  const ticketsWithIssues = resolvedScope === 'CHAMADOS' ? tickets.filter((tk) => ticketHealthIssues(tk).length > 0).length : 0;
+  const ticketHealthScore = tickets.length ? Math.round(((tickets.length - ticketsWithIssues) / tickets.length) * 100) : 100;
   // CCE-2: o bootstrap traz só os totais de duplicados (deferred). Os pares são buscados aqui,
   // em páginas de GET /api/data-health/duplicates, quando a tela abre.
   const [loadedDuplicates, setLoadedDuplicates] = useState<DuplicatesPayload | null>(null);
   // Revisão Nova: estados de carregamento e erro, para não mostrar "Zero Duplicidades" enquanto carrega ou se falhar.
   const [duplicatesLoad, setDuplicatesLoad] = useState<'idle' | 'loading' | 'error' | 'ready'>('idle');
   const deferredDuplicates = Boolean((duplicates as (DuplicatesPayload & { deferred?: boolean }) | null | undefined)?.deferred);
+  // #129: índice de duplicados ainda em cálculo no servidor; o bootstrap manda pending com total 0 provisório.
+  const bootstrapPending = Boolean(duplicates?.pending);
   // Blocos de 500 (15/12): só o primeiro bloco de cada tipo ao abrir; o resto vem em "Carregar mais".
   const [dupCursors, setDupCursors] = useState<{ contact: string | null; company: string | null; contactTotal: number; companyTotal: number }>({
     contact: null,
@@ -118,8 +151,10 @@ export default function DataHealthTab({
     if (!deferredDuplicates) return;
     let cancelled = false;
     setDuplicatesLoad('loading');
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), DUPLICATES_LOAD_TIMEOUT_MS);
     (async () => {
-      const res = await fetch(dhDuplicatesUrl(), { cache: 'no-store' });
+      const res = await fetch(dhDuplicatesUrl(), { cache: 'no-store', signal: controller.signal });
       if (!res.ok) {
         if (!cancelled) setDuplicatesLoad('error');
         return;
@@ -144,9 +179,11 @@ export default function DataHealthTab({
       setDuplicatesLoad('ready');
     })().catch(() => {
       if (!cancelled) setDuplicatesLoad('error');
-    });
+    }).finally(() => clearTimeout(timer));
     return () => {
       cancelled = true;
+      clearTimeout(timer);
+      controller.abort();
     };
   }, [deferredDuplicates, duplicates]);
   const loadMoreDuplicates = async (kind: 'contact' | 'company') => {
@@ -180,6 +217,15 @@ export default function DataHealthTab({
   };
   const bootstrapDuplicatesTotal = duplicates?.totalDuplicates ?? 0;
   const duplicatesPending = deferredDuplicates && duplicatesLoad !== 'ready';
+  const duplicatesCounter = duplicatesTabCounter({
+    pending: bootstrapPending,
+    load: duplicatesLoad,
+    bootstrapTotal: bootstrapDuplicatesTotal,
+    loadedTotal: loadedDuplicates?.totalDuplicates,
+    deferred: deferredDuplicates,
+    plainTotal: duplicates?.totalDuplicates,
+  });
+  const duplicatesComputing = bootstrapPending && duplicatesLoad !== 'ready' && duplicatesLoad !== 'error';
   if (deferredDuplicates) duplicates = loadedDuplicates;
 
   const [mergingKey, setMergingKey] = useState<string | null>(null);
@@ -359,14 +405,14 @@ export default function DataHealthTab({
             {resolvedScope === 'ERP'
               ? 'ERP'
               : resolvedScope === 'CHAMADOS'
-                ? 'GOVERNANÇA DE DADOS EXCLUSIVA • MÓDULO STI HUB DESK SERVICE / NOC'
+                ? 'GOVERNANÇA DE DADOS EXCLUSIVA • MÓDULO DESK SERVICE'
                 : 'GOVERNANÇA DE DADOS EXCLUSIVA • MÓDULO CRM (SALES & MARKETING HUB)'}
           </span>
           <h3 className="text-sm sm:text-base font-semibold text-slate-900">
             {resolvedScope === 'ERP'
               ? 'Data Health do ERP'
               : resolvedScope === 'CHAMADOS'
-                ? 'Data Health Individual de Chamados (Integridade de Protocolos NOC, Vínculo de Clientes, S/N & SLA)'
+                ? 'Data Health de Chamados (cliente, solicitante, fila e SLA)'
                 : 'Data Health Individual do CRM (Contatos Comerciais, Empresas B2B, Deals & Desduplicação)'}
           </h3>
         </div>
@@ -382,21 +428,21 @@ export default function DataHealthTab({
             <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-6">
               <div className="flex items-center gap-5">
                 <div className="w-24 h-24 rounded-2xl bg-slate-900/90 border-2 border-emerald-400 flex flex-col items-center justify-center shrink-0">
-                  <span className="text-3xl font-semibold text-emerald-300">95</span>
+                  <span className="text-3xl font-semibold text-emerald-300">{ticketHealthScore}</span>
                   <span className="text-[10px] font-semibold uppercase text-slate-300">de 100 pts</span>
                   <span className="mt-1 px-2 py-0.5 rounded-full text-[9px] font-semibold bg-emerald-500/20 text-emerald-300 border border-emerald-400/40">
-                    SLA &amp; NOC OK
+                    {ticketsWithIssues} com pendência
                   </span>
                 </div>
                 <div className="space-y-1.5">
                   <span className="px-2.5 py-0.5 rounded-full bg-white/10 text-emerald-300 text-[10px] font-semibold uppercase">
-                    AUDITORIA EXCLUSIVA DA BASE DE CHAMADOS (STI HUB DESK SERVICE &amp; NOC)
+                    AUDITORIA EXCLUSIVA DA BASE DE CHAMADOS (DESK SERVICE)
                   </span>
                   <h2 className="text-lg sm:text-xl font-semibold">
-                    Diagnóstico de Qualidade de Protocolos, Vínculo de Clientes, S/N e Filas NOC
+                    Qualidade dos chamados: cliente, solicitante e fila
                   </h2>
                   <p className="text-xs text-slate-300 max-w-2xl">
-                    Verifica se todos os chamados possuem empresa/cliente vinculado, técnico/fila NOC atribuído, categoria e meta de SLA válidos e número de série (S/N) de equipamento quando aplicável.
+                    Confere se cada chamado tem empresa vinculada, um contato ou e-mail de quem pediu e uma fila de atendimento. A nota é a porcentagem de chamados sem pendência.
                   </p>
                 </div>
               </div>
@@ -404,27 +450,27 @@ export default function DataHealthTab({
 
             <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 mt-5 pt-4 border-t border-white/15 text-xs">
               <div className="p-3 rounded-xl bg-white/10 border border-white/10">
-                <span className="text-slate-300 block">Chamados c/ Cliente Vinculado</span>
+                <span className="text-slate-300 block">Chamados com empresa vinculada</span>
                 <strong className="text-base font-semibold text-white">
-                  {tickets.filter((t) => Boolean(t.companyId)).length} / {tickets.length || 1} Protocolos
+                  {tickets.filter((t) => Boolean(t.companyId)).length} / {tickets.length} chamados
                 </strong>
               </div>
               <div className="p-3 rounded-xl bg-white/10 border border-white/10">
-                <span className="text-slate-300 block">Chamados c/ Fila &amp; Técnico</span>
+                <span className="text-slate-300 block">Chamados com fila</span>
                 <strong className="text-base font-semibold text-emerald-300">
-                  {tickets.filter((t) => Boolean(t.assignee)).length} / {tickets.length || 1} Atribuídos
+                  {tickets.filter((t) => Boolean(ticketQueueLabel(t))).length} / {tickets.length} com fila
                 </strong>
               </div>
               <div className="p-3 rounded-xl bg-white/10 border border-white/10">
-                <span className="text-slate-300 block">Chamados c/ SLA Definido</span>
+                <span className="text-slate-300 block">Chamados com solicitante</span>
                 <strong className="text-base font-semibold text-white">
-                  100% Monitorados 24x7
+                  {tickets.filter((t) => Boolean(t.contactId || t.requesterEmail)).length} / {tickets.length} chamados
                 </strong>
               </div>
               <div className="p-3 rounded-xl bg-white/10 border border-white/10">
-                <span className="text-slate-300 block">Rastreabilidade S/N em RMA</span>
+                <span className="text-slate-300 block">Com número de série (S/N)</span>
                 <strong className="text-base font-semibold text-amber-300">
-                  {tickets.filter((t) => Boolean(t.equipmentSerial)).length} c/ Serial Number
+                  {tickets.filter((t) => Boolean(t.equipmentSerial)).length} chamado(s)
                 </strong>
               </div>
             </div>
@@ -491,12 +537,18 @@ export default function DataHealthTab({
                       {tk.subject}
                     </div>
                     <div className="text-[11px] text-slate-500">
-                      Fila: <strong>{tk.assignee}</strong> • Prioridade: {tk.priority} • S/N: {tk.equipmentSerial || 'N/A'}
+                      Fila: <strong>{ticketQueueLabel(tk) || 'sem fila'}</strong> • Prioridade: {({ CRITICAL: 'P1 • Crítica', HIGH: 'P2 • Alta', MEDIUM: 'P3 • Média', LOW: 'P4 • Baixa' } as Record<string, string>)[tk.priority] || tk.priority} • S/N: {tk.equipmentSerial || '—'}
                     </div>
                   </div>
-                  <span className="px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[10px] font-semibold">
-                    PROTOCOLO ÍNTEGRO
-                  </span>
+                  {ticketHealthIssues(tk).length === 0 ? (
+                    <span className="shrink-0 px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[10px] font-semibold">
+                      Sem pendência
+                    </span>
+                  ) : (
+                    <span className="shrink-0 px-2 py-0.5 rounded bg-amber-100 text-amber-900 text-[10px] font-semibold text-right">
+                      {ticketHealthIssues(tk).join(' • ')}
+                    </span>
+                  )}
                 </div>
               ))}
             </div>
@@ -939,7 +991,7 @@ export default function DataHealthTab({
           }`}
         >
           <GitMerge className="w-4 h-4 text-[#1e3a6e]" />
-          Pares Duplicados ({duplicatesPending ? (duplicatesLoad === 'error' ? '!' : bootstrapDuplicatesTotal) : duplicates?.totalDuplicates ?? 0})
+          Pares Duplicados ({duplicatesCounter})
         </button>
 
         <button
@@ -1006,11 +1058,13 @@ export default function DataHealthTab({
               className={`bg-white rounded-2xl border p-8 text-center space-y-2 ${duplicatesLoad === 'error' ? 'border-rose-200' : 'border-slate-200'}`}
             >
               <h3 className="text-base font-semibold text-slate-900">
-                {duplicatesLoad === 'error' ? 'Não foi possível carregar os pares duplicados.' : 'Carregando pares duplicados…'}
+                {duplicatesLoad === 'error' ? 'Não foi possível carregar os pares duplicados.' : duplicatesComputing ? 'Calculando pares duplicados…' : 'Carregando pares duplicados…'}
               </h3>
               <p className="text-xs text-slate-500">
                 {duplicatesLoad === 'error'
                   ? 'Tente atualizar a tela. Nenhum par foi considerado resolvido.'
+                  : duplicatesComputing
+                    ? 'Calculando os pares duplicados em segundo plano. O número aparece quando terminar.'
                   : `${bootstrapDuplicatesTotal} par(es) informado(s) pela carga inicial.`}
               </p>
             </div>
@@ -1508,6 +1562,7 @@ export default function DataHealthTab({
 
       {/* TAB 4: STALE RECORDS (>90 DAYS) & ROTTING DEALS */}
       {activeIssueTab === 'HUBSPOT_PENDING' && <HubspotPendingPanel access={hubspotPendingAccess} />}
+      {activeIssueTab === 'HUBSPOT_PENDING' && <HubspotHistoryImportPanel />}
 
       {activeIssueTab === 'STALE' && (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">

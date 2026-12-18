@@ -55,6 +55,8 @@ import {
   type TimelinePayload,
 } from './ActivityWindows';
 import { agendaFromSources, type ActivityAssoc, type AgendaItem, type MoreOptionId } from '../lib/activity-composer';
+import RecordActivityFeed, { requestTaskToggle } from './record-page/RecordActivityFeed';
+import { toActivityItems, type TaskLike } from '../lib/contact-record';
 import { buildDealAssociationPatch, readAssocIds, type AssociationKind } from '../lib/association-panel';
 import {
   buildPipelineChangePatch,
@@ -68,6 +70,8 @@ import { copySignedProposalLink } from '../lib/proposal-link-client';
 import { CrmEmailComposerModal } from './email/CrmRecordEmailSection';
 import type { EnrichedDeal } from './DealsKanbanTab';
 import DealInlineProperty from './DealInlineProperty';
+import { findProperty, propertyDisplay, propertyRawValue, selectOptions, useCrmProperties } from '../lib/crm-properties-client';
+import { resolveOptionValue } from '../../modules/properties/property-definitions';
 import { canEditDealAsOwner, DEAL_NOT_OWNER_HINT, DEAL_NOT_OWNER_MESSAGE, type DealEditActor } from '../lib/deal-owner-edit';
 import {
   buildDealFieldPatch,
@@ -105,12 +109,6 @@ function formatPropDateTime(iso: string | null | undefined): string {
 
 function formatDateBR(iso: string | null | undefined): string {
   return formatPropDateTime(iso) === '--' ? '--' : formatPropDateTime(iso).slice(0, 10);
-}
-
-function monthKey(iso: string): string {
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return 'Sem data';
-  return d.toLocaleDateString('pt-BR', { month: 'long', year: 'numeric' });
 }
 
 function propVal(deal: EnrichedDeal, key: string): unknown {
@@ -192,6 +190,8 @@ const CANONICAL_CUSTOM_KEYS = new Set([
   'acquisitionChannel',
   'canal_de_aquisicao',
   'canal_aquisicao',
+  'deal_lost_reason',
+  'deal_won_reason',
   'last_meeting_scheduled',
   'data_da_ultima_reuniao_agendada',
   'hs_last_meeting_date',
@@ -345,9 +345,10 @@ export default function DealRecordDrawer({
   canViewCompanies = false,
   canViewDeals = false,
 }: DealRecordDrawerProps) {
+  const dealPropDefs = useCrmProperties('DEAL');
   const [centerTab, setCenterTab] = useState<'OVERVIEW' | 'ACTIVITIES' | 'FLOW' | 'CHAT'>('ACTIVITIES');
-  const [activityFilter, setActivityFilter] = useState<'ALL' | 'NOTE' | 'EMAIL' | 'CALL' | 'TASK' | 'MEETING'>('ALL');
-  const [activitySearch, setActivitySearch] = useState('');
+  // Tarefas do negócio: viram cards com o círculo de concluir na linha do tempo.
+  const [dealTasks, setDealTasks] = useState<TaskLike[]>([]);
   const [aboutOpen, setAboutOpen] = useState(true);
   const [collapsedCards, setCollapsedCards] = useState<Record<string, boolean>>({});
   const [emailOpen, setEmailOpen] = useState(false);
@@ -428,27 +429,31 @@ export default function DealRecordDrawer({
   const monthly = deal.mrr ?? null;
   const total = deal.value ?? null;
 
-  const filteredTimeline = useMemo(() => {
-    const q = activitySearch.trim().toLowerCase();
-    return timeline
-      .filter((e) => (activityFilter === 'ALL' ? true : e.type === activityFilter))
-      .filter((e) => {
-        if (!q) return true;
-        return `${e.title} ${e.body || ''} ${e.actor}`.toLowerCase().includes(q);
-      })
-      .slice()
-      .sort((a, b) => +new Date(b.createdAt) - +new Date(a.createdAt));
-  }, [timeline, activityFilter, activitySearch]);
-
-  const grouped = useMemo(() => {
-    const map = new Map<string, TimelineEvent[]>();
-    for (const evt of filteredTimeline) {
-      const k = monthKey(evt.createdAt);
-      if (!map.has(k)) map.set(k, []);
-      map.get(k)!.push(evt);
+  const loadDealTasks = React.useCallback(async () => {
+    try {
+      const res = await fetch(`/api/tasks?dealId=${encodeURIComponent(deal.id)}`, { cache: 'no-store' });
+      const json = res.ok ? await res.json() : { data: [] };
+      setDealTasks(Array.isArray(json.data) ? json.data.filter((t: { dealId?: string | null }) => t.dealId === deal.id) : []);
+    } catch {
+      setDealTasks([]);
     }
-    return Array.from(map.entries());
-  }, [filteredTimeline]);
+  }, [deal.id]);
+  // Recarrega também quando a linha do tempo muda (nova atividade/tarefa registrada pelo pai).
+  useEffect(() => {
+    void loadDealTasks();
+  }, [loadDealTasks, timeline]);
+
+  const activityItems = useMemo(() => toActivityItems({ timeline, tasks: dealTasks }), [timeline, dealTasks]);
+
+  const toggleTask = async (taskId: string, done: boolean) => {
+    const r = await requestTaskToggle(fetch, taskId, done);
+    if (!r.ok) {
+      onShowToast?.(r.error);
+      throw new Error(r.error);
+    }
+    onShowToast?.(done ? 'Tarefa concluída.' : 'Tarefa reaberta.');
+    await loadDealTasks();
+  };
 
   // Número/Link da Proposta são editáveis; quando vazios, mostram o valor da proposta do ERP vinculada a ESTE negócio
   // (`proposals` também traz propostas da mesma empresa: nunca tratar a primeira da lista como se fosse do negócio).
@@ -506,7 +511,21 @@ export default function DealRecordDrawer({
     : customExtra.slice(0, ABOUT_PREVIEW_LIMIT);
   const aboutHasMore = customExtra.length > ABOUT_PREVIEW_LIMIT && !showAllAbout;
 
-  const solutionValue = dash(firstProp(deal, ['solutionTag', 'solucao', 'solução']));
+  // Paridade HubSpot (16/12): Solução, Canal e motivos são listas com o valor interno do HubSpot.
+  const solucaoDef = findProperty(dealPropDefs, 'solucao');
+  const canalDef = findProperty(dealPropDefs, 'canal_de_aquisicao');
+  const lostDef = findProperty(dealPropDefs, 'deal_lost_reason');
+  const wonDef = findProperty(dealPropDefs, 'deal_won_reason');
+  const solucaoRaw = propertyRawValue(solucaoDef, 'solucao', deal.customProperties) ?? firstProp(deal, ['solutionTag', 'solucao', 'solução']);
+  const canalRaw = propertyRawValue(canalDef, 'canal_de_aquisicao', deal.customProperties) ?? firstProp(deal, ['acquisitionChannel', 'canal_de_aquisicao', 'canal_aquisicao']);
+  const lostOptRaw = propertyRawValue(lostDef, 'deal_lost_reason', deal.customProperties);
+  const wonOptRaw = propertyRawValue(wonDef, 'deal_won_reason', deal.customProperties);
+  const enumEditValue = (def: typeof solucaoDef, raw: unknown) => {
+    if (raw === undefined || raw === null || raw === '') return '';
+    const s = String(raw).split(';')[0];
+    return (def && resolveOptionValue(def, s)) || '';
+  };
+  const solutionValue = dash(propertyDisplay(solucaoDef, solucaoRaw) || undefined);
   const solutionEditTags: string[] = [];
   const solutionOnlyRaw = firstProp(deal, ['solutionTag', 'solucao', 'solução']);
   if (Array.isArray(solutionOnlyRaw)) {
@@ -597,7 +616,7 @@ export default function DealRecordDrawer({
       company: patch.companyId ? companies.find((c) => c.id === patch.companyId) || deal.company : deal.company,
       customProperties: patch.customProperties as EnrichedDeal['customProperties'],
     });
-    const word = kind === 'contacts' ? 'Contato' : kind === 'companies' ? 'Empresa' : kind === 'tickets' ? 'STI HUB Desk Service' : 'Negócio';
+    const word = kind === 'contacts' ? 'Contato' : kind === 'companies' ? 'Empresa' : kind === 'tickets' ? 'Desk Service' : 'Negócio';
     onShowToast?.(ids.length > 1 ? `${ids.length} registros associados ao negócio.` : `${word} associado(a) ao negócio.`);
     if (onRefreshAll) await onRefreshAll();
   };
@@ -627,6 +646,7 @@ export default function DealRecordDrawer({
       throw new Error(msg);
     }
     onShowToast?.('Tarefa criada.');
+    await loadDealTasks();
   };
 
   // Agenda da semana (reunioes registradas + tarefas do usuario) para a Programacao.
@@ -790,7 +810,7 @@ export default function DealRecordDrawer({
         countLabel: (n) => `${n} ${n === 1 ? 'empresa associada' : 'empresas associadas'}`,
       },
       tickets: {
-        title: 'Tickets/Chamados associados',
+        title: 'Chamados do Desk Service associados',
         placeholder: 'Buscar ticket',
         countLabel: (n) => `${n} ${n === 1 ? 'ticket associado' : 'tickets associados'}`,
       },
@@ -1305,19 +1325,34 @@ export default function DealRecordDrawer({
                     fieldKey="solution"
                     label="Solução"
                     displayValue={solutionValue}
-                    editValue={solutionValue === '--' ? '' : solutionEditTags.join(', ')}
-                    tags={solutionEditTags.length ? solutionEditTags : undefined}
+                    editValue={enumEditValue(solucaoDef, solucaoRaw)}
+                    kind={solucaoDef ? 'select' : 'text'}
+                    options={[{ value: '', label: '—' }, ...selectOptions(solucaoDef, enumEditValue(solucaoDef, solucaoRaw))]}
                     readOnly={!canEditRecord}
                     onSave={(raw) => saveDealField('solution', raw)}
                   />
                   <DealInlineProperty
                     fieldKey="acquisition"
                     label="Canal de Aquisição"
-                    displayValue={dash(firstProp(deal, ['acquisitionChannel', 'canal_de_aquisicao', 'canal_aquisicao']))}
-                    editValue={dash(firstProp(deal, ['acquisitionChannel', 'canal_de_aquisicao', 'canal_aquisicao'])) === '--' ? '' : String(firstProp(deal, ['acquisitionChannel', 'canal_de_aquisicao', 'canal_aquisicao']) || '')}
+                    displayValue={dash(propertyDisplay(canalDef, canalRaw) || undefined)}
+                    editValue={enumEditValue(canalDef, canalRaw)}
+                    kind={canalDef ? 'select' : 'text'}
+                    options={[{ value: '', label: '—' }, ...selectOptions(canalDef, enumEditValue(canalDef, canalRaw))]}
                     readOnly={!canEditRecord}
                     onSave={(raw) => saveDealField('acquisition', raw)}
                   />
+                  {shouldShowWonReason(currentStage) && wonDef && (
+                    <DealInlineProperty
+                      fieldKey="won_reason_option"
+                      label="Motivo do ganho"
+                      displayValue={dash(propertyDisplay(wonDef, wonOptRaw) || undefined)}
+                      editValue={enumEditValue(wonDef, wonOptRaw)}
+                      kind="select"
+                      options={[{ value: '', label: '—' }, ...selectOptions(wonDef, enumEditValue(wonDef, wonOptRaw))]}
+                      readOnly={!canEditRecord}
+                      onSave={(raw) => saveDealField('wonReasonOption', raw)}
+                    />
+                  )}
                   {shouldShowWonReason(currentStage) && (
                     <DealInlineProperty
                       fieldKey="won_reason"
@@ -1327,6 +1362,18 @@ export default function DealRecordDrawer({
                       kind="textarea"
                       readOnly={!canEditRecord}
                       onSave={(raw) => saveDealField('wonReason', raw)}
+                    />
+                  )}
+                  {shouldShowLostReason(currentStage) && lostDef && (
+                    <DealInlineProperty
+                      fieldKey="lost_reason_option"
+                      label="Motivo da perda"
+                      displayValue={dash(propertyDisplay(lostDef, lostOptRaw) || undefined)}
+                      editValue={enumEditValue(lostDef, lostOptRaw)}
+                      kind="select"
+                      options={[{ value: '', label: '—' }, ...selectOptions(lostDef, enumEditValue(lostDef, lostOptRaw))]}
+                      readOnly={!canEditRecord}
+                      onSave={(raw) => saveDealField('lostReasonOption', raw)}
                     />
                   )}
                   {shouldShowLostReason(currentStage) && (
@@ -1502,116 +1549,33 @@ export default function DealRecordDrawer({
                   </div>
                 </div>
               ) : (
-                <div className="p-3 space-y-3">
-                  <div className="flex flex-wrap items-center gap-0 border-b border-slate-100">
-                    {(
-                      [
-                        { id: 'ALL', label: 'Todas as atividades' },
-                        { id: 'NOTE', label: 'Observações' },
-                        { id: 'EMAIL', label: 'E-mails' },
-                        { id: 'CALL', label: 'Chamadas' },
-                        { id: 'TASK', label: 'Tarefas' },
-                        { id: 'MEETING', label: 'Reuniões' },
-                      ] as const
-                    ).map((f) => (
-                      <button
-                        key={f.id}
-                        type="button"
-                        onClick={() => setActivityFilter(f.id)}
-                        className={`px-2.5 py-2 text-[11px] font-semibold border-b-2 cursor-pointer ${
-                          activityFilter === f.id
-                            ? 'border-accent text-accent'
-                            : 'border-transparent text-slate-500 hover:text-slate-800'
-                        }`}
-                      >
-                        {f.label}
-                      </button>
-                    ))}
-                  </div>
-
-                  <div className="flex flex-wrap items-center gap-2">
-                    <div className="relative flex-1 min-w-[180px]">
-                      <Search className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400" />
-                      <input
-                        type="search"
-                        value={activitySearch}
-                        onChange={(e) => setActivitySearch(e.target.value)}
-                        placeholder="Pesquisar atividades"
-                        className="w-full pl-8 pr-3 py-1.5 rounded-md border border-slate-200 text-xs"
-                      />
-                    </div>
-                    <select className="px-2 py-1.5 rounded-md border border-slate-200 text-[11px] text-slate-600" defaultValue="ALL" aria-label="Atividade">
-                      <option value="ALL">Atividade</option>
-                      <option value="NOTE">Observação</option>
-                      <option value="EMAIL">E-mail</option>
-                      <option value="CALL">Chamada</option>
-                      <option value="TASK">Tarefa</option>
-                      <option value="MEETING">Reunião</option>
-                    </select>
-                    <select className="px-2 py-1.5 rounded-md border border-slate-200 text-[11px] text-slate-600" defaultValue="ANY" aria-label="Data da atividade">
-                      <option value="ANY">Data da atividade</option>
-                      <option value="7">Últimos 7 dias</option>
-                      <option value="30">Últimos 30 dias</option>
-                    </select>
-                    <select className="px-2 py-1.5 rounded-md border border-slate-200 text-[11px] text-slate-600" defaultValue="ANY" aria-label="Atividade atribuída a">
-                      <option value="ANY">Atividade atribuída a</option>
-                      <option value="ME">Eu</option>
-                    </select>
-                    <button type="button" className="text-[11px] font-semibold text-slate-500 hover:text-slate-800 cursor-pointer">
-                      Recolher tudo
-                    </button>
-                  </div>
-
-                  <div className="flex justify-end gap-3">
-                    <button
-                      type="button"
-                      onClick={() => openActivity('LOG', 'EMAIL')}
-                      className="text-[11px] font-semibold text-slate-500 hover:text-slate-800 cursor-pointer"
-                    >
-                      Registrar e-mail
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setEmailOpen(true)}
-                      className="text-[11px] font-semibold text-accent hover:underline cursor-pointer"
-                    >
-                      Enviar por e-mail
-                    </button>
-                  </div>
-
-
-                  {loadingDetail ? (
-                    <p className="text-xs font-semibold text-slate-500">Carregando atividades...</p>
-                  ) : grouped.length === 0 ? (
-                    <p className="text-xs font-semibold text-slate-500">Nenhuma atividade neste filtro.</p>
-                  ) : (
-                    <div className="space-y-4">
-                      {grouped.map(([month, items]) => (
-                        <div key={month} className="space-y-2">
-                          <div className="text-[11px] font-semibold text-slate-500 uppercase tracking-wide">
-                            {month}
-                          </div>
-                          {items.map((evt) => (
-                            <div key={evt.id} className="rounded-lg border border-slate-200 bg-white p-3">
-                              <div className="flex items-start justify-between gap-2">
-                                <div className="min-w-0">
-                                  <div className="text-xs font-semibold text-slate-900">{evt.title}</div>
-                                  {evt.body && <p className="text-xs text-slate-600 mt-1 whitespace-pre-line">{evt.body}</p>}
-                                  <div className="text-[10px] font-semibold text-slate-400 mt-1">
-                                    {evt.type} · {evt.actor}
-                                  </div>
-                                </div>
-                                <div className="text-[11px] font-semibold text-slate-500 shrink-0">
-                                  {formatDateTimeBR(evt.createdAt)}
-                                </div>
-                              </div>
-                            </div>
-                          ))}
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </div>
+                loadingDetail ? (
+                  <p className="p-3 text-xs font-semibold text-slate-500">Carregando atividades...</p>
+                ) : (
+                  <RecordActivityFeed
+                    items={activityItems}
+                    testIdPrefix="deal"
+                    onToggleTask={toggleTask}
+                    toolbar={
+                      <div className="flex justify-end gap-3">
+                        <button
+                          type="button"
+                          onClick={() => openActivity('LOG', 'EMAIL')}
+                          className="text-[11px] font-semibold text-slate-500 hover:text-slate-800 cursor-pointer"
+                        >
+                          Registrar e-mail
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setEmailOpen(true)}
+                          className="text-[11px] font-semibold text-accent hover:underline cursor-pointer"
+                        >
+                          Enviar por e-mail
+                        </button>
+                      </div>
+                    }
+                  />
+                )
               )}
             </div>
           </section>
@@ -1693,7 +1657,7 @@ export default function DealRecordDrawer({
                 },
                 {
                   id: 'tickets',
-                  title: 'Tickets/Chamados',
+                  title: 'Desk Service',
                   count: canViewChamados ? associatedTickets.length : 0,
                   visible: true,
                   emptyHint: 'Acompanhe as solicitações dos clientes associadas a este registro.',

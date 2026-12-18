@@ -255,10 +255,15 @@ describe('(3) listas filtradas no servidor: contatos e e-mails', () => {
     assert.ok(list(internal).some((c) => c.id === s.cB.id));
   });
 
-  it('GET /api/contacts: sem sessão 401 e sem módulo CRM 403', async () => {
+  it('GET /api/contacts: sem sessão 401; só Chamados lê a lista toda (Desk Service 16/12), sem escrever', async () => {
     const s = setup();
     assert.equal((await s.call('GET', '/api/contacts')).status, 401);
-    assert.equal((await s.call('GET', '/api/contacts', s.tokNoCrm)).status, 403);
+    const r = await s.call('GET', '/api/contacts', s.tokNoCrm);
+    assert.equal(r.status, 200);
+    const ids = list(r).map((c) => c.id);
+    assert.ok(ids.includes(s.cA.id) && ids.includes(s.cB.id));
+    assert.equal((await s.call('PATCH', `/api/contacts/${s.cA.id}`, s.tokNoCrm, { firstName: 'X' })).status, 403);
+    assert.equal((await s.call('DELETE', `/api/contacts/${s.cA.id}`, s.tokNoCrm)).status, 403);
   });
 
   it('GET /api/communications/emails: só e-mails de vínculos da própria carteira', async () => {

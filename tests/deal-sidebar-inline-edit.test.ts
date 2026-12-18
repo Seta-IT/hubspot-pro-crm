@@ -52,15 +52,21 @@ describe('edição inline do painel Sobre esse Negócio', () => {
     assert.deepEqual(buildDealFieldPatch('mrr', 'R$ 2.000,00', baseDeal), { mrr: 2000, value: 48000 });
     assert.deepEqual(buildDealFieldPatch('value', '120000', baseDeal), { value: 120000, mrr: 5000 });
 
-    const solution = buildDealFieldPatch('solution', 'URA + ramais', baseDeal);
-    assert.equal((solution.customProperties as Record<string, unknown>).solutionTag, 'URA + ramais');
+    // Paridade HubSpot (16/12): grava no nome interno do HubSpot e remove as grafias antigas.
+    const solution = buildDealFieldPatch('solution', 'Cisco', baseDeal);
+    assert.equal((solution.customProperties as Record<string, unknown>).solucao, 'Cisco');
+    assert.equal('solutionTag' in (solution.customProperties as Record<string, unknown>), false);
     assert.equal((solution.customProperties as Record<string, unknown>).otherFlag, true);
 
-    const acquisition = buildDealFieldPatch('acquisition', 'Inbound', baseDeal);
+    const acquisition = buildDealFieldPatch('acquisition', 'Inbound - Site', baseDeal);
     assert.equal(
-      (acquisition.customProperties as Record<string, unknown>).acquisitionChannel,
-      'Inbound'
+      (acquisition.customProperties as Record<string, unknown>).canal_de_aquisicao,
+      'Inbound - Site'
     );
+    assert.equal('acquisitionChannel' in (acquisition.customProperties as Record<string, unknown>), false);
+
+    const lostOpt = buildDealFieldPatch('lostReasonOption', 'Price', baseDeal);
+    assert.equal((lostOpt.customProperties as Record<string, unknown>).deal_lost_reason, 'Price');
 
     const description = buildDealFieldPatch('description', 'Novo texto', baseDeal);
     assert.equal((description.customProperties as Record<string, unknown>).description, 'Novo texto');

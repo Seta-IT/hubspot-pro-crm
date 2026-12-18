@@ -28,7 +28,7 @@ import { signActionToken, verifyActionToken } from './confirmation';
 import { rotearPergunta, hojeIso } from './roteador';
 import { resumoConhecimentoParaPrompt } from './conhecimento';
 import { exemplosDialogoParaPrompt } from './treinamento';
-import { avancarFluxo, fluxoSchema, respostaCurtaDeCampo, selecaoSchema, textoMemoriaSugestao, type SaidaFluxo } from './fluxo-proposta';
+import { avancarFluxo, completarEntregaDaConversa, fluxoSchema, respostaCurtaDeCampo, respostaDeEntrega, selecaoSchema, textoMemoriaSugestao, type SaidaFluxo } from './fluxo-proposta';
 import { RESPOSTA_LICAO_CNPJS, RESPOSTA_LICAO_SEGREDO, blocoMemoriasParaPrompt, detectarLicao, respostaLicaoGravada, selecionarMemorias } from './memoria';
 import type { MemoriaAprendida, RegraAcessorio, TipoMemoria } from './conversas-store';
 import { PERGUNTA_QUAL_REGISTRO, marcaContexto, registroEmContexto, rotaDoContexto, termoGenerico, type RegistroContexto } from './contexto';
@@ -102,9 +102,9 @@ const execSchema = z.object({ token: z.string().min(10).max(16_000), confirmar: 
 
 function systemPrompt(user: AssistenteUser, now: number, memorias = ''): string {
   const hoje = hojeIso(now);
-  const mods = [user.moduleAccess.crm && 'CRM', user.moduleAccess.erp && 'ERP', user.moduleAccess.chamados && 'STI HUB Desk Service'].filter(Boolean).join(', ') || 'nenhum';
+  const mods = [user.moduleAccess.crm && 'CRM', user.moduleAccess.erp && 'ERP', user.moduleAccess.chamados && 'Desk Service'].filter(Boolean).join(', ') || 'nenhum';
   return [
-    'Você é o Assistente do STI-hub, sistema da Seta Telecom com STI HUB CRM, STI HUB ERP e STI HUB Desk Service.',
+    'Você é o Assistente do STI-hub, sistema da Seta Telecom com STI HUB CRM, STI HUB ERP e Desk Service.',
     'Responda sempre em português do Brasil, de forma curta e direta, sem emojis. Quando houver registro, cite o número dele.',
     `Hoje é ${hoje} (horário de Brasília). Módulos liberados para este usuário: ${mods}.`,
     'Entenda pedidos informais, com erros de digitação e sinônimos: orçamento = proposta; OS = O.S. = ordem de serviço; NF/NF-e/NFS-e/NFCom = nota fiscal; boleto/cobrança = fatura; cliente = empresa; chamado = ticket. Converta datas relativas (hoje, ontem, mês passado, semana passada, últimos 30 dias, outubro) para AAAA-MM-DD.',
@@ -177,7 +177,7 @@ function coerceNumbers(tool: string, args: any): any {
   return args;
 }
 
-const MODULO_ROTULO: Record<string, string> = { crm: 'CRM', erp: 'ERP', chamados: 'STI HUB Desk Service' };
+const MODULO_ROTULO: Record<string, string> = { crm: 'CRM', erp: 'ERP', chamados: 'Desk Service' };
 
 // ---------------------------------------------------------------------------
 // Chat
@@ -270,9 +270,11 @@ export async function handleChat(rawBody: unknown, deps: AssistenteDeps): Promis
     // Pedido de proposta nova com dados: vai ao modelo (que monta o rascunho), nunca vira consulta.
     // t195u: resposta curta a uma pergunta do rascunho ("boleto", "IGP-M", "sim") também nunca
     // vira consulta (antes "boleto" abria "Consultar faturas").
-    const respostaDoRascunho = !!anterior && anterior.papel === 'assistente' && respostaCurtaDeCampo(last.texto) &&
-      anterior.texto.trim() !== PERGUNTA_QUAL_REGISTRO &&
-      (ehPerguntaFluxoProposta(anterior.texto) || /forma de pagamento|reajuste|prazo do contrato|rascunho/i.test(anterior.texto));
+    const respostaDoRascunho = !!anterior && anterior.papel === 'assistente' && (
+      (respostaCurtaDeCampo(last.texto) &&
+        anterior.texto.trim() !== PERGUNTA_QUAL_REGISTRO &&
+        (ehPerguntaFluxoProposta(anterior.texto) || /forma de pagamento|reajuste|prazo do contrato|rascunho/i.test(anterior.texto))) ||
+      respostaDeEntrega(last.texto, anterior.texto));
     rota = pedidoNovaProposta(last.texto) || respostaDoRascunho ? null : rotearPergunta(textoRota, { agora: deps.now(), respondendoPergunta, contexto });
   } catch {
     rota = null;
@@ -380,6 +382,7 @@ async function proporAcao(nome: string, rawArgs: unknown, textoModelo: string, d
     const tipoConversa = tipoPropostaDaConversa(mensagens);
     if (tipoConversa) cleaned.tipo_proposta = tipoConversa;
   }
+  if (tool.name === 'criar_rascunho_proposta') completarEntregaDaConversa(cleaned, mensagens);
   const args = tool.coagir ? tool.coagir(cleaned) : cleaned;
   if (tool.faltando && tool.disponivel(deps.user)) {
     const pergunta = tool.faltando(args);

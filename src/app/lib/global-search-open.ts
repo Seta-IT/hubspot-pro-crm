@@ -1,5 +1,5 @@
 // Busca global do cabeçalho: decide ONDE abrir o resultado respeitando o módulo atual
-// (CRM, ERP ou STI HUB Desk Service). Quando o tipo não existe no módulo atual, cai no
+// (CRM, ERP ou Desk Service). Quando o tipo não existe no módulo atual, cai no
 // módulo dono do registro (destino sensato).
 
 export type SearchSystemContext = 'CRM' | 'ERP' | 'DESK' | 'OTHER';

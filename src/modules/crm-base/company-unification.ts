@@ -590,3 +590,6 @@ export function undoCompanyMerge(repo: CrmRepository, mergeId: string, actorName
   const done = repo.markCompanyMergeUndone(snap.id, actorName) || snap;
   return { ok: true, snapshot: done, restored, kept: keptNow, movedBack, fieldsRestored };
 }
+
+// Mescla manual de/para do modal do orçamento (16/12/2026).
+export { orientManualCompanyMerge } from './company-merge-selection';
