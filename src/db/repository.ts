@@ -1472,14 +1472,14 @@ export class CrmRepository {
       if (!fs.existsSync(dir)) {
         fs.mkdirSync(dir, { recursive: true });
       }
-      fs.writeFileSync(this.persistPath, JSON.stringify(this.state, null, 2), "utf-8");
+      fs.writeFileSync(this.persistPath, JSON.stringify(this.state), "utf-8");
       this.lastLoadedMtimeMs = fs.statSync(this.persistPath).mtimeMs;
     } catch {
       // Fallback to /tmp/crm-store.json on read-only serverless filesystems (e.g. Vercel)
       try {
         const tmpPath = "/tmp/crm-store.json";
         this.persistPath = tmpPath;
-        fs.writeFileSync(tmpPath, JSON.stringify(this.state, null, 2), "utf-8");
+        fs.writeFileSync(tmpPath, JSON.stringify(this.state), "utf-8");
         this.lastLoadedMtimeMs = fs.statSync(tmpPath).mtimeMs;
       } catch {
         // Ignore write errors if /tmp is also unavailable
@@ -2019,8 +2019,16 @@ export class CrmRepository {
     return this.state;
   }
 
-  loadState(state: CrmDatabaseState): void {
-    const cloned = structuredClone(state);
+  /**
+   * Perf 18/12 ("Carregando atividades..." lento): toda requisicao recarrega o estado do Postgres.
+   * - owned: quem chama entrega uma copia propria (loadStateFromPostgres ja devolve um structuredClone),
+   *   entao nao clona de novo (~15 MB por requisicao).
+   * - skipDiskMirror: com o Postgres como fonte, nao regrava o espelho em disco a cada leitura
+   *   (JSON de ~15 MB, sincrono, bloqueando as outras requisicoes). O singleton ja tem o estado em
+   *   memoria; as gravacoes de verdade (save() das mutacoes) continuam atualizando o arquivo.
+   */
+  loadState(state: CrmDatabaseState, options?: { owned?: boolean; skipDiskMirror?: boolean }): void {
+    const cloned = options?.owned ? state : structuredClone(state);
     if (!cloned.erp || !Array.isArray(cloned.erp.proposals)) {
       cloned.erp = createSeedErpState();
     }
@@ -2037,7 +2045,7 @@ export class CrmRepository {
     // (crm_state_v1). Idempotente; se mudar algo, a próxima gravação da requisição persiste.
     applyUnifiedPipelinesMigration(cloned);
     this.state = cloned;
-    this.save();
+    if (!options?.skipDiskMirror) this.save();
   }
 
   // ==========================================================================

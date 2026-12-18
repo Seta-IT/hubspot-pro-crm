@@ -2433,7 +2433,9 @@ export class CrmApiRouter {
             const sctx = currentStateRequestContext();
             if (sctx) sctx.kvBaselineFingerprint = kvPersistFingerprint(pgState, isProposalsTableState(pgState));
           }
-          this.repo.loadState(pgState);
+          // Perf 18/12: loadStateFromStore devolve uma copia propria (ja alterada acima), sem
+          // clonar de novo nem regravar o espelho em disco a cada leitura.
+          this.repo.loadState(pgState, { owned: true, skipDiskMirror: true });
           if (isProposalsTableState(pgState)) {
             this.proposalTableCtx = { hydrated: new Map(), strictInserts: false };
           }
