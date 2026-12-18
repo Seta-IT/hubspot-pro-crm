@@ -20,7 +20,7 @@ const DISPOSABLE_EMAIL_DOMAINS = new Set([
   'throwawaymail.com',
 ]);
 
-const FREE_EMAIL_PROVIDERS = new Set([
+export const FREE_EMAIL_PROVIDERS: ReadonlySet<string> = new Set([
   'gmail.com',
   'googlemail.com',
   'outlook.com',
