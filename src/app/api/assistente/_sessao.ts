@@ -1,5 +1,6 @@
 // STI-hub — Assistente: sessão do usuário (cookie stihub_session + MFA) comum às rotas do
 // assistente, e a rota genérica das conversas / memória aprendida / regras de acessórios.
+import { origemMutacaoPermitida } from '../../../modules/assistente/origem';
 import { NextRequest, NextResponse } from 'next/server';
 import { verifyStiHubSessionToken } from '../../lib/auth';
 import { isSessionTokenRevoked } from '../../lib/session-revocation';
@@ -42,8 +43,7 @@ export async function rotaAssistenteApi(req: NextRequest, recurso: 'conversas' |
   const method = req.method.toUpperCase() as ApiReq['method'];
   // Mutação só da própria origem (defesa extra contra CSRF além do SameSite do cookie).
   if (method !== 'GET') {
-    const origin = req.headers.get('origin');
-    if (origin && origin !== new URL(req.url).origin) return jsonAssistente(403, { error: 'Origem não permitida.', code: 'ORIGEM' });
+    if (!origemMutacaoPermitida(req.headers.get('origin'), new URL(req.url).origin)) return jsonAssistente(403, { error: 'Origem não permitida.', code: 'ORIGEM' });
   }
   let body: unknown = undefined;
   if (method !== 'GET') {
