@@ -61,6 +61,14 @@ export function stripReasoning(text: string): string {
   return String(text || '').replace(/<think>[\s\S]*?<\/think>/gi, '').replace(/<think>[\s\S]*$/i, '').trim();
 }
 
+/** Pede resposta direta, sem raciocínio longo ("/no_think" no system; modelos que não conhecem ignoram). */
+export function semPensar(messages: LlmMessage[]): LlmMessage[] {
+  const i = messages.findIndex((m) => m.role === 'system');
+  const aviso = '/no_think\nResponda direto: chame a ferramenta certa ou responda em poucas linhas, sem raciocinar por extenso.';
+  if (i < 0) return [{ role: 'system', content: aviso }, ...messages];
+  return messages.map((m, j) => (j === i ? { ...m, content: `${aviso}\n\n${m.content}` } : m));
+}
+
 export function createOmniRouteClient(
   cfg: AssistenteConfig,
   fetchImpl: FetchLike = (u, i) => fetch(u, i),
@@ -124,18 +132,24 @@ export function createOmniRouteClient(
       // para um modelo lento mas vivo (ex.: mistral-large ~25-35 s) nao estourar por 25 s fixos.
       const deadline = clock() + (cfg.totalBudgetMs ?? DEFAULT_TOTAL_BUDGET_MS);
       let last: LlmError | null = null;
-      for (let i = 0; i < models.length; i++) {
-        const model = models[i];
+      // 18/12 (Chatwoot, conversa longa): o principal gastou os tokens raciocinando e voltou vazio,
+      // e o reserva respondeu 502. Resposta vazia => repete o principal uma vez sem raciocínio.
+      const tentativas: Array<{ model: string; semRaciocinio: boolean }> = models.map((m) => ({ model: m, semRaciocinio: false }));
+      for (let i = 0; i < tentativas.length; i++) {
+        const { model, semRaciocinio } = tentativas[i];
         const remaining = deadline - clock();
         if (remaining < 3_000) break;
-        const timeoutMs = i === models.length - 1 ? remaining : Math.min(cfg.timeoutMs, remaining);
+        const timeoutMs = i === tentativas.length - 1 ? remaining : Math.min(cfg.timeoutMs, remaining);
         try {
-          return await callModel(model, messages, tools, timeoutMs);
+          return await callModel(model, semRaciocinio ? semPensar(messages) : messages, tools, timeoutMs);
         } catch (err) {
           const e = err instanceof LlmError ? err : new LlmError('LLM_UNAVAILABLE', 'Provedor de IA indisponível.');
           last = e;
           const retryable = e.code === 'LLM_TIMEOUT' || e.code === 'LLM_RATE_LIMITED' || e.code === 'LLM_BAD_RESPONSE' || (e.status !== undefined && RETRYABLE.has(e.status));
           if (!retryable) throw e;
+          if (e.code === 'LLM_BAD_RESPONSE' && !semRaciocinio && !tentativas.some((t) => t.model === model && t.semRaciocinio)) {
+            tentativas.splice(i + 1, 0, { model, semRaciocinio: true });
+          }
         }
       }
       throw last || new LlmError('LLM_TIMEOUT', 'O provedor de IA demorou demais para responder.');

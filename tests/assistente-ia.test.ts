@@ -510,8 +510,24 @@ describe('assistente — cliente OmniRoute', () => {
       return new Response(JSON.stringify({ model: 'm2', choices: [{ finish_reason: 'tool_calls', message: { content: '', tool_calls: [{ function: { name: 'consultar_propostas', arguments: '{"busca":"4709"}' } }] } }] }), { status: 200 });
     });
     const r = await client.complete([{ role: 'user', content: 'oi' }], []);
-    assert.deepEqual(models, ['m1', 'm2']);
+    assert.deepEqual(models, ['m1', 'm1', 'm2'], 'repete o principal sem raciocínio antes do reserva');
     assert.equal(r.toolCalls[0].name, 'consultar_propostas');
+  });
+
+  it('caso Chatwoot 18/12: principal volta vazio, a repetição sem raciocínio responde e o reserva (fora do ar) nem é chamado', async () => {
+    const chamadas: Array<{ model: string; system: string }> = [];
+    const client = createOmniRouteClient(cfg, async (_u, init) => {
+      const body = JSON.parse(String(init.body));
+      const system = String(body.messages.find((m: any) => m.role === 'system')?.content || '');
+      chamadas.push({ model: body.model, system });
+      if (body.model === 'm2') return new Response('bad gateway', { status: 502 });
+      if (!system.startsWith('/no_think')) return new Response(JSON.stringify({ choices: [{ finish_reason: 'length', message: { content: '<think>longo...' } }] }), { status: 200 });
+      return new Response(JSON.stringify({ choices: [{ finish_reason: 'tool_calls', message: { content: '', tool_calls: [{ function: { name: 'criar_rascunho_proposta', arguments: '{"cliente":"Cesar"}' } }] } }] }), { status: 200 });
+    });
+    const r = await client.complete([{ role: 'system', content: 'Você é o assistente.' }, { role: 'user', content: 'Monte um rascunho de proposta' }], []);
+    assert.deepEqual(chamadas.map((c) => c.model), ['m1', 'm1']);
+    assert.match(chamadas[1].system, /^\/no_think\n[\s\S]*Você é o assistente\.$/);
+    assert.equal(r.toolCalls[0].name, 'criar_rascunho_proposta');
   });
 
   it('401 não tenta o reserva (credencial recusada)', async () => {

@@ -21,6 +21,7 @@ import { extractGcProposalNumber, formatProposalDisplayCode } from '../../app/li
 import { buildProposalInstallments, computeProposalTotals, isAvulsoServiceProposal, proposalSetupFeeLabel, resolveEffectiveProposalBudgetType, resolveProposalAmountDisplay } from '../../app/lib/proposal-share';
 import type { ErpCommercialProposal } from '../../db/types';
 import { isProposalValidityExpired, formatProposalValidUntilPtBr } from '../../app/lib/proposal-validity';
+import { buildEditProposalHref } from '../../app/lib/proposal-validity-return';
 import {
   FORMA_PAGAMENTO_ERP, INDICES_REAJUSTE, MENSAGEM_SEM_CARTAO, PERGUNTA_SERVICO_MODO, PERGUNTA_TIPO_PROPOSTA, ROTULO_FORMA_PAGAMENTO, ROTULO_INDICE,
   ROTULO_TIPO_PROPOSTA, TIPOS_PROPOSTA, normalizarFormaPagamento, normalizarIndice, normalizarTipoProposta, perguntaCamposDoTipo, perguntaEntrega, perguntaValoresModelo, tipoComEquipamento, type PontoEntrega,
@@ -85,6 +86,8 @@ export type AcaoRegistro =
   | { tipo: 'link_cliente_proposta'; rotulo: string; propostaId: string }
   | { tipo: 'link_cliente_fatura'; rotulo: string; faturaId: string }
   | { tipo: 'versao_contrato'; rotulo: string; href: string }
+  /** Link interno que abre o rascunho no editor de Orçamentos (só para quem tem login). */
+  | { tipo: 'link_rascunho'; rotulo: string; href: string }
   | { tipo: 'pdf_proposta'; rotulo: string; propostaId: string }
   | { tipo: 'link_pdf'; rotulo: string; href: string }
   | { tipo: 'aviso'; rotulo: string };
@@ -1029,7 +1032,7 @@ const criarRascunhoProposta: AssistenteTool<PropostaArgs> = {
     const p = res.body?.data || {};
     return {
       ok: true,
-      mensagem: `Rascunho de proposta ${p.code ? `#${p.code} ` : ''}(${ROTULO_TIPO_PROPOSTA[a.tipo_proposta]}) criado para ${cut(emp.company.name, 60)}. Nada foi enviado ao cliente.`,
+      mensagem: `Rascunho de proposta ${p.code ? `#${p.code} ` : ''}(${ROTULO_TIPO_PROPOSTA[a.tipo_proposta]}) criado para ${cut(emp.company.name, 60)}. Nada foi enviado ao cliente. Use "Abrir o rascunho" para editar ou copiar o link.`,
       registro: { tipo: 'proposta', id: String(p.id || ''), codigo: p.code ? String(p.code) : undefined },
       // t195u: depois do Confirmar, os links do rascunho (abrir, Versão contrato, PDF) já aparecem.
       acoes: acoesProposta({ ...p, status: p.status || 'RASCUNHO' }),
@@ -2104,6 +2107,9 @@ export function acoesProposta(p: any): AcaoRegistro[] {
   const out: AcaoRegistro[] = [{ tipo: 'abrir', rotulo: 'Abrir no sistema', alvo: { type: 'PROPOSAL', id }, href: '/?tela=ERP_PROPOSALS' }];
   // Emitir o link de um RASCUNHO muda a situacao para Enviada (regra da rota): o chat nao faz isso.
   if (String(p?.status || '') === 'RASCUNHO') {
+    // 18/12 (Marcéllo): a IA cria o rascunho e entrega o link do draft na conversa.
+    const editar = buildEditProposalHref(id);
+    if (editar) out.push({ tipo: 'link_rascunho', rotulo: 'Abrir o rascunho', href: editar });
     out.push({ tipo: 'aviso', rotulo: 'Rascunho: o link do cliente sai quando a proposta for enviada (gerar o link pela lista muda a situação para Enviada).' });
   } else {
     out.push({ tipo: 'link_cliente_proposta', rotulo: 'Copiar link do cliente', propostaId: id });
