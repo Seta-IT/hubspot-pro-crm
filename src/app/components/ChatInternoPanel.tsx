@@ -520,66 +520,83 @@ export default function ChatInternoPanel({ system = 'crm' }: { system?: HeaderSy
           </div>
 
           {/* Lista de conversas */}
+          {/* Tela inicial: buscar e escolher com quem falar, criar grupo e retomar conversas */}
           {view === 'lista' && (
             <>
               <div className="p-2 border-b border-slate-100 flex items-center gap-2">
-                <label className="flex-1 flex items-center gap-1 rounded border border-slate-300 px-2 py-1">
+                <label className="flex-1 flex items-center gap-1 rounded border border-slate-300 px-2 py-1.5">
                   <Search className="w-3.5 h-3.5 text-slate-400" />
-                  <input value={busca} onChange={(e) => setBusca(e.target.value)} placeholder="Buscar conversas" className="flex-1 text-[12px] outline-none" />
+                  <input autoFocus value={busca} onChange={(e) => setBusca(e.target.value)} placeholder="Buscar pessoa ou conversa" className="flex-1 text-[12px] outline-none" data-testid="chat-interno-busca" />
                 </label>
-                <button
-                  type="button"
-                  onClick={() => abrirNova('direta')}
-                  title="Nova conversa com uma pessoa"
-                  className="inline-flex items-center gap-1 rounded px-2.5 py-1.5 text-white text-[11.5px] font-semibold cursor-pointer"
-                  style={{ backgroundColor: accent.base }}
-                  data-testid="chat-interno-nova"
-                >
-                  <MessagesSquare className="w-3.5 h-3.5" /> Nova
-                </button>
                 <button
                   type="button"
                   onClick={() => abrirNova('grupo')}
                   title="Criar um grupo"
-                  className="inline-flex items-center gap-1 rounded px-2.5 py-1.5 text-[11.5px] font-semibold cursor-pointer border"
-                  style={{ color: accent.base, borderColor: accent.base }}
+                  className="inline-flex items-center gap-1 rounded px-2.5 py-1.5 text-white text-[11.5px] font-semibold cursor-pointer"
+                  style={{ backgroundColor: accent.base }}
                   data-testid="chat-interno-novo-grupo"
                 >
-                  <Users className="w-3.5 h-3.5" /> Grupo
+                  <Users className="w-3.5 h-3.5" /> Novo grupo
                 </button>
               </div>
-              <ul className="flex-1 overflow-y-auto" data-testid="chat-interno-lista">
-                {conversasFiltradas.length === 0 && (
-                  <li className="px-4 py-6 text-[12px] text-slate-500 text-center">
-                    {busca ? 'Nada encontrado.' : 'Nenhuma conversa ainda. Clique em Nova para falar com alguém ou em Grupo para criar um grupo.'}
-                  </li>
+              <div className="flex-1 overflow-y-auto">
+                {erro && <p className="px-3 pt-2 text-[11px] text-red-700">{erro}</p>}
+                {conversasFiltradas.length > 0 && (
+                  <>
+                    <p className="px-3 pt-3 pb-1 text-[10.5px] font-semibold uppercase tracking-wide text-slate-500">Conversas</p>
+                    <ul data-testid="chat-interno-lista">
+                      {conversasFiltradas.map((c) => {
+                        const nome = nomeDaConversa(c, meuUid);
+                        const outro = c.participantes.find((p) => p.uid !== meuUid);
+                        const u = c.ultimaMensagem;
+                        const prefixo = u ? (u.autorUid === meuUid ? 'Você: ' : c.tipo === 'grupo' ? `${u.autorNome.split(' ')[0]}: ` : '') : '';
+                        return (
+                          <li key={c.id} className="border-b border-slate-100">
+                            <button type="button" onClick={() => void abrirConversa(c)} className="w-full flex items-center gap-2.5 px-3 py-2.5 text-left hover:bg-slate-50 cursor-pointer">
+                              <Avatar uid={outro?.uid || c.id} nome={nome} grupo={c.tipo === 'grupo'} />
+                              <span className="flex-1 min-w-0">
+                                <span className="flex items-center justify-between gap-2">
+                                  <span className={`text-[12.5px] truncate ${c.naoLidas ? 'font-bold text-slate-900' : 'font-semibold text-slate-800'}`}>{nome}</span>
+                                  <span className="text-[10px] text-slate-500 shrink-0">{horaCurta(u?.criadaEm || c.atualizadaEm)}</span>
+                                </span>
+                                <span className="flex items-center justify-between gap-2">
+                                  <span className={`text-[11.5px] truncate ${c.naoLidas ? 'text-slate-800' : 'text-slate-500'}`}>{u ? prefixo + u.texto.replace(/\s+/g, ' ') : 'Sem mensagens'}</span>
+                                  {c.naoLidas > 0 && (
+                                    <span className="shrink-0 min-w-[18px] h-[18px] px-1 rounded-full text-white text-[10px] font-bold leading-[18px] text-center" style={{ backgroundColor: accent.base }}>{c.naoLidas}</span>
+                                  )}
+                                </span>
+                              </span>
+                            </button>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  </>
                 )}
-                {conversasFiltradas.map((c) => {
-                  const nome = nomeDaConversa(c, meuUid);
-                  const outro = c.participantes.find((p) => p.uid !== meuUid);
-                  const u = c.ultimaMensagem;
-                  const prefixo = u ? (u.autorUid === meuUid ? 'Você: ' : c.tipo === 'grupo' ? `${u.autorNome.split(' ')[0]}: ` : '') : '';
-                  return (
+                <p className="px-3 pt-3 pb-1 text-[10.5px] font-semibold uppercase tracking-wide text-slate-500">Pessoas</p>
+                <ul data-testid="chat-interno-pessoas">
+                  {colegas.length === 0 && <li className="px-4 py-4 text-[12px] text-slate-500 text-center">Carregando a equipe…</li>}
+                  {colegas.length > 0 && colegasFiltrados.length === 0 && <li className="px-4 py-4 text-[12px] text-slate-500 text-center">Ninguém encontrado.</li>}
+                  {colegasFiltrados.map((c) => (
                     <li key={c.id} className="border-b border-slate-100">
-                      <button type="button" onClick={() => void abrirConversa(c)} className="w-full flex items-center gap-2.5 px-3 py-2.5 text-left hover:bg-slate-50 cursor-pointer">
-                        <Avatar uid={outro?.uid || c.id} nome={nome} grupo={c.tipo === 'grupo'} />
+                      <button
+                        type="button"
+                        disabled={carregando}
+                        onClick={() => void criar({ com: c.id })}
+                        title={`Conversar com ${c.nome}`}
+                        className="w-full flex items-center gap-2.5 px-3 py-2 text-left hover:bg-slate-50 cursor-pointer disabled:cursor-wait"
+                      >
+                        <Avatar uid={c.id} nome={c.nome} />
                         <span className="flex-1 min-w-0">
-                          <span className="flex items-center justify-between gap-2">
-                            <span className={`text-[12.5px] truncate ${c.naoLidas ? 'font-bold text-slate-900' : 'font-semibold text-slate-800'}`}>{nome}</span>
-                            <span className="text-[10px] text-slate-500 shrink-0">{horaCurta(u?.criadaEm || c.atualizadaEm)}</span>
-                          </span>
-                          <span className="flex items-center justify-between gap-2">
-                            <span className={`text-[11.5px] truncate ${c.naoLidas ? 'text-slate-800' : 'text-slate-500'}`}>{u ? prefixo + u.texto.replace(/\s+/g, ' ') : 'Sem mensagens'}</span>
-                            {c.naoLidas > 0 && (
-                              <span className="shrink-0 min-w-[18px] h-[18px] px-1 rounded-full text-white text-[10px] font-bold leading-[18px] text-center" style={{ backgroundColor: accent.base }}>{c.naoLidas}</span>
-                            )}
-                          </span>
+                          <span className="block text-[12.5px] font-semibold text-slate-800 truncate">{c.nome}</span>
+                          <span className="block text-[11px] text-slate-500 truncate">{[c.cargo, c.setor].filter(Boolean).join(' · ') || '\u00a0'}</span>
                         </span>
+                        <MessagesSquare className="w-4 h-4 text-slate-400 shrink-0" />
                       </button>
                     </li>
-                  );
-                })}
-              </ul>
+                  ))}
+                </ul>
+              </div>
             </>
           )}
 
