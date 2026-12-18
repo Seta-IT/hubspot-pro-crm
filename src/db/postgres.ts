@@ -687,6 +687,34 @@ export function kvPersistFingerprint(state: CrmDatabaseState, tableMode: boolean
 }
 
 /**
+ * Perf 18/12 (regra para o sistema todo): foto barata do documento que seria gravado, uma string
+ * JSON por chave de primeiro nivel. Tirada logo depois da carga (mesmos objetos que a rota altera),
+ * serve para saber, na hora de gravar, se a rota mudou alguma coisa. JSON.stringify comum (~10x mais
+ * barato que a forma canonica): uma diferenca so de ordem de chaves conta como mudanca e grava, que e
+ * o lado seguro.
+ */
+export function kvStateJsonSnapshot(state: CrmDatabaseState, tableMode: boolean): Map<string, string> {
+  const kvState = stateForKvPersist(state);
+  const payload = stripErpTableResourcesForKv(tableMode ? stateForKvTableMode(kvState) : kvState) as unknown as Record<string, unknown>;
+  const out = new Map<string, string>();
+  for (const [k, v] of Object.entries(payload)) {
+    if (v === undefined || typeof v === 'function') continue;
+    out.set(k, JSON.stringify(v) ?? 'null');
+  }
+  return out;
+}
+
+/** true = o documento que seria gravado e identico a foto (nenhuma chave mudou, entrou ou saiu). */
+export function kvStateJsonUnchanged(baseline: Map<string, string>, state: CrmDatabaseState, tableMode: boolean): boolean {
+  const now = kvStateJsonSnapshot(state, tableMode);
+  if (now.size !== baseline.size) return false;
+  for (const [k, v] of now) {
+    if (baseline.get(k) !== v) return false;
+  }
+  return true;
+}
+
+/**
  * JSON com as chaves de todo objeto em ordem — mesma semantica do JSON.stringify (toJSON, undefined/
  * funcoes omitidos em objetos e null em arrays, numeros nao finitos => null). So para comparar.
  */

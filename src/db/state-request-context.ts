@@ -13,6 +13,12 @@ export interface StateRequestContext {
    */
   kvBaselineFingerprint?: string;
   /**
+   * Perf 18/12: foto JSON por chave (kvStateJsonSnapshot) logo depois da carga, em toda requisicao
+   * de escrita. Na gravacao, igual => nada mudou e o crm_state_v1 (~23 MB) nao e regravado.
+   * Zerada depois de qualquer gravacao.
+   */
+  kvBaselineJson?: Map<string, string>;
+  /**
    * CISO 26/11 (Lote 2, 3): compare-and-swap de registro do ERP no JSON. A rota confere a versao e
    * registra aqui; a gravacao confere de novo DENTRO da transacao, com a linha do crm_kv_store travada
    * (SELECT ... FOR UPDATE). Versao diferente no banco => KvRecordVersionConflictError (409), nada gravado.
