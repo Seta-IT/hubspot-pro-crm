@@ -5,7 +5,7 @@
 // o contato/empresa do STI-hub, liga a empresa, pede o rascunho de proposta à IA e envia o
 // link do cliente na conversa. Tudo com a sessão do STI-hub (mesmo site que o Chatwoot).
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Bot, Building2, CheckCircle2, ExternalLink, FileText, LifeBuoy, Loader2, Pencil, RefreshCw, Send, User } from 'lucide-react';
+import { Bot, Building2, CheckCircle2, ExternalLink, FileText, LifeBuoy, Loader2, Pencil, RefreshCw, Search, Send, User } from 'lucide-react';
 import AssistenteIaPanel from './AssistenteIaPanel';
 import { ASSISTENTE_PERGUNTAR_EVENT } from '../lib/assistente-chat-texto';
 import { conversaDoAppContext } from '../../modules/chatwoot/core';
@@ -186,6 +186,171 @@ function ChamadoDaConversa({ conversa, versao }: { conversa: number; versao: num
         </div>
       ) : null}
     </section>
+  );
+}
+
+interface EmpresaAchada extends Empresa {
+  base: 'PRINCIPAL' | 'SECUNDARIA';
+  cidade: string | null;
+  uf: string | null;
+}
+interface ResultadoBusca {
+  termo: string;
+  cnpj: string | null;
+  empresas: EmpresaAchada[];
+  sugestao: { nome: string; razaoSocial: string; cnpj: string; cidade: string; uf: string; situacao: string } | null;
+  foraDaCarteira: boolean;
+  aviso: string;
+}
+
+// Busca por CNPJ ou nome (18/12): empresa que existe liga com confirmação; CNPJ que não existe
+// vem com os dados da Receita para criar, também só depois do "Confirmar".
+function BuscaEmpresa({ contato, onPronto }: { contato: Contato; onPronto: () => void }) {
+  const [termo, setTermo] = useState('');
+  const [buscando, setBuscando] = useState(false);
+  const [res, setRes] = useState<ResultadoBusca | null>(null);
+  const [erro, setErro] = useState('');
+  const [confirmar, setConfirmar] = useState<EmpresaAchada | null>(null);
+  const [nomeNova, setNomeNova] = useState('');
+  const [criarPorNome, setCriarPorNome] = useState(false);
+  const [ocupado, setOcupado] = useState(false);
+
+  const buscar = async (e?: React.FormEvent) => {
+    e?.preventDefault();
+    const t = termo.trim();
+    if (!t) return;
+    setBuscando(true);
+    setErro('');
+    setRes(null);
+    setConfirmar(null);
+    setCriarPorNome(false);
+    const r = await chamar('GET', `/api/chatwoot/buscar-empresa?q=${encodeURIComponent(t)}`);
+    setBuscando(false);
+    if (r.status !== 200 || !r.data?.data) return setErro(r.data?.error || 'Não consegui buscar.');
+    const d = r.data.data as ResultadoBusca;
+    setRes(d);
+    setNomeNova(d.sugestao?.nome || (d.cnpj ? '' : t));
+  };
+
+  const vincular = async (e: EmpresaAchada) => {
+    setOcupado(true);
+    const r = await chamar('POST', '/api/chatwoot/vincular', { contactId: contato.id, companyId: e.id });
+    setOcupado(false);
+    if (r.status !== 200) return setErro(r.data?.error || 'Não consegui vincular.');
+    onPronto();
+  };
+
+  const criar = async () => {
+    if (!nomeNova.trim()) return;
+    setOcupado(true);
+    const s = res?.sugestao;
+    const r = await chamar('POST', '/api/chatwoot/criar-empresa', {
+      contactId: contato.id,
+      nome: nomeNova.trim(),
+      cnpj: s?.cnpj || '',
+      cidade: s?.cidade || '',
+      uf: s?.uf || '',
+      confirmado: true,
+    });
+    setOcupado(false);
+    if (r.status !== 201) return setErro(r.data?.error || 'Não consegui criar a empresa.');
+    onPronto();
+  };
+
+  const btn = 'inline-flex items-center gap-1 rounded px-2.5 py-1.5 text-[12px] font-semibold cursor-pointer disabled:opacity-50';
+  const btnPrim = `${btn} bg-[#0b3d91] text-white hover:bg-[#0a3480]`;
+  const btnSec = `${btn} border border-slate-300 text-slate-700 hover:bg-slate-50`;
+  const primeiroNome = contato.nome.split(/\s+/)[0] || 'o contato';
+
+  return (
+    <div className="space-y-1.5 border-t border-slate-100 pt-2">
+      <form className="flex gap-2" onSubmit={buscar}>
+        <input
+          value={termo}
+          onChange={(e) => setTermo(e.target.value)}
+          placeholder="Buscar empresa por CNPJ ou nome"
+          aria-label="Buscar empresa por CNPJ ou nome"
+          className="flex-1 rounded border border-slate-300 px-2 py-1"
+          maxLength={100}
+        />
+        <button type="submit" className={btnSec} disabled={buscando || !termo.trim()}>
+          {buscando ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Search className="w-3.5 h-3.5" />} Buscar
+        </button>
+      </form>
+      {erro && <p className="text-red-700">{erro}</p>}
+      {res && (
+        <div className="space-y-1.5">
+          {res.empresas.map((e) => (
+            <div key={e.id} className="rounded border border-slate-100 p-2">
+              <div className="flex items-center justify-between gap-2">
+                <span>
+                  {e.name}
+                  {e.base === 'PRINCIPAL' && <span className="ml-1 rounded bg-blue-100 px-1.5 text-[11px] text-blue-800">ERP</span>}
+                  <span className="block text-slate-500">{[e.cnpj, [e.cidade, e.uf].filter(Boolean).join('/')].filter(Boolean).join(' · ')}</span>
+                </span>
+                {confirmar?.id !== e.id && (
+                  <button type="button" className={btnSec} disabled={ocupado} onClick={() => setConfirmar(e)}>
+                    Vincular
+                  </button>
+                )}
+              </div>
+              {confirmar?.id === e.id && (
+                <div className="mt-1 flex flex-wrap items-center gap-2">
+                  <span>
+                    Vincular {primeiroNome} a {e.name}?
+                  </span>
+                  <button type="button" className={btnPrim} disabled={ocupado} onClick={() => vincular(e)}>
+                    {ocupado ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <CheckCircle2 className="w-3.5 h-3.5" />} Confirmar
+                  </button>
+                  <button type="button" className={btnSec} disabled={ocupado} onClick={() => setConfirmar(null)}>
+                    Cancelar
+                  </button>
+                </div>
+              )}
+            </div>
+          ))}
+          {res.foraDaCarteira && <p className="text-amber-900">Esse CNPJ já está no STI-hub, mas fora da sua carteira. Peça ao responsável pela conta para vincular.</p>}
+          {res.sugestao && (
+            <div className="space-y-1.5 rounded border border-amber-200 bg-amber-50 p-2">
+              <p>
+                O CNPJ {res.sugestao.cnpj} não está no STI-hub.
+                {res.sugestao.razaoSocial ? ` Na Receita: ${res.sugestao.razaoSocial}` : ''}
+                {res.sugestao.cidade ? ` (${[res.sugestao.cidade, res.sugestao.uf].filter(Boolean).join('/')})` : ''}
+                {res.sugestao.situacao && res.sugestao.situacao !== 'ATIVA' ? `, situação ${res.sugestao.situacao}` : ''}. Criar e vincular a {primeiroNome}?
+              </p>
+              {res.aviso && <p className="text-amber-900">{res.aviso}</p>}
+              <input value={nomeNova} onChange={(e) => setNomeNova(e.target.value)} className="w-full rounded border border-slate-300 bg-white px-2 py-1" aria-label="Nome da empresa" />
+              <button type="button" className={btnPrim} disabled={ocupado || !nomeNova.trim()} onClick={criar}>
+                {ocupado ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <CheckCircle2 className="w-3.5 h-3.5" />} Confirmar e criar
+              </button>
+            </div>
+          )}
+          {!res.cnpj && !res.empresas.length && (
+            <div className="space-y-1.5">
+              <p className="text-slate-500">Nenhuma empresa com esse nome. Tente pelo CNPJ, que já traz os dados da Receita.</p>
+              {criarPorNome ? (
+                <div className="space-y-1.5 rounded border border-amber-200 bg-amber-50 p-2">
+                  <p>Criar a empresa sem CNPJ e vincular a {primeiroNome}?</p>
+                  <input value={nomeNova} onChange={(e) => setNomeNova(e.target.value)} className="w-full rounded border border-slate-300 bg-white px-2 py-1" aria-label="Nome da empresa" />
+                  <div className="flex gap-2">
+                    <button type="button" className={btnPrim} disabled={ocupado || !nomeNova.trim()} onClick={criar}>
+                      {ocupado ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <CheckCircle2 className="w-3.5 h-3.5" />} Confirmar e criar
+                    </button>
+                    <button type="button" className={btnSec} disabled={ocupado} onClick={() => setCriarPorNome(false)}>
+                      Cancelar
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <button type="button" className={btnSec} onClick={() => setCriarPorNome(true)}>
+                  Criar “{res.termo}”
+                </button>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+    </div>
   );
 }
 
@@ -410,8 +575,9 @@ export default function ChatwootPanel({ chatwootOrigin }: { chatwootOrigin: stri
                     </button>
                   </div>
                 ) : (
-                  <p className="text-slate-500">Contato sem empresa e sem pista para sugerir uma.</p>
+                  <p className="text-slate-500">Contato sem empresa. Busque pelo CNPJ ou pelo nome para ligar.</p>
                 )}
+                {!ctx.empresa && <BuscaEmpresa key={ctx.contato.id} contato={ctx.contato} onPronto={recarregar} />}
               </section>
             )}
 

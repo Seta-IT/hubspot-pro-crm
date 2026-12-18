@@ -17,7 +17,7 @@ import {
   pedidoRascunhoIa,
   sugestaoEmpresaNova,
 } from '../src/modules/chatwoot/core';
-import { contexto, criarEmpresa, enviarProposta, origemPermitida, vincularEmpresa, type ApiCall, type ChatwootDeps } from '../src/modules/chatwoot/service';
+import { buscarEmpresa, contexto, criarEmpresa, enviarProposta, origemPermitida, vincularEmpresa, type ApiCall, type ChatwootDeps } from '../src/modules/chatwoot/service';
 import { isAllowedChatwootRoute } from '../src/modules/chatwoot/api-caller';
 import { applyBaseSecurityHeaders, isPublicStiHubPath } from '../src/middleware';
 import { buildEditProposalHref, isInternalFlowHref, proposalFlowNavigation } from '../src/app/lib/proposal-validity-return';
@@ -265,6 +265,91 @@ describe('chatwoot — empresa e envio', () => {
     assert.deepEqual(chamadas.map((c) => `${c.method} ${c.path}`), ['POST /api/companies', 'PATCH /api/contacts/ct-1', 'POST /api/timeline']);
   });
 
+  it('buscar por CNPJ: acha a empresa pelo CNPJ exato, com a ligada ao ERP primeiro', async () => {
+    const { api, chamadas } = fakeApi({
+      'GET /api/companies': () => ({
+        status: 200,
+        body: {
+          data: [
+            { id: 'co-sec', name: 'Acme (HubSpot)', cnpj: '11.222.333/0001-81' },
+            { id: 'co-outra', name: 'Outra', cnpj: '11.222.333/0001-99' },
+            { id: 'co-erp', name: 'ACME LTDA', cnpj: '11.222.333/0001-81', customProperties: { gestaoClickClientId: '123' } },
+          ],
+        },
+      }),
+    });
+    const r = await buscarEmpresa('11.222.333/0001-81', deps(fakeCw(), api));
+    assert.equal(r.status, 200);
+    const d = (r.body as any).data;
+    assert.deepEqual(d.empresas.map((e: any) => e.id), ['co-erp', 'co-sec']);
+    assert.equal(d.empresas[0].base, 'PRINCIPAL');
+    assert.equal(d.sugestao, null);
+    assert.match(chamadas[0].path, /search=11222333000181/);
+    assert.ok(!chamadas.some((c) => c.path.startsWith('/api/cnpj')));
+  });
+
+  it('buscar por CNPJ que não existe: traz a sugestão da Receita para criar', async () => {
+    const { api } = fakeApi({
+      'GET /api/companies': () => ({ status: 200, body: { data: [] } }),
+      'GET /api/cnpj/lookup': () => ({ status: 200, body: { data: { razaoSocial: 'ACME COMERCIO LTDA', nomeFantasia: 'Acme', cidade: 'Teresina', uf: 'PI', situacaoCadastral: 'ATIVA' } } }),
+    });
+    const r = await buscarEmpresa('11222333000181', { ...deps(fakeCw(), api), empresaPorCnpj: async () => null });
+    const d = (r.body as any).data;
+    assert.equal(d.empresas.length, 0);
+    assert.deepEqual(d.sugestao, { nome: 'Acme', razaoSocial: 'ACME COMERCIO LTDA', cnpj: '11.222.333/0001-81', cidade: 'Teresina', uf: 'PI', situacao: 'ATIVA' });
+  });
+
+  it('buscar por CNPJ fora da carteira: não sugere criar nem mostra o nome', async () => {
+    const { api, chamadas } = fakeApi({ 'GET /api/companies': () => ({ status: 200, body: { data: [] } }) });
+    const r = await buscarEmpresa('11222333000181', { ...deps(fakeCw(), api), empresaPorCnpj: async () => ({ id: 'co-z' }) });
+    const d = (r.body as any).data;
+    assert.equal(d.foraDaCarteira, true);
+    assert.equal(d.sugestao, null);
+    assert.ok(!JSON.stringify(d).includes('co-z'));
+    assert.ok(!chamadas.some((c) => c.path.startsWith('/api/cnpj')));
+  });
+
+  it('buscar: CNPJ com dígito errado e termo curto são recusados sem chamar nada', async () => {
+    const { api, chamadas } = fakeApi({});
+    assert.equal((await buscarEmpresa('11.222.333/0001-82', deps(fakeCw(), api))).status, 400);
+    assert.equal((await buscarEmpresa('ac', deps(fakeCw(), api))).status, 400);
+    assert.equal(chamadas.length, 0);
+  });
+
+  it('buscar por nome devolve as empresas que o roteador mostra', async () => {
+    const { api } = fakeApi({ 'GET /api/companies': () => ({ status: 200, body: { data: [{ id: 'co-1', name: 'ACME', city: 'Recife', state: 'PE' }] } }) });
+    const r = await buscarEmpresa('acme', deps(fakeCw(), api));
+    const d = (r.body as any).data;
+    assert.equal(d.cnpj, null);
+    assert.deepEqual(d.empresas[0], { id: 'co-1', name: 'ACME', domain: null, cnpj: null, base: 'SECUNDARIA', cidade: 'Recife', uf: 'PE' });
+  });
+
+  it('criar com CNPJ grava o CNPJ formatado e recusa duplicata da base inteira', async () => {
+    const { api, chamadas } = fakeApi({
+      'POST /api/companies': (b) => ({ status: 201, body: { data: { id: 'co-3', ...b } } }),
+      'PATCH /api/contacts/ct-1': () => ({ status: 200, body: { data: {} } }),
+      'POST /api/timeline': () => ({ status: 201, body: { data: {} } }),
+    });
+    const corpo = { contactId: 'ct-1', nome: 'Acme', cnpj: '11222333000181', cidade: 'Teresina', uf: 'pi', confirmado: true };
+    const dup = await criarEmpresa(corpo, { ...deps(fakeCw(), api), empresaPorCnpj: async () => ({ id: 'co-z' }) });
+    assert.equal(dup.status, 409);
+    assert.equal(chamadas.length, 0);
+    const r = await criarEmpresa(corpo, { ...deps(fakeCw(), api), empresaPorCnpj: async () => null });
+    assert.equal(r.status, 201);
+    assert.deepEqual(chamadas[0].body, { name: 'Acme', domain: null, cnpj: '11.222.333/0001-81', city: 'Teresina', state: 'PI' });
+    assert.equal((await criarEmpresa({ ...corpo, cnpj: '123' }, deps(fakeCw(), api))).status, 400);
+  });
+
+  it('vincular empresa liga o contato e anota na linha do tempo', async () => {
+    const { api, chamadas } = fakeApi({
+      'PATCH /api/contacts/ct-1': () => ({ status: 200, body: { data: {} } }),
+      'POST /api/timeline': () => ({ status: 201, body: { data: {} } }),
+    });
+    const r = await vincularEmpresa({ contactId: 'ct-1', companyId: 'co-1' }, deps(fakeCw(), api));
+    assert.equal(r.status, 200);
+    assert.deepEqual(chamadas.map((c) => `${c.method} ${c.path}`), ['PATCH /api/contacts/ct-1', 'POST /api/timeline']);
+  });
+
   it('vincular empresa repassa a recusa do roteador (carteira)', async () => {
     const { api } = fakeApi({ 'PATCH /api/contacts/ct-1': () => ({ status: 404, body: { error: 'Registro não encontrado.' } }) });
     const r = await vincularEmpresa({ contactId: 'ct-1', companyId: 'co-x' }, deps(fakeCw(), api));
@@ -312,6 +397,8 @@ describe('chatwoot — travas de rota e moldura', () => {
   it('lista fixa de rotas internas', () => {
     assert.ok(isAllowedChatwootRoute('POST', '/api/erp/proposals/p1/public-link'));
     assert.ok(isAllowedChatwootRoute('GET', '/api/contacts?search=x'));
+    assert.ok(isAllowedChatwootRoute('GET', '/api/cnpj/lookup?cnpj=11222333000181'));
+    assert.ok(!isAllowedChatwootRoute('POST', '/api/cnpj/lookup'));
     assert.ok(!isAllowedChatwootRoute('DELETE', '/api/contacts/1'));
     assert.ok(!isAllowedChatwootRoute('POST', '/api/erp/proposals/p1/approve'));
     assert.ok(!isAllowedChatwootRoute('GET', '/api/contacts/../iam/users'));
