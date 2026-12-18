@@ -250,6 +250,8 @@ export default function CompanyRecordPage(props: CompanyRecordPageProps) {
   }, [activityWin?.kind, activityWin?.seq, currentUserName, f]);
 
   const data = load.state === 'ready' ? load.data : null;
+  // Antes dos returns de carregando/erro: hook depois deles quebra a ficha ("Rendered more hooks").
+  const [emailDraft, setEmailDraft] = useState<EmailDraft | null>(null);
   const activityItems: ActivityItem[] = useMemo(
     () => (data ? toActivityItems({ timeline: data.timeline || [], tasks: data.tasks || [], emails, history: hubspotHistory, now }) : []),
     [data, emails, now, hubspotHistory]
@@ -338,7 +340,6 @@ export default function CompanyRecordPage(props: CompanyRecordPageProps) {
     await reload();
   };
 
-  const [emailDraft, setEmailDraft] = useState<EmailDraft | null>(null);
   const emailActions: EmailActivityActions = {
     onReply: canSendEmail
       ? (it) => {
