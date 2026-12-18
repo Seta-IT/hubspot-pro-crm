@@ -67,6 +67,7 @@ import { displayTicketCommentBody, displayTicketCompanyCnpj, displayTicketDescri
 /** E1: tamanho da pagina das listas de chamados na tela. */
 const TICKET_LIST_PAGE_SIZE = 50;
 import ClientEmailComposerModal, { ClientEmailInitialPayload } from './ClientEmailComposerModal';
+import SentEmailAttachmentsList from './email/SentEmailAttachmentsList';
 import DataHealthTab from './DataHealthTab';
 import ServiceDeskTrashDialog from './ServiceDeskTrashDialog';
 import {
@@ -385,6 +386,8 @@ export default function ServiceDeskTab({
   // Create Ticket Modal
   const [showNewModal, setShowNewModal] = useState(false);
   const [emailModalPayload, setEmailModalPayload] = useState<ClientEmailInitialPayload | null>(null);
+  /** Sobe a cada e-mail enviado do chamado, para recarregar os arquivos anexados. */
+  const [sentEmailCount, setSentEmailCount] = useState(0);
   const [newSubject, setNewSubject] = useState('');
   const [newDesc, setNewDesc] = useState('');
   const [newCategory, setNewCategory] = useState<TicketCategory>('INCIDENT');
@@ -2233,6 +2236,8 @@ export default function ServiceDeskTab({
                 <p className="text-xs font-semibold text-slate-500">Nenhuma mensagem neste chamado ainda.</p>
               )}
 
+              <SentEmailAttachmentsList linkKey="ticketId" linkId={activeTicket.id} refreshKey={sentEmailCount} />
+
               {ticketThread.map((c) => (
                 <div
                   key={c.id}
@@ -2354,6 +2359,7 @@ export default function ServiceDeskTab({
         <ClientEmailComposerModal
           payload={emailModalPayload}
           onClose={() => setEmailModalPayload(null)}
+          onSentSuccess={() => setSentEmailCount((n) => n + 1)}
         />
       )}
 

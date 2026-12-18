@@ -16,6 +16,7 @@ import {
   type TimelineEmailView,
 } from './mailbox-client';
 import { CrmEmailComposerModal } from './CrmEmailComposerModal';
+import SentEmailAttachmentsList from './SentEmailAttachmentsList';
 import type { ComposerContactInput, ComposerRecordKind } from '../../lib/email-composer';
 
 export { CrmEmailComposerModal } from './CrmEmailComposerModal';
@@ -55,6 +56,12 @@ export default function CrmRecordEmailSection({
   const [error, setError] = useState<string | null>(null);
   const [composerOpen, setComposerOpen] = useState(false);
   const [syncing, setSyncing] = useState(false);
+  const [sentCount, setSentCount] = useState(0);
+  const attachmentLink = record.dealId
+    ? ({ key: 'dealId', id: record.dealId } as const)
+    : record.companyId
+      ? ({ key: 'companyId', id: record.companyId } as const)
+      : ({ key: 'contactId', id: record.contactId || null } as const);
 
   const load = useCallback(async () => {
     if (!q) return;
@@ -118,6 +125,8 @@ export default function CrmRecordEmailSection({
         </ul>
       )}
 
+      <SentEmailAttachmentsList linkKey={attachmentLink.key} linkId={attachmentLink.id} refreshKey={sentCount} />
+
       {composerOpen && (
         <CrmEmailComposerModal
           record={record}
@@ -133,6 +142,7 @@ export default function CrmRecordEmailSection({
           onClose={() => setComposerOpen(false)}
           onSent={(result) => {
             void load();
+            setSentCount((n) => n + 1);
             if (!result?.fallback) setComposerOpen(false);
           }}
         />

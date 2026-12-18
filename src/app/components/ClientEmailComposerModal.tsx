@@ -5,6 +5,8 @@ import { buildClientEmailGreeting } from '../lib/client-email-greeting';
 import { proposalEmailLinkGate, requestSignedProposalLink, type SignedLinkState } from '../lib/proposal-link-client';
 import { assignInternalFlowHref, signedLinkRecovery } from '../lib/proposal-validity-return';
 import { EMAIL_OUTLOOK_FALLBACK_NOTICE } from '../lib/client-email-send-ui';
+import SentEmailAttachmentsList, { type SentAttachmentLinkKey } from './email/SentEmailAttachmentsList';
+import EmailAttachmentPicker, { toUserAttachmentPayload, type PickedEmailAttachment } from './email/EmailAttachmentPicker';
 import { requestSignedInvoiceLink } from '../lib/invoice-link-client';
 import { buildContractEmailBody, buildContractEmailSubject } from '../lib/contract-email-payload';
 import {
@@ -328,6 +330,18 @@ export default function ClientEmailComposerModal({
   const [subjectDirty, setSubjectDirty] = useState(false);
   const [bodyDirty, setBodyDirty] = useState(false);
   const [attachServiceOrder, setAttachServiceOrder] = useState<boolean>(Boolean(payload.serviceOrderId));
+  /** Arquivos escolhidos pelo usuário (além dos documentos que o sistema já anexa). */
+  const [userFiles, setUserFiles] = useState<PickedEmailAttachment[]>([]);
+  // Arquivos já enviados por e-mail neste documento (proposta, fatura, contrato ou OS).
+  const sentFilesLink: { key: SentAttachmentLinkKey; id: string } | null = payload.proposalId
+    ? { key: 'proposalId', id: payload.proposalId }
+    : payload.contractId
+      ? { key: 'contractId', id: payload.contractId }
+      : payload.invoiceId
+        ? { key: 'invoiceId', id: payload.invoiceId }
+        : payload.serviceOrderId
+          ? { key: 'serviceOrderId', id: payload.serviceOrderId }
+          : null;
   // OS: o documento enviado e a Ordem de Servico (o tipo tecnico do e-mail segue Chamado).
   const docBadge = payload.serviceOrderId ? 'Ordem de Serviço' : DOC_TYPE_META[docType].badge;
   const invoiceAvailInitial = payload.invoiceAttachments;
@@ -600,6 +614,7 @@ export default function ClientEmailComposerModal({
           contractId: isContractSend ? payload.contractId || undefined : undefined,
           selectedAttachments,
           attachServiceOrderId: payload.serviceOrderId && attachServiceOrder ? payload.serviceOrderId : undefined,
+          userAttachments: userFiles.length ? toUserAttachmentPayload(userFiles) : undefined,
         }),
       });
       if (!res.ok) {
@@ -638,7 +653,10 @@ export default function ClientEmailComposerModal({
         cc: ccEmail || null,
         subject: subject.trim(),
         protocol,
-        attachments: Array.isArray(selectedAttachments) ? selectedAttachments.map((x) => String(x)) : [],
+        attachments: [
+          ...(Array.isArray(selectedAttachments) ? selectedAttachments.map((x) => String(x)) : []),
+          ...userFiles.map((f) => f.filename),
+        ],
       };
       setEmailHistory((prev) => mergeEmailHistoryEntries(prev, historyEntry));
 
@@ -939,7 +957,12 @@ export default function ClientEmailComposerModal({
             </div>
             )}
 
+            <div className="p-3 rounded-md border border-slate-200 bg-slate-50/60">
+              <EmailAttachmentPicker value={userFiles} onChange={setUserFiles} disabled={sending} />
+            </div>
+
             <EmailSendHistoryPanel entries={emailHistory} compact />
+            {sentFilesLink && <SentEmailAttachmentsList linkKey={sentFilesLink.key} linkId={sentFilesLink.id} />}
 
             <div>
               <label className="block font-semibold text-slate-700 mb-1">
