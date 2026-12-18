@@ -71,6 +71,8 @@ export interface ClientEmailInitialPayload {
   docType: StiHubEmailDocType;
   recipientEmail?: string;
   recipientName?: string;
+  /** Cópias extras (ex.: Cc do e-mail original do chamado), somadas ao Cc padrão do tipo. */
+  ccEmails?: string[];
   companyName?: string;
   companyCnpj?: string;
   documentCode?: string;
@@ -371,7 +373,7 @@ export default function ClientEmailComposerModal({
   const [docType, setDocType] = useState<StiHubEmailDocType>(payload.docType);
   const [toChips, setToChips] = useState<EmailRecipientChip[]>(() => parseRecipientList(payload.recipientEmail));
   const [ccChips, setCcChips] = useState<EmailRecipientChip[]>(() =>
-    parseRecipientList(DOC_TYPE_META[payload.docType].defaultCc)
+    parseRecipientList([DOC_TYPE_META[payload.docType].defaultCc, ...(payload.ccEmails || [])].join(', '))
   );
   const [bccChips, setBccChips] = useState<EmailRecipientChip[]>([]);
   const [subject, setSubject] = useState<string>(() =>
@@ -645,7 +647,7 @@ export default function ClientEmailComposerModal({
 
   const handleSwitchDocType = (nextType: StiHubEmailDocType) => {
     setDocType(nextType);
-    setCcChips(parseRecipientList(DOC_TYPE_META[nextType].defaultCc));
+    setCcChips(parseRecipientList([DOC_TYPE_META[nextType].defaultCc, ...(payload.ccEmails || [])].join(', ')));
     const updatedPayload = { ...payload, customSubject: undefined, customBody: undefined };
     setSubject(buildDefaultSubject(updatedPayload, nextType, savedTemplates));
     const nextBody = buildDefaultBody(updatedPayload, nextType, savedTemplates);

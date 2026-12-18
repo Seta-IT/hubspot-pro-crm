@@ -68,6 +68,16 @@ import { displayTicketCommentBody, displayTicketCompanyCnpj, displayTicketDescri
 /** E1: tamanho da pagina das listas de chamados na tela. */
 const TICKET_LIST_PAGE_SIZE = 50;
 import ClientEmailComposerModal, { ClientEmailInitialPayload } from './ClientEmailComposerModal';
+import { ticketEmailRecipients } from '../lib/setadesk-email-recipients';
+
+/** Caixas da Seta que nunca entram em "Para" ao responder um chamado. */
+const SETA_OWN_MAILBOXES = [
+  'suporte@setatelecom.com.br',
+  'financeiro@setatelecom.com.br',
+  'faturamento@setatelecom.com.br',
+  'fiscal@setatelecom.com.br',
+  'comercial@setatelecom.com.br',
+];
 import SentEmailAttachmentsList from './email/SentEmailAttachmentsList';
 import DataHealthTab from './DataHealthTab';
 import ServiceDeskTrashDialog from './ServiceDeskTrashDialog';
@@ -761,6 +771,7 @@ export default function ServiceDeskTab({
   const handleSendComment = async (newStatusAfterComment?: TicketStatus) => {
     if (!activeTicket || !commentBody.trim()) return;
     setSendingComment(true);
+    setTicketActionError(null);
     try {
       await onAddTicketComment(activeTicket.id, {
         author: '', // Pacote H: o servidor define o autor (sessao)
@@ -770,6 +781,10 @@ export default function ServiceDeskTab({
         newStatus: newStatusAfterComment,
       });
       setCommentBody('');
+      // 18/12 (Marcelo): "Enviar & Marcar Resolvido" fecha a janela do chamado.
+      if (newStatusAfterComment === 'RESOLVED') closeTicketDialog();
+    } catch (err) {
+      setTicketActionError(err instanceof Error ? err.message : 'Não foi possível enviar a resposta.');
     } finally {
       setSendingComment(false);
     }
@@ -2044,20 +2059,24 @@ export default function ServiceDeskTab({
                 <div className="flex items-center gap-1">
                   <button
                     type="button"
-                    onClick={() =>
+                    onClick={() => {
+                      // 18/12 (Marcelo): traz os e-mails do chamado (contato, solicitante, quem escreveu e cópias).
+                      const rcpt = ticketEmailRecipients(activeTicket, [
+                        ...pipelines.map((p) => p.mailbox),
+                        ...SETA_OWN_MAILBOXES,
+                      ]);
                       setEmailModalPayload({
                         docType: 'TICKET_REPLY',
-                        recipientEmail: activeTicket.contact?.email || '',
-                        recipientName: activeTicket.contact
-                          ? `${activeTicket.contact.firstName} ${activeTicket.contact.lastName}`
-                          : 'Cliente',
+                        recipientEmail: rcpt.to.join(', '),
+                        ccEmails: rcpt.cc,
+                        recipientName: rcpt.recipientName,
                         companyName: activeTicket.company?.name || 'Cliente Seta Telecom',
                         companyId: activeTicket.companyId || activeTicket.company?.id || null,
                         contactId: activeTicket.contactId || activeTicket.contact?.id || null,
                         documentCode: activeTicket.key,
                         ticketId: activeTicket.id,
-                      })
-                    }
+                      });
+                    }}
                     className="px-2.5 py-1 rounded-lg bg-sky-600 hover:bg-sky-500 text-[10px] font-semibold text-white inline-flex items-center gap-1 cursor-pointer"
                   >
                     Enviar E-mail ao Cliente
