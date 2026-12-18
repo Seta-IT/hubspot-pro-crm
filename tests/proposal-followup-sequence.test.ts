@@ -26,6 +26,7 @@ import {
   scheduleFollowupStep,
   stopFollowupForDeal,
   stopFollowupForProposal,
+  solutionAdvantages,
   type FollowupSendDeps,
 } from '../src/modules/deals/proposal-followup-service';
 
@@ -83,12 +84,25 @@ function createEnrollableDeal(repo: ReturnType<typeof createInMemoryRepository>,
   return { deal, contact, enr };
 }
 
-function mockSend(): FollowupSendDeps & { sent: Array<{ subject: string; to: string[]; trackingId: string }>; messages: Array<{ direction: string; conversationId?: string | null; trackingId?: string | null; clickCount?: number }> } {
+type RecordMsg = { direction: string; occurredAt?: string | null; contactId?: string | null; companyId?: string | null };
+function mockSend(): FollowupSendDeps & { sent: Array<{ subject: string; to: string[]; trackingId: string }>; bodies: string[]; recordMessages: RecordMsg[]; synced: string[][]; messages: Array<{ direction: string; conversationId?: string | null; trackingId?: string | null; clickCount?: number }> } {
   const sent: Array<{ subject: string; to: string[]; trackingId: string }> = [];
+  const bodies: string[] = [];
+  const recordMessages: RecordMsg[] = [];
+  const synced: string[][] = [];
   const messages: Array<{ direction: string; conversationId?: string | null; trackingId?: string | null; clickCount?: number }> = [];
   return {
     sent,
+    bodies,
+    recordMessages,
+    synced,
     messages,
+    async listRecordMessages(ref) {
+      return recordMessages.filter((m) => (ref.contactId && m.contactId === ref.contactId) || (ref.companyId && m.companyId === ref.companyId));
+    },
+    async syncOwnerMailboxes(emails) {
+      synced.push(emails);
+    },
     async listAccounts(ownerEmail: string) {
       return [{ id: 'mbx-test', ownerEmail, mailboxAddress: ownerEmail || 'vendas@setatelecom.com.br', status: 'ATIVADO' }];
     },
@@ -97,6 +111,7 @@ function mockSend(): FollowupSendDeps & { sent: Array<{ subject: string; to: str
     },
     async sendMail(input) {
       sent.push({ subject: input.subject, to: input.to, trackingId: input.trackingId });
+      bodies.push(input.text);
       messages.push({ direction: 'ENVIADO', conversationId: 'conv-1', trackingId: input.trackingId, clickCount: 0 });
       return { id: `eml-${sent.length}`, conversationId: 'conv-1', trackingId: input.trackingId };
     },
@@ -191,7 +206,7 @@ describe('Sequência de follow-up da proposta enviada', () => {
     assert.ok(!JSON.stringify(first).includes('@'));
   });
 
-  it('para na resposta, no clique, na visualização/aceite da proposta, na mudança de etapa, no ganho/perda e na pausa manual — e o pixel de abertura não para', async () => {
+  it('para na resposta, no clique, no aceite da proposta (a visualização não para), na mudança de etapa, no ganho/perda e na pausa manual — e o pixel de abertura não para', async () => {
     setFlag(true);
     const repo = createInMemoryRepository();
     const nextEnroll = () => createEnrollableDeal(repo);
@@ -211,7 +226,10 @@ describe('Sequência de follow-up da proposta enviada', () => {
 
     const c = nextEnroll();
     stopFollowupForProposal(repo, { dealId: c.deal.id }, 'PROPOSAL_VIEW');
-    assert.equal(repo.getLatestProposalFollowup(c.deal.id)!.stopReason, 'PROPOSAL_VIEW');
+    // 18/12/2026: abrir o link não para mais a sequência.
+    assert.equal(repo.getLatestProposalFollowup(c.deal.id)!.status, 'ACTIVE');
+    assert.equal(repo.getLatestProposalFollowup(c.deal.id)!.stopReason, null);
+    pauseFollowup(repo, c.deal.id); // fora do restante do teste
 
     const d = nextEnroll();
     stopFollowupForProposal(repo, { dealId: d.deal.id }, 'PROPOSAL_ACCEPT');
@@ -480,5 +498,87 @@ describe('Sequência de follow-up da proposta enviada', () => {
     assert.equal(enr.stopReason, 'OWNER_MAILBOX_UNAVAILABLE');
     assert.equal(enr.stopDetail, OWNER_MAILBOX_UNAVAILABLE_DETAIL);
     assert.equal(getFollowupStatus(repo, deal.id).stopLabel, OWNER_MAILBOX_UNAVAILABLE_DETAIL);
+  });
+
+  it('textos v2: primeiro nome, {solucao}, {data_envio} e a vantagem da Solução do negócio', async () => {
+    setFlag(true);
+    const repo = createInMemoryRepository();
+    const { deal } = createEnrollableDeal(repo);
+    repo.updateDeal(deal.id, { customProperties: { ...(repo.getDealById(deal.id)!.customProperties || {}), solucao: 'Cisco' } });
+    const deps = mockSend();
+    await processDueFollowups(repo, deps, new Date('2026-11-04T12:00:00.000Z'));
+    assert.equal(deps.sent.length, 1);
+    const body = deps.bodies[0];
+    assert.match(body, /^Olá, Contato\. Tudo bem\?/);
+    assert.match(body, /Enviei no dia 02\/11\/2026 a proposta comercial da Seta Telecom \| Seta IT referente a Locação de Switch\./);
+    assert.ok(!/\{[a-z_]+\}/.test(body), body);
+    assert.equal(FOLLOWUP_DEFAULT_TEMPLATES.some((t) => /^Re:/.test(t.subject)), false);
+    // D32 traz a vantagem da locação, com o nome da empresa
+    const out = renderFollowupTemplate(FOLLOWUP_DEFAULT_TEMPLATES[6].body, {
+      contato: 'Ana', empresa: 'Totvs', negocio: 'x', link_proposta: 'L', vendedor: 'V', solucao: 'Locação de Switch',
+      ...(() => { const a = solutionAdvantages({ customProperties: { solucao: 'Cisco' } }); return { vantagem: a.vantagem, vantagem_2: a.vantagem2 }; })(),
+    });
+    assert.match(out, /Na locação, a Totvs tem os equipamentos sem investimento inicial/);
+    assert.match(solutionAdvantages({ customProperties: {} }).vantagem, /montada para o cenário/);
+    assert.match(solutionAdvantages({ customProperties: { solucao: 'Venda de Equipamentos Seminovos (Com 1 Ano de Garantia)' } }).vantagem, /seminovos/);
+    assert.equal(renderFollowupTemplate('{solução}', { contato: '', empresa: '', negocio: 'N', link_proposta: '', vendedor: '' }), 'N');
+  });
+
+  it('para quando o cliente responde num e-mail novo, fora da conversa da sequência', async () => {
+    setFlag(true);
+    const repo = createInMemoryRepository();
+    const { deal, contact } = createEnrollableDeal(repo);
+    const deps = mockSend();
+    await processDueFollowups(repo, deps, new Date('2026-11-04T12:00:00.000Z'));
+    assert.equal(deps.sent.length, 1);
+    deps.recordMessages.push({ direction: 'RECEBIDO', occurredAt: '2026-11-05T15:00:00.000Z', contactId: contact.id });
+    const run = await processDueFollowups(repo, deps, new Date('2026-11-07T12:00:00.000Z'));
+    assert.ok(run.stopped >= 1);
+    assert.equal(repo.getLatestProposalFollowup(deal.id)!.stopReason, 'EMAIL_REPLY');
+    assert.equal(deps.sent.length, 1);
+    assert.ok(deps.synced.length >= 1, 'sincroniza a caixa do dono antes de decidir');
+  });
+
+  it('com FOLLOWUP_ONLY_DEAL_IDS só os negócios de teste entram na sequência', () => {
+    setFlag(true);
+    const saved = process.env.FOLLOWUP_ONLY_DEAL_IDS;
+    try {
+      process.env.FOLLOWUP_ONLY_DEAL_IDS = 'deal-que-nao-existe';
+      const repo = createInMemoryRepository();
+      assert.throws(() => createEnrollableDeal(repo), /falha ao inscrever/);
+      const contact = repo.createContact({ firstName: 'T', lastName: 'Teste', email: 'teste.allow@empresa-allow.com.br', companyName: 'Allow', lgpdConsent: true, subscriptionStatus: 'SUBSCRIBED' });
+      const d = repo.createDeal({ title: 'Teste allow', value: 1, pipelineId: 'pipe-enterprise-b2b', stageId: 'stage-discovery', contactId: contact.id, companyId: contact.companyId, ownerId: 'owner-marcello', ownerName: 'Marcelo Lopes Mira', status: 'OPEN' });
+      process.env.FOLLOWUP_ONLY_DEAL_IDS = `outro, ${d.id}`;
+      repo.updateDeal(d.id, { stageId: 'stage-proposal' });
+      assert.equal(repo.getActiveProposalFollowup(d.id)?.status, 'ACTIVE');
+    } finally {
+      if (saved === undefined) delete process.env.FOLLOWUP_ONLY_DEAL_IDS;
+      else process.env.FOLLOWUP_ONLY_DEAL_IDS = saved;
+    }
+  });
+
+  it('negócio perdido com a sequência em andamento recebe um único e-mail de feedback no dia útil seguinte', async () => {
+    setFlag(true);
+    const repo = createInMemoryRepository();
+    const { deal } = createEnrollableDeal(repo);
+    const deps = mockSend();
+    await processDueFollowups(repo, deps, new Date('2026-11-04T12:00:00.000Z'));
+    assert.equal(deps.sent.length, 1);
+    const lostStage = repo.listPipelines().find((p) => p.id === 'pipe-enterprise-b2b')!.stages.find((st) => st.isClosed && !st.isWon)!;
+    repo.updateDeal(deal.id, { stageId: lostStage.id, status: 'LOST' }); // sexta 06/11 às 15h UTC? usa o relógio real
+    const enr = repo.getLatestProposalFollowup(deal.id)!;
+    assert.equal(enr.stopReason, 'DEAL_LOST');
+    assert.ok(enr.feedbackDueAt);
+    enr.feedbackDueAt = '2026-11-09T11:30:00.000Z';
+    repo.saveProposalFollowupEnrollment(enr);
+    const early = await processDueFollowups(repo, deps, new Date('2026-11-06T12:00:00.000Z'));
+    assert.equal(early.sent, 0);
+    const run = await processDueFollowups(repo, deps, new Date('2026-11-09T12:00:00.000Z'));
+    assert.equal(run.sent, 1);
+    assert.match(deps.sent[1].subject, /Um pedido rápido sobre a proposta/);
+    assert.ok(repo.getLatestProposalFollowup(deal.id)!.feedbackSentAt);
+    const again = await processDueFollowups(repo, deps, new Date('2026-11-10T12:00:00.000Z'));
+    assert.equal(again.sent, 0);
+    assert.equal(deps.sent.length, 2);
   });
 });
