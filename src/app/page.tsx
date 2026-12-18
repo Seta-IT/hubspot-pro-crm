@@ -1298,16 +1298,23 @@ export default function HubSpotProCrmApp() {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
     });
-    if (res.ok) {
-      const json = await res.json();
-      if (json.data) recordUpsertedTicket(json.data);
-      showToast(
-        payload.isInternal
-          ? 'Nota interna registrada na fila técnica!'
-          : 'Resposta enviada ao cliente e SLA atualizado!'
+    if (!res.ok) {
+      const err = await res.json().catch(() => null);
+      throw new Error(
+        (err && (err.error || err.message)) || 'Não foi possível registrar a resposta. Tente de novo.'
       );
-      await fetchAllCrmData();
     }
+    const json = await res.json();
+    if (json.data) recordUpsertedTicket(json.data);
+    showToast(
+      payload.isInternal
+        ? 'Nota interna registrada na fila técnica!'
+        : payload.newStatus === 'RESOLVED'
+          ? 'Resposta enviada e chamado resolvido!'
+          : 'Resposta enviada ao cliente e SLA atualizado!'
+    );
+    // 18/12: o recarregamento completo roda em segundo plano para a janela não ficar presa em "enviando".
+    void fetchAllCrmData();
   };
 
   // Global quick search results (accent-insensitive across all contact & company fields)

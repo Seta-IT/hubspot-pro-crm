@@ -443,18 +443,27 @@ export default function DealRecordDrawer({
       setDealTasks([]);
     }
   }, [deal.id]);
-  // Recarrega também quando a linha do tempo muda (nova atividade/tarefa registrada pelo pai).
-  useEffect(() => {
-    void loadDealTasks();
-  }, [loadDealTasks, timeline]);
-
   const loadDealEmails = React.useCallback(async () => {
     const r = await mailboxApi<EmailLike[]>(`/timeline?dealId=${encodeURIComponent(deal.id)}`);
     setDealEmails(r.ok && Array.isArray(r.data) ? r.data : []);
   }, [deal.id]);
+  // Tarefas e e-mails do negócio: carregam na abertura (junto com o detalhe, não depois dele).
   useEffect(() => {
+    void loadDealTasks();
     void loadDealEmails();
-  }, [loadDealEmails, timeline]);
+  }, [loadDealTasks, loadDealEmails]);
+  // Recarrega também quando a linha do tempo muda (nova atividade/tarefa registrada pelo pai).
+  // Perf 18/12: a chegada do detalhe na abertura (fim de "Carregando atividades...") não conta
+  // como mudança; antes ela pedia tarefas e e-mails uma segunda vez, disputando o servidor.
+  const timelineSeenRef = useRef<{ timeline: unknown; loading: boolean }>({ timeline, loading: loadingDetail });
+  useEffect(() => {
+    const prev = timelineSeenRef.current;
+    timelineSeenRef.current = { timeline, loading: loadingDetail };
+    if (prev.timeline === timeline || prev.loading || loadingDetail) return;
+    void loadDealTasks();
+    void loadDealEmails();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [timeline, loadingDetail]);
 
   const activityItems = useMemo(() => toActivityItems({ timeline, tasks: dealTasks, emails: dealEmails }), [timeline, dealTasks, dealEmails]);
 
