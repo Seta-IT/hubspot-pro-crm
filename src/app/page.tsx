@@ -1204,8 +1204,15 @@ export default function HubSpotProCrmApp() {
       return next;
     });
   }, []);
+  // Várias mudanças seguidas (ex.: arrastar status no kanban) viram UM recarregamento da lista,
+  // 1,5 s depois da última: antes cada mudança disparava o seu e eles disputavam o servidor.
+  const ticketsRefreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const refreshTicketsInBackground = useCallback(() => {
-    void refreshCrmListing('tickets').catch(() => undefined);
+    if (ticketsRefreshTimerRef.current) clearTimeout(ticketsRefreshTimerRef.current);
+    ticketsRefreshTimerRef.current = setTimeout(() => {
+      ticketsRefreshTimerRef.current = null;
+      void refreshCrmListing('tickets').catch(() => undefined);
+    }, 1500);
   }, [refreshCrmListing]);
 
   const handleCreateTicket = async (payload: {
