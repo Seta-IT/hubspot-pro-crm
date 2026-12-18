@@ -67,7 +67,16 @@ describe('Kanban de Negócios no padrão HubSpot', () => {
     assert.ok(!tab.includes('Arraste e solte os cards'));
     assert.ok(!tab.includes('total nos 3 funis'));
     assert.ok(!tab.includes('30/11/2026'));
-    assert.ok(tab.includes('formatDealPropertyDate(deal.expectedCloseDate)'));
+    // 18/12: cartão no padrão do HubSpot (Valor, Proprietário, Data de criação, empresa,
+    // última atividade e ações sempre visíveis). Data de fechamento segue no filtro e na ficha.
+    assert.ok(!tab.includes('formatDealPropertyDate(deal.expectedCloseDate)'));
+    assert.ok(tab.includes('formatDealPropertyDate(deal.createdAt)'));
+    assert.ok(tab.includes('formatDealAgeLabel(deal.lastActivityAt || deal.createdAt)'));
+    assert.ok(tab.includes('data-testid="deals-kanban-card-actions"'));
+    assert.ok(!tab.includes('hidden group-hover:flex group-focus-within:flex'));
+    assert.ok(tab.includes('min-w-[252px]'));
+    const sidebar = src('src/app/components/CrmSidebar.tsx');
+    assert.ok(sidebar.includes('hidden md:flex w-52 rounded-l-lg'));
     assert.ok(tab.includes('SalesHubProToolsStrip'));
     const select = src('src/app/components/PipelineSelect.tsx');
     assert.ok(select.includes('aria-expanded'));
