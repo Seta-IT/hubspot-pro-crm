@@ -136,7 +136,7 @@ async function handleMessage(
           'Servidor MCP do STI-hub: CRM (contatos, empresas, negocios, atividades, pipelines, tarefas, automacao, marketing, insights, saude da base), ' +
           'Chamados SetaDesk (TEC-/FIN-) e ERP (leitura: painel, orcamentos, contratos, OS, vendas, compras, catalogo, cadastros, financeiro, bancos, fiscal; escrita reversivel: orcamentos, contratos, OS, pedidos, catalogo, fornecedores, lancamentos em aberto). ' +
           'Dados respeitam a carteira, os escopos e as alcadas do usuario; chamados mascarados; segredos fiscais nunca expostos. ' +
-          'Criacoes exigem o argumento idempotencyKey (um UUID novo por criacao; tambem aceito em _meta["stihub/idempotencyKey"]). Para orcamento: ache a empresa (crm_companies_list) e, se precisar, o catalogo (erp_catalog_list) antes de erp_proposals_create; o orcamento nasce como RASCUNHO no STI-hub. Sem exclusao, merge, envio de e-mail/sequence, emissao de fatura/NF/remessa, baixa/pagamento, aprovacao/aceite, ativacao/disparo de automacao, sincronizacao ou administracao.',
+          'Criacoes exigem o argumento idempotencyKey (um UUID novo por criacao; tambem aceito em _meta["stihub/idempotencyKey"]). Para orcamento: ache a empresa (crm_companies_list) e, se precisar, o catalogo (erp_catalog_list) antes de erp_proposals_create; o orcamento nasce como RASCUNHO no STI-hub. Entregue ao usuario o appUrl da resposta (link interno, com login); o link do cliente e gerado por ele na tela do orcamento. Sem exclusao, merge, envio de e-mail/sequence, emissao de fatura/NF/remessa, baixa/pagamento, aprovacao/aceite, ativacao/disparo de automacao, sincronizacao ou administracao.',
       });
     }
     case 'ping':
