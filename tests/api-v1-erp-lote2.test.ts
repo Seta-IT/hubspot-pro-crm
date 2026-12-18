@@ -585,6 +585,53 @@ describe('Lote 2: Idempotency-Key, auditoria antes/depois e MCP', () => {
 });
 
 // ---------------------------------------------------------------------------
+describe('MCP em clientes de chat (ChatGPT/Claude): idempotencyKey como argumento', () => {
+  it('tools/list anuncia idempotencyKey obrigatoria na criacao de orcamento e so opcional em edicao', async () => {
+    const env = makeEnv();
+    const key = await adminKey(env);
+    const tools = body(await handleMcp(rpc(key, { jsonrpc: '2.0', id: 1, method: 'tools/list' }), env.deps)).result.tools as Array<any>;
+    const create = tools.find((t) => t.name === 'erp_proposals_create');
+    assert.ok(create.inputSchema.properties.idempotencyKey);
+    assert.ok(create.inputSchema.required.includes('idempotencyKey'));
+    assert.ok(create.inputSchema.required.includes('title'));
+    const update = tools.find((t) => t.name === 'erp_proposals_update');
+    assert.ok(update.inputSchema.properties.idempotencyKey);
+    assert.ok(!(update.inputSchema.required || []).includes('idempotencyKey'));
+    const list = tools.find((t) => t.name === 'erp_proposals_list');
+    assert.equal(list.inputSchema.properties?.idempotencyKey, undefined);
+  });
+
+  it('erp_proposals_create pelo argumento cria RASCUNHO; repeticao devolve o mesmo; payload diferente => 409', async () => {
+    const env = makeEnv();
+    const key = await adminKey(env);
+    const idemKey = nextIdem();
+    const args = { title: 'Orc via ChatGPT', companyId: env.ids.coAna, items: [{ description: 'Roteador', quantity: 2, unitPrice: 100 }], idempotencyKey: idemKey };
+    const call = (id: number, a: Record<string, unknown>) => handleMcp(rpc(key, { jsonrpc: '2.0', id, method: 'tools/call', params: { name: 'erp_proposals_create', arguments: a } }), env.deps);
+    const first = body(await call(1, args)).result;
+    assert.equal(first.isError, false, JSON.stringify(first));
+    assert.equal(first.structuredContent.data.status, 'RASCUNHO');
+    const again = body(await call(2, args)).result;
+    assert.equal(again.structuredContent.data.id, first.structuredContent.data.id);
+    assert.equal(env.repo.getErpState().proposals.filter((p: any) => p.title === 'Orc via ChatGPT').length, 1);
+    const diff = body(await call(3, { ...args, title: 'Outro titulo' })).result;
+    assert.equal(diff.isError, true);
+    assert.match(JSON.stringify(diff), /409/);
+    const missing = body(await call(4, { title: 'Sem chave', companyId: env.ids.coAna, items: args.items })).result;
+    assert.match(JSON.stringify(missing), /IDEMPOTENCY_KEY_REQUIRED/);
+  });
+
+  it('erp_proposals_update aceita idempotencyKey sem quebrar o schema strict', async () => {
+    const env = makeEnv();
+    const key = await adminKey(env);
+    const created = body(await handleMcp(rpc(key, { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'erp_proposals_create', arguments: { title: 'Para editar', companyId: env.ids.coAna, items: [{ description: 'A', quantity: 1, unitPrice: 10 }], idempotencyKey: nextIdem() } } }), env.deps)).result;
+    const id = created.structuredContent.data.id;
+    const upd = body(await handleMcp(rpc(key, { jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'erp_proposals_update', arguments: { id, title: 'Editado', idempotencyKey: nextIdem() } } }), env.deps)).result;
+    assert.equal(upd.isError, false, JSON.stringify(upd));
+    assert.equal(upd.structuredContent.data.title, 'Editado');
+  });
+});
+
+// ---------------------------------------------------------------------------
 describe('Lote 2: consentimento OAuth mostra escritas em vermelho e omite as acima do perfil', () => {
   function pkcePair() {
     const verifier = randomBytes(32).toString('base64url');
