@@ -18,6 +18,7 @@ const ALLOWED: Array<{ method: 'GET' | 'POST' | 'PATCH'; path: RegExp }> = [
   { method: 'GET', path: new RegExp(`^/api/erp/proposals/${ID}$`) },
   { method: 'POST', path: new RegExp(`^/api/erp/proposals/${ID}/public-link$`) },
   { method: 'POST', path: /^\/api\/timeline$/ },
+  { method: 'GET', path: /^\/api\/cnpj\/lookup$/ },
 ];
 
 export function isAllowedChatwootRoute(method: string, path: string): boolean {

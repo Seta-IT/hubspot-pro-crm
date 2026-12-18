@@ -4,6 +4,8 @@
 //   contexto       lê a conversa no Chatwoot, acha (ou cria) o contato no STI-hub, liga à
 //                  empresa que já existe, lista as propostas e monta o pedido para a IA.
 //   vincular       liga o contato a uma empresa existente escolhida pelo vendedor.
+//   buscar_empresa busca a empresa por CNPJ ou nome para o vendedor escolher (18/12). CNPJ que
+//                  não existe no STI-hub volta com a sugestão da Receita para criar.
 //   criar_empresa  cria a empresa sugerida e liga o contato (só depois do "Confirmar").
 //   enviar         gera o link do cliente da proposta e posta na conversa do Chatwoot.
 //
@@ -22,6 +24,8 @@ import {
   sugestaoEmpresaNova,
   type EmpresaLite,
 } from './core';
+import { validateCnpj } from '../data-health/validators';
+import { getCompanyBase } from '../crm-base/company-base';
 
 export type ApiCall = (req: { method: 'GET' | 'POST' | 'PATCH'; path: string; body?: unknown }) => Promise<{ status: number; body: any }>;
 
@@ -38,6 +42,11 @@ export interface ChatwootDeps {
   user: ChatwootUser;
   /** E-mail do usuário é agente da conta do Chatwoot (com cache). */
   isAgent(email: string): Promise<boolean>;
+  /**
+   * Empresa com esse CNPJ (14 dígitos) em TODA a base, fora da carteira também. Só para não
+   * criar duplicata: o nome não volta ao vendedor quando ele não enxerga a empresa.
+   */
+  empresaPorCnpj?(digitos: string): Promise<{ id: string } | null>;
 }
 
 export interface Resp {
@@ -90,6 +99,19 @@ function contatoDto(c: any) {
 }
 
 const empresaDto = (e: any): EmpresaLite | null => (e && e.id ? { id: String(e.id), name: String(e.name || ''), domain: e.domain ?? null, cnpj: e.cnpj ?? null } : null);
+/** Com a base (principal = ligada ao ERP), para a busca mostrar a do ERP primeiro. */
+const empresaBuscaDto = (e: any) => {
+  const d = empresaDto(e);
+  return d ? { ...d, base: getCompanyBase(e), cidade: e.city ? String(e.city) : null, uf: e.state ? String(e.state) : null } : null;
+};
+
+/** CNPJ válido (14 dígitos, Mod-11) => dígitos e formatado; senão null. */
+function cnpjDoTermo(termo: string): { digitos: string; formatado: string } | null {
+  const d = termo.replace(/\D+/g, '');
+  if (d.length !== 14) return null;
+  const v = validateCnpj(d);
+  return v.isValid && v.digits ? { digitos: v.digits, formatado: v.formatted || d } : null;
+}
 
 function valorProposta(p: any): number | null {
   for (const k of ['totalContractValue', 'totalValue', 'grandTotal', 'total', 'tcv', 'totalAmount']) {
@@ -273,18 +295,77 @@ export async function vincularEmpresa(body: any, deps: ChatwootDeps): Promise<Re
   if (negado) return negado;
   const r = await deps.api({ method: 'PATCH', path: `/api/contacts/${encodeURIComponent(body.contactId)}`, body: { companyId: body.companyId } });
   if (!ok(r.status, r)) return { status: r.status, body: { error: r.body?.error || 'Não consegui vincular a empresa.', code: r.body?.code || 'VINCULO_FALHOU' } };
+  await nota(deps, { title: 'Empresa vinculada pelo Chatwoot', body: `Contato vinculado à empresa a partir do painel do Chatwoot por ${deps.user.name || deps.user.email}.`, companyId: body.companyId, contactId: body.contactId });
   return { status: 200, body: { data: { contactId: body.contactId, companyId: body.companyId } } };
+}
+
+export async function buscarEmpresa(termoRaw: unknown, deps: ChatwootDeps): Promise<Resp> {
+  const termo = String(termoRaw ?? '').trim().slice(0, 100);
+  const digitos = termo.replace(/\D+/g, '');
+  const pareceCnpj = digitos.length >= 11 && digitos.length / Math.max(1, termo.replace(/\s+/g, '').length) > 0.7;
+  const cnpj = cnpjDoTermo(termo);
+  if (pareceCnpj && !cnpj) return err(400, 'CNPJ_INVALIDO', 'CNPJ inválido. Confira os 14 dígitos.');
+  if (!cnpj && termo.length < 3) return err(400, 'ENTRADA_INVALIDA', 'Digite o CNPJ ou pelo menos 3 letras do nome.');
+  if (!deps.user.moduleAccess.crm) return err(403, 'MODULO_CRM', 'Seu usuário não tem acesso ao CRM.');
+  const negado = await exigirAgente(deps);
+  if (negado) return negado;
+
+  const busca = cnpj ? cnpj.digitos : termo;
+  const r = await deps.api({ method: 'GET', path: `/api/companies?search=${encodeURIComponent(busca)}&limit=20&offset=0` });
+  if (!ok(r.status, r)) return { status: r.status, body: { error: r.body?.error || 'Não consegui buscar as empresas.', code: r.body?.code || 'BUSCA_FALHOU' } };
+  let empresas = (Array.isArray(r.body?.data) ? r.body.data : []).map(empresaBuscaDto).filter(Boolean) as Array<NonNullable<ReturnType<typeof empresaBuscaDto>>>;
+  if (cnpj) empresas = empresas.filter((e) => String(e.cnpj || '').replace(/\D+/g, '') === cnpj.digitos);
+  // Regra da base (15/12): a empresa ligada ao ERP vem primeiro.
+  empresas.sort((a, b) => (a.base === b.base ? 0 : a.base === 'PRINCIPAL' ? -1 : 1));
+  empresas = empresas.slice(0, 10);
+
+  let sugestao: { nome: string; razaoSocial: string; cnpj: string; cidade: string; uf: string; situacao: string } | null = null;
+  let foraDaCarteira = false;
+  let aviso = '';
+  if (cnpj && !empresas.length) {
+    const existente = deps.empresaPorCnpj ? await deps.empresaPorCnpj(cnpj.digitos).catch(() => null) : null;
+    if (existente) {
+      foraDaCarteira = true;
+    } else {
+      const rf = await deps.api({ method: 'GET', path: `/api/cnpj/lookup?cnpj=${cnpj.digitos}` });
+      const d = ok(rf.status, rf) ? rf.body?.data : null;
+      const razao = String(d?.razaoSocial || '').trim();
+      const fantasia = String(d?.nomeFantasia || '').trim();
+      sugestao = {
+        nome: (fantasia || razao).slice(0, 200),
+        razaoSocial: razao.slice(0, 200),
+        cnpj: cnpj.formatado,
+        cidade: String(d?.cidade || '').slice(0, 100),
+        uf: String(d?.uf || '').slice(0, 2).toUpperCase(),
+        situacao: String(d?.situacaoCadastral || ''),
+      };
+      if (!d) aviso = 'Não consegui consultar a Receita agora. Informe o nome da empresa para criar.';
+    }
+  }
+  return { status: 200, body: { data: { termo, cnpj: cnpj?.formatado || null, empresas, sugestao, foraDaCarteira, aviso } } };
 }
 
 export async function criarEmpresa(body: any, deps: ChatwootDeps): Promise<Resp> {
   const nome = typeof body?.nome === 'string' ? body.nome.trim().slice(0, 200) : '';
   const dominio = typeof body?.dominio === 'string' ? body.dominio.trim().toLowerCase().slice(0, 200) : '';
+  const cnpjRaw = typeof body?.cnpj === 'string' ? body.cnpj.trim() : '';
+  const cidade = typeof body?.cidade === 'string' ? body.cidade.trim().slice(0, 100) : '';
+  const uf = typeof body?.uf === 'string' && /^[A-Za-z]{2}$/.test(body.uf.trim()) ? body.uf.trim().toUpperCase() : '';
   if (!idOk(body?.contactId) || !nome) return err(400, 'ENTRADA_INVALIDA', 'Informe o contato e o nome da empresa.');
   if (dominio && !/^[a-z0-9.-]+\.[a-z]{2,}$/.test(dominio)) return err(400, 'ENTRADA_INVALIDA', 'Domínio inválido.');
+  const cnpj = cnpjRaw ? cnpjDoTermo(cnpjRaw) : null;
+  if (cnpjRaw && !cnpj) return err(400, 'CNPJ_INVALIDO', 'CNPJ inválido. Confira os 14 dígitos.');
   if (body?.confirmado !== true) return err(428, 'CONFIRMACAO_NECESSARIA', 'Confirme a criação da empresa.');
   const negado = await exigirAgente(deps);
   if (negado) return negado;
-  const c = await deps.api({ method: 'POST', path: '/api/companies', body: { name: nome, domain: dominio || null } });
+  if (cnpj && deps.empresaPorCnpj && (await deps.empresaPorCnpj(cnpj.digitos).catch(() => null))) {
+    return err(409, 'EMPRESA_JA_EXISTE', 'Já existe uma empresa com esse CNPJ no STI-hub. Busque pelo CNPJ e vincule a que existe.');
+  }
+  const nova: Record<string, unknown> = { name: nome, domain: dominio || null };
+  if (cnpj) nova.cnpj = cnpj.formatado;
+  if (cidade) nova.city = cidade;
+  if (uf) nova.state = uf;
+  const c = await deps.api({ method: 'POST', path: '/api/companies', body: nova });
   if (c.status !== 201 || !c.body?.data?.id) return { status: c.status || 500, body: { error: c.body?.error || 'Não consegui criar a empresa.', code: 'EMPRESA_FALHOU' } };
   const companyId = String(c.body.data.id);
   const v = await deps.api({ method: 'PATCH', path: `/api/contacts/${encodeURIComponent(body.contactId)}`, body: { companyId } });

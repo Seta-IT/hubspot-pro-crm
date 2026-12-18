@@ -1,7 +1,8 @@
 // STI-hub — Integração Chatwoot (etapa 1): rotas do painel dentro da conversa.
 //   GET  /api/chatwoot/contexto?conversa=<id>
 //   POST /api/chatwoot/vincular       { contactId, companyId }
-//   POST /api/chatwoot/criar-empresa  { contactId, nome, dominio?, confirmado: true }
+//   GET  /api/chatwoot/buscar-empresa?q=<CNPJ ou nome>   (18/12)
+//   POST /api/chatwoot/criar-empresa  { contactId, nome, dominio?, cnpj?, cidade?, uf?, confirmado: true }
 //   POST /api/chatwoot/enviar         { conversationId, proposalId }
 //   GET  /api/chatwoot/chamado?conversa=<id>     (Desk Service, 17/12)
 //   POST /api/chatwoot/abrir-chamado  { conversationId, pipeline: TEC|FIN, fila? }
@@ -15,7 +16,7 @@ import { SlidingWindowRateLimiter } from '../../../../api/password-reset';
 import { readChatwootConfig, CHATWOOT_LIMITS } from '../../../../modules/chatwoot/config';
 import { createChatwootClient, type ChatwootClient } from '../../../../modules/chatwoot/client';
 import { createChatwootApiCaller } from '../../../../modules/chatwoot/api-caller';
-import { contexto, criarEmpresa, enviarProposta, origemPermitida, vincularEmpresa, type ChatwootDeps } from '../../../../modules/chatwoot/service';
+import { buscarEmpresa, contexto, criarEmpresa, enviarProposta, origemPermitida, vincularEmpresa, type ChatwootDeps } from '../../../../modules/chatwoot/service';
 import { abrirChamado, chamadoDaConversa } from '../../../../modules/chatwoot/desk-panel';
 import { parseDeskRoutes } from '../../../../modules/chatwoot/desk-config';
 import { createPostgresChatwootDeskStore } from '../../../../modules/chatwoot/desk-store';
@@ -47,6 +48,7 @@ async function handle(req: NextRequest, acao: string): Promise<NextResponse> {
     contexto: 'GET',
     vincular: 'POST',
     'criar-empresa': 'POST',
+    'buscar-empresa': 'GET',
     enviar: 'POST',
     chamado: 'GET',
     'abrir-chamado': 'POST',
@@ -140,6 +142,12 @@ async function handle(req: NextRequest, acao: string): Promise<NextResponse> {
     api,
     user: { uid, email: String(claims.email || ''), name: String(claims.name || ''), moduleAccess: { crm: ma.crm === true, erp: ma.erp === true } },
     isAgent: (email) => isAgent(cw, email).catch(() => false),
+    // Duplicata de CNPJ olhando a base inteira (a busca do vendedor só vê a carteira dele).
+    empresaPorCnpj: async (digitos) => {
+      const st = await loadStateFromPostgres();
+      const achada = (st?.companies || []).find((c) => String(c.cnpj || '').replace(/\D+/g, '') === digitos);
+      return achada ? { id: String(achada.id) } : null;
+    },
   };
 
   try {
@@ -150,7 +158,9 @@ async function handle(req: NextRequest, acao: string): Promise<NextResponse> {
           ? await vincularEmpresa(body, deps)
           : acao === 'criar-empresa'
             ? await criarEmpresa(body, deps)
-            : await enviarProposta(body, deps);
+            : acao === 'buscar-empresa'
+              ? await buscarEmpresa(new URL(req.url).searchParams.get('q'), deps)
+              : await enviarProposta(body, deps);
     return json(out.status, out.body);
   } catch (e) {
     console.error('[chatwoot] erro no painel', e instanceof Error ? e.name : 'erro');
