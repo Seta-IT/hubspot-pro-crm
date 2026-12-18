@@ -337,3 +337,21 @@ describe('peças do entendimento', () => {
     assert.equal((await lpuDoBanco(null)(['X'], 'VENDA')).size, 0);
   });
 });
+
+describe('pedido do painel do Chatwoot (conversa #83, Cesar, 18/12)', () => {
+  const PEDIDO_CHATWOOT = [
+    'Monte um rascunho de proposta para a empresa ACME COMERCIO DE EXEMPLO LTDA (contato Cesar) com base nesta conversa do Chatwoot:',
+    'Cliente: Bom dia Gostaria de um orçamento para locação de servidor',
+    'Cliente: Mais de 36 meses',
+    'Seta: Podemos atender com o modelo: Dell PowerEdge R640 2x Gold 6150 128GB RAM 4x 1.92TB SSD',
+  ].join('\n');
+  it('vai ao modelo pedindo resposta direta (sem raciocínio longo, que estourava o tempo)', async () => {
+    const { api } = fakeApi();
+    const opcoes: any[] = [];
+    const d = deps(api);
+    (d as any).llm = { async complete(_m: unknown, _t: unknown, o?: unknown) { opcoes.push(o); return { text: 'ok', toolCalls: [], model: 't' }; } };
+    const r = await handleChat({ mensagens: [{ papel: 'usuario', texto: PEDIDO_CHATWOOT }] }, d);
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+    assert.deepEqual(opcoes, [{ direto: true }]);
+  });
+});

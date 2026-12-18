@@ -40,7 +40,8 @@ export class LlmError extends Error {
 export type FetchLike = (input: string, init: RequestInit) => Promise<Response>;
 
 export interface LlmClient {
-  complete(messages: LlmMessage[], tools: LlmToolDefinition[]): Promise<LlmResult>;
+  /** direto: já começa pedindo resposta sem raciocínio longo (pedidos grandes, como a conversa do Chatwoot). */
+  complete(messages: LlmMessage[], tools: LlmToolDefinition[], opts?: { direto?: boolean }): Promise<LlmResult>;
 }
 
 const RETRYABLE = new Set([408, 425, 429, 500, 502, 503, 504]);
@@ -126,7 +127,7 @@ export function createOmniRouteClient(
   }
 
   return {
-    async complete(messages, tools) {
+    async complete(messages, tools, opts = {}) {
       const models = [cfg.model, cfg.fallbackModel].filter((m, i, a) => m && a.indexOf(m) === i);
       // Orcamento unico: o principal tem ate timeoutMs; o reserva (ultimo) usa todo o resto,
       // para um modelo lento mas vivo (ex.: mistral-large ~25-35 s) nao estourar por 25 s fixos.
@@ -134,7 +135,9 @@ export function createOmniRouteClient(
       let last: LlmError | null = null;
       // 18/12 (Chatwoot, conversa longa): o principal gastou os tokens raciocinando e voltou vazio,
       // e o reserva respondeu 502. Resposta vazia => repete o principal uma vez sem raciocínio.
-      const tentativas: Array<{ model: string; semRaciocinio: boolean }> = models.map((m) => ({ model: m, semRaciocinio: false }));
+      // 18/12 18:30: o principal levou 24 s (timeout) e o reserva deu 502 de novo. Timeout também repete
+      // o principal sem raciocínio; pedido "direto" já começa assim.
+      const tentativas: Array<{ model: string; semRaciocinio: boolean }> = models.map((m, i) => ({ model: m, semRaciocinio: i === 0 && !!opts.direto }));
       for (let i = 0; i < tentativas.length; i++) {
         const { model, semRaciocinio } = tentativas[i];
         const remaining = deadline - clock();
@@ -147,7 +150,7 @@ export function createOmniRouteClient(
           last = e;
           const retryable = e.code === 'LLM_TIMEOUT' || e.code === 'LLM_RATE_LIMITED' || e.code === 'LLM_BAD_RESPONSE' || (e.status !== undefined && RETRYABLE.has(e.status));
           if (!retryable) throw e;
-          if (e.code === 'LLM_BAD_RESPONSE' && !semRaciocinio && !tentativas.some((t) => t.model === model && t.semRaciocinio)) {
+          if ((e.code === 'LLM_BAD_RESPONSE' || e.code === 'LLM_TIMEOUT') && !semRaciocinio && !tentativas.some((t) => t.model === model && t.semRaciocinio)) {
             tentativas.splice(i + 1, 0, { model, semRaciocinio: true });
           }
         }
