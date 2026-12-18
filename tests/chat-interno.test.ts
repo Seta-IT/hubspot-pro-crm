@@ -130,3 +130,40 @@ describe('chat interno — validações', () => {
     for (const t of ['chat_conversas', 'chat_participantes', 'chat_mensagens']) assert.match(sql, new RegExp(`CREATE TABLE IF NOT EXISTS ${t}`));
   });
 });
+
+describe('chat interno — criar e gerenciar grupos', () => {
+  it('grupo com uma pessoa só quando pedido como grupo; renomear e adicionar pessoas', async () => {
+    const store = new MemoryChatStore();
+    const ana = api(store, ANA);
+    const bia = api(store, BIA);
+    const caio = api(store, CAIO);
+    const g = (await ana('POST', ['conversas'], { tipo: 'grupo', titulo: 'Comercial', participantes: ['usr-bia'] })).body.data as any;
+    assert.equal(g.tipo, 'grupo');
+    assert.equal(g.titulo, 'Comercial');
+
+    await bia('POST', ['conversas', g.id, 'mensagens'], { texto: 'mensagem antiga' });
+    const r = await bia('PATCH', ['conversas', g.id], { titulo: '  Comercial SP  ' });
+    assert.equal(r.status, 200);
+    assert.equal((r.body.data as any).titulo, 'Comercial SP');
+    assert.equal((await bia('PATCH', ['conversas', g.id], { titulo: '   ' })).status, 400);
+
+    // Quem não participa não renomeia nem adiciona.
+    assert.equal((await caio('PATCH', ['conversas', g.id], { titulo: 'Invasão' })).status, 404);
+    assert.equal((await caio('POST', ['conversas', g.id, 'participantes'], { participantes: ['usr-caio'] })).status, 404);
+
+    const add = await bia('POST', ['conversas', g.id, 'participantes'], { participantes: ['usr-caio', 'usr-ana'] });
+    assert.equal(add.status, 200);
+    assert.deepEqual((add.body.data as any).participantes.map((p: any) => p.uid).sort(), ['usr-ana', 'usr-bia', 'usr-caio']);
+    // Quem entra vê o histórico, mas sem contar as antigas como não lidas.
+    assert.equal(((await caio('GET', ['conversas', g.id, 'mensagens'])).body.data as any[]).length, 1);
+    assert.equal(((await caio('GET', ['resumo'])).body.data as any).naoLidas, 0);
+    await ana('POST', ['conversas', g.id, 'mensagens'], { texto: 'bem-vindo, Caio' });
+    assert.equal(((await caio('GET', ['resumo'])).body.data as any).naoLidas, 1);
+
+    assert.equal((await bia('POST', ['conversas', g.id, 'participantes'], { participantes: ['usr-inativo'] })).status, 404);
+    // Conversa direta não vira grupo nem é renomeada.
+    const d = (await ana('POST', ['conversas'], { com: 'usr-bia' })).body.data as any;
+    assert.equal((await ana('PATCH', ['conversas', d.id], { titulo: 'x' })).status, 404);
+    assert.equal((await ana('POST', ['conversas', d.id, 'participantes'], { participantes: ['usr-caio'] })).status, 404);
+  });
+});

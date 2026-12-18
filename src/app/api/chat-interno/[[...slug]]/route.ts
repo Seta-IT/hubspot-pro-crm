@@ -45,3 +45,4 @@ async function h(req: NextRequest, ctx: Ctx) {
 
 export const GET = h;
 export const POST = h;
+export const PATCH = h;

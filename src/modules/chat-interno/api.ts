@@ -9,9 +9,11 @@
 //   POST   conversas/:id/mensagens { texto }
 //   POST   conversas/:id/lida { ate }
 //   POST   conversas/:id/sair             -> sai do grupo
+//   PATCH  conversas/:id { titulo }       -> renomeia o grupo
+//   POST   conversas/:id/participantes { participantes[] } -> adiciona pessoas ao grupo
 // Nomes de participantes e do autor vêm do cadastro de usuários, nunca do navegador.
 // ============================================================================
-import { LIMITES_CHAT, limparTexto, type ChatStore, type PessoaChat } from './store';
+import { LIMITES_CHAT, limparTexto, limparTitulo, type ChatStore, type PessoaChat } from './store';
 
 export interface UsuarioChat {
   uid: string;
@@ -70,7 +72,7 @@ export async function handleChatApi(req: ChatApiReq, user: UsuarioChat, store: C
     if (ids.length + 1 > LIMITES_CHAT.maxParticipantes) return erro(400, 'ENTRADA_INVALIDA', `Um grupo tem no máximo ${LIMITES_CHAT.maxParticipantes} pessoas.`);
     const outros = ids.map(pessoa);
     if (outros.some((o) => !o)) return erro(404, 'USUARIO', 'Algum usuário não foi encontrado ou está inativo.');
-    if (outros.length === 1 && !String(body.titulo || '').trim()) return ok(await store.abrirDireta(pessoaEu, outros[0]!), 201);
+    if (body.tipo !== 'grupo' && outros.length === 1 && !String(body.titulo || '').trim()) return ok(await store.abrirDireta(pessoaEu, outros[0]!), 201);
     const titulo = String(body.titulo || '').trim() || [pessoaEu, ...(outros as PessoaChat[])].map((p) => p.nome.split(' ')[0]).join(', ');
     return ok(await store.criarGrupo(pessoaEu, titulo, outros as PessoaChat[]), 201);
   }
@@ -105,6 +107,26 @@ export async function handleChatApi(req: ChatApiReq, user: UsuarioChat, store: C
     const ate = Number(body.ate);
     if (!Number.isFinite(ate) || ate < 0) return erro(400, 'ENTRADA_INVALIDA', 'Informe até qual mensagem foi lida.');
     return (await store.marcarLida(user.uid, id, ate)) ? ok({ ok: true }) : erro(404, 'NAO_ENCONTRADO', 'Conversa não encontrada.');
+  }
+
+  if (!sub && req.method === 'PATCH') {
+    if (!limparTitulo(body.titulo)) return erro(400, 'ENTRADA_INVALIDA', 'Dê um nome ao grupo.');
+    const c = await store.renomearGrupo(user.uid, id, String(body.titulo));
+    return c ? ok(c) : erro(404, 'NAO_ENCONTRADO', 'Grupo não encontrado.');
+  }
+
+  if (sub === 'participantes' && req.method === 'POST') {
+    const ids = Array.isArray(body.participantes) ? [...new Set(body.participantes.map(String))] : [];
+    if (ids.length === 0) return erro(400, 'ENTRADA_INVALIDA', 'Escolha ao menos uma pessoa.');
+    const novos = ids.map(pessoa);
+    if (novos.some((o) => !o)) return erro(404, 'USUARIO', 'Algum usuário não foi encontrado ou está inativo.');
+    const atual = await store.obterConversa(user.uid, id);
+    if (!atual || atual.tipo !== 'grupo') return erro(404, 'NAO_ENCONTRADO', 'Grupo não encontrado.');
+    const ja = new Set(atual.participantes.map((p) => p.uid));
+    const entrar = (novos as PessoaChat[]).filter((p) => !ja.has(p.uid));
+    if (ja.size + entrar.length > LIMITES_CHAT.maxParticipantes) return erro(400, 'ENTRADA_INVALIDA', `Um grupo tem no máximo ${LIMITES_CHAT.maxParticipantes} pessoas.`);
+    const c = await store.adicionarAoGrupo(user.uid, id, entrar);
+    return c ? ok(c) : erro(404, 'NAO_ENCONTRADO', 'Grupo não encontrado.');
   }
 
   if (sub === 'sair' && req.method === 'POST') {

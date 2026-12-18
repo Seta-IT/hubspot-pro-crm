@@ -62,6 +62,10 @@ export interface ChatStore {
   totalNaoLidas(uid: string): Promise<number>;
   /** Sair de um grupo (conversa direta não tem saída: apenas some da lista se nunca teve mensagem). */
   sairDoGrupo(uid: string, conversaId: string): Promise<boolean>;
+  /** Só quem participa do grupo pode renomear. null = não é grupo do usuário. */
+  renomearGrupo(uid: string, conversaId: string, titulo: string): Promise<ConversaChat | null>;
+  /** Só quem participa do grupo pode adicionar pessoas. null = não é grupo do usuário. */
+  adicionarAoGrupo(uid: string, conversaId: string, pessoas: PessoaChat[]): Promise<ConversaChat | null>;
 }
 
 export const novoIdChat = (prefixo: string) => `${prefixo}-${Date.now().toString(36)}-${randomBytes(4).toString('hex')}`;
@@ -203,6 +207,22 @@ export class MemoryChatStore implements ChatStore {
     if (!c || c.tipo !== 'grupo') return false;
     c.participantes.delete(uid);
     return true;
+  }
+
+  async renomearGrupo(uid: string, conversaId: string, titulo: string) {
+    const c = this.daPessoa(uid, conversaId);
+    const t = limparTitulo(titulo);
+    if (!c || c.tipo !== 'grupo' || !t) return null;
+    c.titulo = t;
+    return this.resumo(c, uid);
+  }
+
+  async adicionarAoGrupo(uid: string, conversaId: string, pessoas: PessoaChat[]) {
+    const c = this.daPessoa(uid, conversaId);
+    if (!c || c.tipo !== 'grupo') return null;
+    // Quem entra agora começa com o histórico já lido.
+    for (const p of pessoas) if (!c.participantes.has(p.uid)) c.participantes.set(p.uid, { nome: p.nome, lidaAte: this.seq });
+    return this.resumo(c, uid);
   }
 }
 
@@ -435,6 +455,39 @@ export class PostgresChatStore implements ChatStore {
       [conversaId, uid],
     );
     return (r.rowCount || 0) > 0;
+  }
+
+  private async ehGrupoDaPessoa(db: PgQueryable, uid: string, conversaId: string): Promise<boolean> {
+    const r = await db.query(
+      `SELECT 1 FROM chat_participantes p JOIN chat_conversas c ON c.id = p.conversa_id
+       WHERE p.conversa_id = $1 AND p.uid = $2 AND c.tipo = 'grupo'`,
+      [conversaId, uid],
+    );
+    return r.rows.length > 0;
+  }
+
+  async renomearGrupo(uid: string, conversaId: string, titulo: string) {
+    const db = await this.db();
+    const t = limparTitulo(titulo);
+    if (!t || !(await this.ehGrupoDaPessoa(db, uid, conversaId))) return null;
+    await db.query('UPDATE chat_conversas SET titulo = $2 WHERE id = $1', [conversaId, t]);
+    return this.obterConversa(uid, conversaId);
+  }
+
+  async adicionarAoGrupo(uid: string, conversaId: string, pessoas: PessoaChat[]) {
+    const db = await this.db();
+    if (!(await this.ehGrupoDaPessoa(db, uid, conversaId))) return null;
+    if (pessoas.length) {
+      const values: string[] = [];
+      const params: unknown[] = [conversaId];
+      pessoas.forEach((p, i) => {
+        values.push(`($1, $${i * 2 + 2}, $${i * 2 + 3}, (SELECT COALESCE(MAX(seq), 0) FROM chat_mensagens WHERE conversa_id = $1), NOW() + make_interval(secs => ${i} * 0.001))`);
+        params.push(p.uid, p.nome);
+      });
+      // Quem entra agora começa com o histórico já lido.
+      await db.query(`INSERT INTO chat_participantes (conversa_id, uid, nome, lida_ate, entrou_em) VALUES ${values.join(', ')} ON CONFLICT DO NOTHING`, params);
+    }
+    return this.obterConversa(uid, conversaId);
   }
 }
 

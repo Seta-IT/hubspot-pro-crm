@@ -4,7 +4,7 @@
 // lidas, e painel recolhível fixo à direita, disponível em todas as telas. Conversas diretas e em
 // grupo entre usuários do STI-hub. Atualiza sozinho por consulta periódica (só com a aba visível).
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowLeft, Check, Loader2, LogOut, MessagesSquare, Search, Send, Users, X } from 'lucide-react';
+import { ArrowLeft, Check, Loader2, LogOut, MessagesSquare, Pencil, Search, Send, Settings2, UserPlus, Users, X } from 'lucide-react';
 
 type HeaderSystem = 'crm' | 'erp' | 'service';
 
@@ -51,7 +51,7 @@ interface Colega {
   cargo: string;
 }
 
-async function chamar(method: 'GET' | 'POST', url: string, body?: unknown): Promise<{ ok: boolean; status: number; data: any }> {
+async function chamar(method: 'GET' | 'POST' | 'PATCH', url: string, body?: unknown): Promise<{ ok: boolean; status: number; data: any }> {
   try {
     const r = await fetch(url, {
       method,
@@ -132,7 +132,9 @@ function useVisivel(): boolean {
 export default function ChatInternoPanel({ system = 'crm' }: { system?: HeaderSystem }) {
   const accent = ACCENT[system] || ACCENT.crm;
   const [open, setOpen] = useState(false);
-  const [view, setView] = useState<'lista' | 'nova' | 'conversa'>('lista');
+  const [view, setView] = useState<'lista' | 'nova' | 'conversa' | 'grupo'>('lista');
+  const [modoNova, setModoNova] = useState<'direta' | 'grupo'>('direta');
+  const [adicionando, setAdicionando] = useState(false);
   const [naoLidas, setNaoLidas] = useState(0);
   const [conversas, setConversas] = useState<Conversa[]>([]);
   const [colegas, setColegas] = useState<Colega[]>([]);
@@ -260,7 +262,8 @@ export default function ChatInternoPanel({ system = 'crm' }: { system?: HeaderSy
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return;
       e.stopPropagation();
-      if (view !== 'lista') setView('lista');
+      if (view === 'grupo') setView('conversa');
+      else if (view !== 'lista') setView('lista');
       else setOpen(false);
     };
     window.addEventListener('keydown', onKey);
@@ -299,11 +302,9 @@ export default function ChatInternoPanel({ system = 'crm' }: { system?: HeaderSy
     inputRef.current?.focus();
   };
 
-  const iniciarConversa = async () => {
-    if (selecionados.length === 0) return;
+  const criar = async (corpo: Record<string, unknown>) => {
     setCarregando(true);
     setErro(null);
-    const corpo = selecionados.length === 1 ? { com: selecionados[0] } : { participantes: selecionados, titulo: nomeGrupo.trim() };
     const r = await chamar('POST', '/api/chat-interno/conversas', corpo);
     setCarregando(false);
     if (!r.ok || !r.data?.data) {
@@ -315,6 +316,53 @@ export default function ChatInternoPanel({ system = 'crm' }: { system?: HeaderSy
     setBusca('');
     void carregarConversas();
     await abrirConversa(r.data.data);
+  };
+
+  const abrirNova = (modo: 'direta' | 'grupo') => {
+    setModoNova(modo);
+    setView('nova');
+    setBusca('');
+    setSelecionados([]);
+    setNomeGrupo('');
+    setErro(null);
+  };
+
+  const abrirGestaoGrupo = () => {
+    if (!ativa || ativa.tipo !== 'grupo') return;
+    setNomeGrupo(ativa.titulo);
+    setSelecionados([]);
+    setAdicionando(false);
+    setBusca('');
+    setErro(null);
+    setView('grupo');
+  };
+
+  const atualizarAtiva = (c: Conversa) => {
+    setAtiva(c);
+    setConversas((cs) => cs.map((x) => (x.id === c.id ? c : x)));
+  };
+
+  const salvarNomeGrupo = async () => {
+    if (!ativa || !nomeGrupo.trim() || nomeGrupo.trim() === ativa.titulo) return;
+    setCarregando(true);
+    setErro(null);
+    const r = await chamar('PATCH', `/api/chat-interno/conversas/${encodeURIComponent(ativa.id)}`, { titulo: nomeGrupo.trim() });
+    setCarregando(false);
+    if (!r.ok || !r.data?.data) return setErro(r.data?.error || 'Não foi possível renomear o grupo.');
+    atualizarAtiva(r.data.data);
+  };
+
+  const adicionarPessoas = async () => {
+    if (!ativa || selecionados.length === 0) return;
+    setCarregando(true);
+    setErro(null);
+    const r = await chamar('POST', `/api/chat-interno/conversas/${encodeURIComponent(ativa.id)}/participantes`, { participantes: selecionados });
+    setCarregando(false);
+    if (!r.ok || !r.data?.data) return setErro(r.data?.error || 'Não foi possível adicionar as pessoas.');
+    atualizarAtiva(r.data.data);
+    setSelecionados([]);
+    setAdicionando(false);
+    setBusca('');
   };
 
   const sairDoGrupo = async () => {
@@ -337,9 +385,64 @@ export default function ChatInternoPanel({ system = 'crm' }: { system?: HeaderSy
 
   const colegasFiltrados = useMemo(() => {
     const q = dobrar(busca.trim());
-    if (!q) return colegas;
-    return colegas.filter((c) => dobrar(`${c.nome} ${c.setor} ${c.cargo}`).includes(q));
-  }, [colegas, busca]);
+    const membros = view === 'grupo' && ativa ? new Set(ativa.participantes.map((p) => p.uid)) : null;
+    return colegas.filter((c) => (!membros || !membros.has(c.id)) && (!q || dobrar(`${c.nome} ${c.setor} ${c.cargo}`).includes(q)));
+  }, [colegas, busca, view, ativa]);
+
+  // Lista de colegas para escolher: um clique abre a conversa (direta) ou marca/desmarca (grupo).
+  const seletorDeColegas = (multiplo: boolean) => (
+    <ul className="flex-1 overflow-y-auto" data-testid="chat-interno-colegas">
+      {colegas.length === 0 && <li className="px-4 py-6 text-[12px] text-slate-500 text-center">Carregando a equipe…</li>}
+      {colegas.length > 0 && colegasFiltrados.length === 0 && <li className="px-4 py-6 text-[12px] text-slate-500 text-center">Ninguém encontrado.</li>}
+      {colegasFiltrados.map((c) => {
+        const marcado = selecionados.includes(c.id);
+        return (
+          <li key={c.id} className="border-b border-slate-100">
+            <button
+              type="button"
+              aria-pressed={multiplo ? marcado : undefined}
+              disabled={carregando && !multiplo}
+              onClick={() => (multiplo ? setSelecionados((s) => (marcado ? s.filter((x) => x !== c.id) : [...s, c.id])) : void criar({ com: c.id }))}
+              className={`w-full flex items-center gap-2.5 px-3 py-2 text-left cursor-pointer ${marcado ? '' : 'hover:bg-slate-50'}`}
+              style={marcado ? { backgroundColor: accent.soft } : undefined}
+            >
+              <Avatar uid={c.id} nome={c.nome} />
+              <span className="flex-1 min-w-0">
+                <span className="block text-[12.5px] font-semibold text-slate-800 truncate">{c.nome}</span>
+                <span className="block text-[11px] text-slate-500 truncate">{[c.cargo, c.setor].filter(Boolean).join(' · ') || '\u00a0'}</span>
+              </span>
+              {multiplo && (
+                <span className={`w-4 h-4 rounded border flex items-center justify-center ${marcado ? 'text-white' : 'border-slate-300'}`} style={marcado ? { backgroundColor: accent.base, borderColor: accent.base } : undefined}>
+                  {marcado && <Check className="w-3 h-3" />}
+                </span>
+              )}
+            </button>
+          </li>
+        );
+      })}
+    </ul>
+  );
+
+  const campoBusca = (placeholder: string) => (
+    <label className="flex items-center gap-1 rounded border border-slate-300 px-2 py-1">
+      <Search className="w-3.5 h-3.5 text-slate-400" />
+      <input autoFocus value={busca} onChange={(e) => setBusca(e.target.value)} placeholder={placeholder} className="flex-1 text-[12px] outline-none" />
+    </label>
+  );
+
+  const botaoPrincipal = (rotulo: string, onClick: () => void, desabilitado: boolean, testid: string) => (
+    <button
+      type="button"
+      disabled={desabilitado || carregando}
+      onClick={onClick}
+      className="w-full inline-flex items-center justify-center gap-1.5 rounded px-3 py-2 text-white text-[12px] font-semibold cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+      style={{ backgroundColor: accent.base }}
+      data-testid={testid}
+    >
+      {carregando ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : null}
+      {rotulo}
+    </button>
+  );
 
   const btnCab = 'p-1.5 rounded hover:bg-white/15 cursor-pointer inline-flex items-center';
 
@@ -375,7 +478,7 @@ export default function ChatInternoPanel({ system = 'crm' }: { system?: HeaderSy
           <div className="flex items-center justify-between gap-2 px-3 py-2.5 text-white" style={{ backgroundColor: accent.base }}>
             <div className="flex items-center gap-2 min-w-0">
               {view !== 'lista' && (
-                <button type="button" onClick={() => { setView('lista'); setErro(null); setBusca(''); }} aria-label="Voltar" title="Voltar" className={btnCab}>
+                <button type="button" onClick={() => { setView(view === 'grupo' ? 'conversa' : 'lista'); setErro(null); setBusca(''); }} aria-label="Voltar" title="Voltar" className={btnCab}>
                   <ArrowLeft className="w-4 h-4" />
                 </button>
               )}
@@ -393,14 +496,22 @@ export default function ChatInternoPanel({ system = 'crm' }: { system?: HeaderSy
                 </div>
               ) : (
                 <div className="leading-tight">
-                  <p className="text-sm font-semibold">{view === 'nova' ? 'Nova conversa' : 'Chat da equipe'}</p>
-                  <p className="text-[10px] text-white/80">{view === 'nova' ? 'Escolha uma pessoa, ou várias para um grupo' : 'Mensagens entre os usuários do STI-hub'}</p>
+                  <p className="text-sm font-semibold">
+                    {view === 'grupo' ? 'Configurações do grupo' : view === 'nova' ? (modoNova === 'grupo' ? 'Novo grupo' : 'Nova conversa') : 'Chat da equipe'}
+                  </p>
+                  <p className="text-[10px] text-white/80">
+                    {view === 'grupo'
+                      ? ativa?.titulo
+                      : view === 'nova'
+                        ? modoNova === 'grupo' ? 'Dê um nome e escolha quem participa' : 'Escolha com quem falar'
+                        : 'Mensagens entre os usuários do STI-hub'}
+                  </p>
                 </div>
               )}
             </div>
             <div className="flex items-center gap-0.5 shrink-0">
               {view === 'conversa' && ativa?.tipo === 'grupo' && (
-                <button type="button" onClick={sairDoGrupo} title="Sair do grupo" aria-label="Sair do grupo" className={btnCab}><LogOut className="w-4 h-4" /></button>
+                <button type="button" onClick={abrirGestaoGrupo} title="Configurações do grupo" aria-label="Configurações do grupo" className={btnCab} data-testid="chat-interno-config-grupo"><Settings2 className="w-4 h-4" /></button>
               )}
               <button type="button" onClick={() => setOpen(false)} aria-label="Fechar (Esc)" title="Fechar (Esc)" className={btnCab}><X className="w-4 h-4" /></button>
             </div>
@@ -416,18 +527,29 @@ export default function ChatInternoPanel({ system = 'crm' }: { system?: HeaderSy
                 </label>
                 <button
                   type="button"
-                  onClick={() => { setView('nova'); setBusca(''); setSelecionados([]); setErro(null); }}
+                  onClick={() => abrirNova('direta')}
+                  title="Nova conversa com uma pessoa"
                   className="inline-flex items-center gap-1 rounded px-2.5 py-1.5 text-white text-[11.5px] font-semibold cursor-pointer"
                   style={{ backgroundColor: accent.base }}
                   data-testid="chat-interno-nova"
                 >
                   <MessagesSquare className="w-3.5 h-3.5" /> Nova
                 </button>
+                <button
+                  type="button"
+                  onClick={() => abrirNova('grupo')}
+                  title="Criar um grupo"
+                  className="inline-flex items-center gap-1 rounded px-2.5 py-1.5 text-[11.5px] font-semibold cursor-pointer border"
+                  style={{ color: accent.base, borderColor: accent.base }}
+                  data-testid="chat-interno-novo-grupo"
+                >
+                  <Users className="w-3.5 h-3.5" /> Grupo
+                </button>
               </div>
               <ul className="flex-1 overflow-y-auto" data-testid="chat-interno-lista">
                 {conversasFiltradas.length === 0 && (
                   <li className="px-4 py-6 text-[12px] text-slate-500 text-center">
-                    {busca ? 'Nada encontrado.' : 'Nenhuma conversa ainda. Clique em Nova para falar com alguém da equipe.'}
+                    {busca ? 'Nada encontrado.' : 'Nenhuma conversa ainda. Clique em Nova para falar com alguém ou em Grupo para criar um grupo.'}
                   </li>
                 )}
                 {conversasFiltradas.map((c) => {
@@ -459,60 +581,118 @@ export default function ChatInternoPanel({ system = 'crm' }: { system?: HeaderSy
             </>
           )}
 
-          {/* Nova conversa: escolher pessoas */}
+          {/* Nova conversa (um clique) ou novo grupo (nome + pessoas) */}
           {view === 'nova' && (
             <>
               <div className="p-2 border-b border-slate-100 space-y-2">
-                <label className="flex items-center gap-1 rounded border border-slate-300 px-2 py-1">
-                  <Search className="w-3.5 h-3.5 text-slate-400" />
-                  <input autoFocus value={busca} onChange={(e) => setBusca(e.target.value)} placeholder="Buscar por nome ou setor" className="flex-1 text-[12px] outline-none" />
-                </label>
-                {selecionados.length > 1 && (
-                  <input value={nomeGrupo} onChange={(e) => setNomeGrupo(e.target.value.slice(0, 80))} placeholder="Nome do grupo (opcional)" className="w-full rounded border border-slate-300 px-2 py-1 text-[12px] outline-none" />
+                {modoNova === 'grupo' && (
+                  <input
+                    value={nomeGrupo}
+                    onChange={(e) => setNomeGrupo(e.target.value.slice(0, 80))}
+                    placeholder="Nome do grupo (ex.: Comercial, Propostas de dezembro)"
+                    className="w-full rounded border border-slate-300 px-2 py-1.5 text-[12px] outline-none focus:border-slate-400"
+                    data-testid="chat-interno-nome-grupo"
+                  />
+                )}
+                {campoBusca('Buscar por nome ou setor')}
+                {modoNova === 'grupo' && selecionados.length > 0 && (
+                  <p className="text-[11px] text-slate-600">
+                    {selecionados.length} {selecionados.length === 1 ? 'pessoa escolhida' : 'pessoas escolhidas'}, mais você
+                  </p>
                 )}
               </div>
-              <ul className="flex-1 overflow-y-auto" data-testid="chat-interno-colegas">
-                {colegas.length === 0 && <li className="px-4 py-6 text-[12px] text-slate-500 text-center">Carregando a equipe…</li>}
-                {colegas.length > 0 && colegasFiltrados.length === 0 && <li className="px-4 py-6 text-[12px] text-slate-500 text-center">Ninguém encontrado.</li>}
-                {colegasFiltrados.map((c) => {
-                  const marcado = selecionados.includes(c.id);
-                  return (
-                    <li key={c.id} className="border-b border-slate-100">
-                      <button
-                        type="button"
-                        aria-pressed={marcado}
-                        onClick={() => setSelecionados((s) => (marcado ? s.filter((x) => x !== c.id) : [...s, c.id]))}
-                        className={`w-full flex items-center gap-2.5 px-3 py-2 text-left cursor-pointer ${marcado ? '' : 'hover:bg-slate-50'}`}
-                        style={marcado ? { backgroundColor: accent.soft } : undefined}
-                      >
-                        <Avatar uid={c.id} nome={c.nome} />
-                        <span className="flex-1 min-w-0">
-                          <span className="block text-[12.5px] font-semibold text-slate-800 truncate">{c.nome}</span>
-                          <span className="block text-[11px] text-slate-500 truncate">{[c.cargo, c.setor].filter(Boolean).join(' · ') || '\u00a0'}</span>
-                        </span>
-                        <span className={`w-4 h-4 rounded border flex items-center justify-center ${marcado ? 'text-white' : 'border-slate-300'}`} style={marcado ? { backgroundColor: accent.base, borderColor: accent.base } : undefined}>
-                          {marcado && <Check className="w-3 h-3" />}
-                        </span>
-                      </button>
-                    </li>
-                  );
-                })}
-              </ul>
-              <div className="p-2 border-t border-slate-200">
-                {erro && <p className="mb-1.5 text-[11px] text-red-700">{erro}</p>}
-                <button
-                  type="button"
-                  disabled={selecionados.length === 0 || carregando}
-                  onClick={() => void iniciarConversa()}
-                  className="w-full inline-flex items-center justify-center gap-1.5 rounded px-3 py-2 text-white text-[12px] font-semibold cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
-                  style={{ backgroundColor: accent.base }}
-                  data-testid="chat-interno-iniciar"
-                >
-                  {carregando ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : null}
-                  {selecionados.length > 1 ? `Criar grupo com ${selecionados.length} pessoas` : 'Iniciar conversa'}
-                </button>
-              </div>
+              {seletorDeColegas(modoNova === 'grupo')}
+              {(modoNova === 'grupo' || erro) && (
+                <div className="p-2 border-t border-slate-200">
+                  {erro && <p className="mb-1.5 text-[11px] text-red-700">{erro}</p>}
+                  {modoNova === 'grupo' &&
+                    botaoPrincipal(
+                      !nomeGrupo.trim() ? 'Dê um nome ao grupo' : selecionados.length === 0 ? 'Escolha quem participa' : `Criar grupo "${nomeGrupo.trim()}"`,
+                      () => void criar({ tipo: 'grupo', titulo: nomeGrupo.trim(), participantes: selecionados }),
+                      !nomeGrupo.trim() || selecionados.length === 0,
+                      'chat-interno-criar-grupo',
+                    )}
+                </div>
+              )}
             </>
+          )}
+
+          {/* Configurações do grupo: nome, participantes, adicionar pessoas, sair */}
+          {view === 'grupo' && ativa && (
+            adicionando ? (
+              <>
+                <div className="p-2 border-b border-slate-100 space-y-2">
+                  {campoBusca('Buscar quem adicionar')}
+                </div>
+                {seletorDeColegas(true)}
+                <div className="p-2 border-t border-slate-200 space-y-1.5">
+                  {erro && <p className="text-[11px] text-red-700">{erro}</p>}
+                  {botaoPrincipal(
+                    selecionados.length ? `Adicionar ${selecionados.length} ${selecionados.length === 1 ? 'pessoa' : 'pessoas'}` : 'Escolha quem adicionar',
+                    () => void adicionarPessoas(),
+                    selecionados.length === 0,
+                    'chat-interno-adicionar-confirmar',
+                  )}
+                  <button type="button" onClick={() => { setAdicionando(false); setSelecionados([]); setBusca(''); }} className="w-full text-[11.5px] text-slate-600 hover:underline cursor-pointer">Cancelar</button>
+                </div>
+              </>
+            ) : (
+              <div className="flex-1 overflow-y-auto" data-testid="chat-interno-gestao-grupo">
+                <div className="p-3 border-b border-slate-100">
+                  <label className="block text-[11px] font-semibold text-slate-600 mb-1">Nome do grupo</label>
+                  <div className="flex items-center gap-2">
+                    <input
+                      value={nomeGrupo}
+                      onChange={(e) => setNomeGrupo(e.target.value.slice(0, 80))}
+                      onKeyDown={(e) => { if (e.key === 'Enter') void salvarNomeGrupo(); }}
+                      className="flex-1 rounded border border-slate-300 px-2 py-1.5 text-[12px] outline-none focus:border-slate-400"
+                      data-testid="chat-interno-renomear"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => void salvarNomeGrupo()}
+                      disabled={!nomeGrupo.trim() || nomeGrupo.trim() === ativa.titulo || carregando}
+                      className="inline-flex items-center gap-1 rounded px-2.5 py-1.5 text-white text-[11.5px] font-semibold cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                      style={{ backgroundColor: accent.base }}
+                    >
+                      <Pencil className="w-3 h-3" /> Salvar
+                    </button>
+                  </div>
+                  {erro && <p className="mt-1.5 text-[11px] text-red-700">{erro}</p>}
+                </div>
+                <div className="px-3 pt-3 pb-1 flex items-center justify-between">
+                  <p className="text-[11px] font-semibold text-slate-600">{ativa.participantes.length} participantes</p>
+                  <button
+                    type="button"
+                    onClick={() => { setAdicionando(true); setSelecionados([]); setBusca(''); setErro(null); }}
+                    className="inline-flex items-center gap-1 text-[11.5px] font-semibold cursor-pointer"
+                    style={{ color: accent.base }}
+                    data-testid="chat-interno-adicionar"
+                  >
+                    <UserPlus className="w-3.5 h-3.5" /> Adicionar pessoas
+                  </button>
+                </div>
+                <ul>
+                  {ativa.participantes.map((p) => {
+                    const c = colegas.find((x) => x.id === p.uid);
+                    return (
+                      <li key={p.uid} className="flex items-center gap-2.5 px-3 py-2 border-b border-slate-100">
+                        <Avatar uid={p.uid} nome={p.nome} />
+                        <span className="flex-1 min-w-0">
+                          <span className="block text-[12.5px] font-semibold text-slate-800 truncate">{p.nome}{p.uid === meuUid ? ' (você)' : ''}</span>
+                          <span className="block text-[11px] text-slate-500 truncate">{c ? [c.cargo, c.setor].filter(Boolean).join(' · ') : '\u00a0'}</span>
+                        </span>
+                      </li>
+                    );
+                  })}
+                </ul>
+                <div className="p-3">
+                  <button type="button" onClick={() => void sairDoGrupo()} className="inline-flex items-center gap-1.5 text-[12px] font-semibold text-red-700 hover:underline cursor-pointer" data-testid="chat-interno-sair">
+                    <LogOut className="w-3.5 h-3.5" /> Sair do grupo
+                  </button>
+                </div>
+              </div>
+            )
           )}
 
           {/* Conversa aberta */}
