@@ -4,7 +4,7 @@
 // contador de não lidas, que abre a janela do chat, disponível em todas as telas. Conversas diretas e em
 // grupo entre usuários do STI-hub. Atualiza sozinho por consulta periódica (só com a aba visível).
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowLeft, Check, Loader2, LogOut, MessagesSquare, Pencil, Search, Send, Settings2, UserPlus, Users, X } from 'lucide-react';
+import { ArrowLeft, Check, CheckCheck, Download, FileText, Loader2, Paperclip, LogOut, MessagesSquare, Pencil, Search, Send, Settings2, UserPlus, Users, X } from 'lucide-react';
 
 type HeaderSystem = 'crm' | 'erp' | 'service';
 
@@ -34,7 +34,39 @@ interface Mensagem {
   autorNome: string;
   texto: string;
   criadaEm: string;
+  anexo?: AnexoChat | null;
 }
+interface AnexoChat {
+  id: string;
+  nome: string;
+  tipo: string;
+  tamanho: number;
+}
+interface Leitura {
+  uid: string;
+  lidaAte: number;
+}
+interface AnexoPendente {
+  arquivo: File;
+  nome: string;
+  preview: string | null;
+}
+
+const MAX_BYTES_ANEXO = 10 * 1024 * 1024;
+const TIPOS_IMAGEM_INLINE = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp']);
+
+function tamanhoLegivel(b: number): string {
+  if (b < 1024) return `${b} B`;
+  if (b < 1024 * 1024) return `${(b / 1024).toFixed(0)} KB`;
+  return `${(b / 1024 / 1024).toFixed(1).replace('.', ',')} MB`;
+}
+
+function urlAnexo(conversaId: string, anexoId: string): string {
+  return `/api/chat-interno/conversas/${encodeURIComponent(conversaId)}/anexos/${encodeURIComponent(anexoId)}`;
+}
+
+/** Cache das conversas já abertas nesta aba: reabrir mostra na hora e só busca o que chegou depois. */
+const cacheConversas = new Map<string, { mensagens: Mensagem[]; leituras: Leitura[] }>();
 interface Conversa {
   id: string;
   tipo: 'direta' | 'grupo';
@@ -129,6 +161,46 @@ function useVisivel(): boolean {
   return vis;
 }
 
+/** ✓ = entregue; ✓✓ azul = lida por todos os outros participantes. */
+function Recibo({ seq, leituras, meuUid, grupo }: { seq: number; leituras: Leitura[]; meuUid: string | null; grupo: boolean }) {
+  const outros = leituras.filter((l) => l.uid !== meuUid);
+  const leram = outros.filter((l) => l.lidaAte >= seq).length;
+  const todos = outros.length > 0 && leram === outros.length;
+  const titulo = todos ? 'Lida' : grupo && leram > 0 ? `Lida por ${leram} de ${outros.length}` : 'Entregue';
+  return (
+    <span title={titulo} aria-label={titulo} data-testid="chat-interno-recibo" data-estado={todos ? 'lida' : 'entregue'} className="inline-flex">
+      {todos ? <CheckCheck className="w-3.5 h-3.5 text-sky-200" strokeWidth={2.6} /> : leram > 0 ? <CheckCheck className="w-3.5 h-3.5" /> : <Check className="w-3.5 h-3.5" />}
+    </span>
+  );
+}
+
+function BlocoAnexo({ conversaId, anexo, minha }: { conversaId: string; anexo: AnexoChat; minha: boolean }) {
+  const url = urlAnexo(conversaId, anexo.id);
+  if (TIPOS_IMAGEM_INLINE.has(anexo.tipo)) {
+    return (
+      <a href={url} target="_blank" rel="noopener noreferrer" className="block mb-1" title={`${anexo.nome} (${tamanhoLegivel(anexo.tamanho)})`} data-testid="chat-interno-imagem">
+        {/* eslint-disable-next-line @next/next/no-img-element */}
+        <img src={url} alt={anexo.nome} loading="lazy" className="max-h-56 max-w-full rounded border border-black/10 bg-white object-contain" />
+      </a>
+    );
+  }
+  return (
+    <a
+      href={url}
+      download={anexo.nome}
+      className={`mb-1 flex items-center gap-2 rounded px-2 py-1.5 ${minha ? 'bg-white/15 hover:bg-white/25' : 'bg-slate-100 hover:bg-slate-200'}`}
+      data-testid="chat-interno-download"
+    >
+      <FileText className="w-5 h-5 shrink-0" />
+      <span className="min-w-0 flex-1">
+        <span className="block truncate font-semibold">{anexo.nome}</span>
+        <span className={`block text-[10.5px] ${minha ? 'text-white/75' : 'text-slate-500'}`}>{tamanhoLegivel(anexo.tamanho)}</span>
+      </span>
+      <Download className="w-4 h-4 shrink-0" />
+    </a>
+  );
+}
+
 export default function ChatInternoPanel({ system = 'crm' }: { system?: HeaderSystem }) {
   const accent = ACCENT[system] || ACCENT.crm;
   const [open, setOpen] = useState(false);
@@ -141,6 +213,10 @@ export default function ChatInternoPanel({ system = 'crm' }: { system?: HeaderSy
   const [busca, setBusca] = useState('');
   const [ativa, setAtiva] = useState<Conversa | null>(null);
   const [mensagens, setMensagens] = useState<Mensagem[]>([]);
+  const [leituras, setLeituras] = useState<Leitura[]>([]);
+  const [anexo, setAnexo] = useState<AnexoPendente | null>(null);
+  const [arrastando, setArrastando] = useState(false);
+  const arquivoRef = useRef<HTMLInputElement>(null);
   const [texto, setTexto] = useState('');
   const [enviando, setEnviando] = useState(false);
   const [carregando, setCarregando] = useState(false);
@@ -182,37 +258,85 @@ export default function ChatInternoPanel({ system = 'crm' }: { system?: HeaderSy
     setConversas((cs) => cs.map((c) => (c.id === conversaId ? { ...c, naoLidas: 0 } : c)));
   }, []);
 
+  const limparAnexo = () => {
+    setAnexo((a) => {
+      if (a?.preview) URL.revokeObjectURL(a.preview);
+      return null;
+    });
+    if (arquivoRef.current) arquivoRef.current.value = '';
+  };
+
+  const escolherArquivo = (f: File | null | undefined) => {
+    if (!f) return;
+    if (f.size > MAX_BYTES_ANEXO) {
+      setErro(`O arquivo "${f.name}" passa de 10 MB.`);
+      return;
+    }
+    if (f.size === 0) {
+      setErro('O arquivo está vazio.');
+      return;
+    }
+    setErro(null);
+    const ehImagem = TIPOS_IMAGEM_INLINE.has(f.type);
+    const ext = (f.type.split('/')[1] || 'png').replace('jpeg', 'jpg');
+    // Imagem colada vem como "image.png": dá um nome com data e hora.
+    const nome = f.name && f.name !== 'image.png' ? f.name : `imagem-${new Date().toISOString().slice(0, 19).replace(/[T:]/g, '-')}.${ext}`;
+    setAnexo((a) => {
+      if (a?.preview) URL.revokeObjectURL(a.preview);
+      return { arquivo: f, nome, preview: ehImagem ? URL.createObjectURL(f) : null };
+    });
+    inputRef.current?.focus();
+  };
+
   const rolarParaFim = () => setTimeout(() => listaRef.current?.scrollTo({ top: listaRef.current.scrollHeight }), 20);
 
   const abrirConversa = useCallback(
     async (c: Conversa) => {
+      const emCache = cacheConversas.get(c.id);
       setAtiva(c);
       setView('conversa');
-      setMensagens([]);
       setErro(null);
-      ultimoSeq.current = 0;
-      setCarregando(true);
-      const r = await chamar('GET', `/api/chat-interno/conversas/${encodeURIComponent(c.id)}/mensagens?limite=100`);
+      limparAnexo();
+      setMensagens(emCache ? emCache.mensagens : []);
+      setLeituras(emCache ? emCache.leituras : []);
+      ultimoSeq.current = emCache?.mensagens.length ? emCache.mensagens[emCache.mensagens.length - 1].seq : 0;
+      if (emCache) rolarParaFim();
+      setCarregando(!emCache);
+      setTimeout(() => inputRef.current?.focus(), 40);
+      const url = emCache
+        ? `/api/chat-interno/conversas/${encodeURIComponent(c.id)}/mensagens?depois=${ultimoSeq.current}`
+        : `/api/chat-interno/conversas/${encodeURIComponent(c.id)}/mensagens?limite=100`;
+      const r = await chamar('GET', url);
       setCarregando(false);
       if (!r.ok || !Array.isArray(r.data?.data)) {
-        setErro('Não foi possível abrir a conversa.');
+        if (!emCache) setErro('Não foi possível abrir a conversa.');
         return;
       }
       const lista: Mensagem[] = r.data.data;
-      setMensagens(lista);
-      ultimoSeq.current = lista.length ? lista[lista.length - 1].seq : 0;
+      if (Array.isArray(r.data.leituras)) setLeituras(r.data.leituras);
+      setMensagens((ms) => {
+        if (!emCache) return lista;
+        const ids = new Set(ms.map((m) => m.id));
+        return [...ms, ...lista.filter((m) => !ids.has(m.id))];
+      });
+      if (lista.length) ultimoSeq.current = Math.max(ultimoSeq.current, lista[lista.length - 1].seq);
       rolarParaFim();
       void marcarLida(c.id, ultimoSeq.current);
       setNaoLidas((n) => Math.max(0, n - (c.naoLidas || 0)));
-      setTimeout(() => inputRef.current?.focus(), 40);
     },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
     [marcarLida],
   );
 
   const buscarNovas = useCallback(async () => {
     if (!ativa) return;
     const r = await chamar('GET', `/api/chat-interno/conversas/${encodeURIComponent(ativa.id)}/mensagens?depois=${ultimoSeq.current}`);
-    if (!r.ok || !Array.isArray(r.data?.data) || r.data.data.length === 0) return;
+    if (!r.ok || !Array.isArray(r.data?.data)) return;
+    if (Array.isArray(r.data.leituras)) {
+      const novasLeituras: Leitura[] = r.data.leituras;
+      setLeituras((ls) => (JSON.stringify(ls) === JSON.stringify(novasLeituras) ? ls : novasLeituras));
+    }
+    if (r.data.data.length === 0) return;
     const novas: Mensagem[] = r.data.data;
     const perto = listaRef.current ? listaRef.current.scrollHeight - listaRef.current.scrollTop - listaRef.current.clientHeight < 120 : true;
     setMensagens((ms) => {
@@ -223,6 +347,11 @@ export default function ChatInternoPanel({ system = 'crm' }: { system?: HeaderSy
     if (perto) rolarParaFim();
     void marcarLida(ativa.id, ultimoSeq.current);
   }, [ativa, marcarLida]);
+
+  // Guarda a conversa aberta no cache (as últimas 200 mensagens).
+  useEffect(() => {
+    if (ativa && !carregando) cacheConversas.set(ativa.id, { mensagens: mensagens.slice(-200), leituras });
+  }, [ativa, mensagens, leituras, carregando]);
 
   // ---- ciclos de atualização ----
   useEffect(() => {
@@ -280,14 +409,36 @@ export default function ChatInternoPanel({ system = 'crm' }: { system?: HeaderSy
   // ---- ações ----
   const enviar = async () => {
     const t = texto.trim();
-    if (!ativa || !t || enviando) return;
+    if (!ativa || (!t && !anexo) || enviando) return;
     if (t.length > MAX_TEXTO) {
       setErro(`A mensagem passa de ${MAX_TEXTO} caracteres.`);
       return;
     }
     setEnviando(true);
     setErro(null);
-    const r = await chamar('POST', `/api/chat-interno/conversas/${encodeURIComponent(ativa.id)}/mensagens`, { texto: t });
+    let anexoId: string | undefined;
+    if (anexo) {
+      try {
+        const q = new URLSearchParams({ nome: anexo.nome, tipo: anexo.arquivo.type || 'application/octet-stream' });
+        const up = await fetch(`/api/chat-interno/conversas/${encodeURIComponent(ativa.id)}/anexos?${q}`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/octet-stream' },
+          body: anexo.arquivo,
+        });
+        const j = await up.json().catch(() => null);
+        if (!up.ok || !j?.data?.id) {
+          setEnviando(false);
+          setErro(j?.error || 'Não foi possível enviar o arquivo.');
+          return;
+        }
+        anexoId = j.data.id;
+      } catch {
+        setEnviando(false);
+        setErro('Sem conexão com o servidor.');
+        return;
+      }
+    }
+    const r = await chamar('POST', `/api/chat-interno/conversas/${encodeURIComponent(ativa.id)}/mensagens`, { texto: t, anexoId });
     setEnviando(false);
     if (!r.ok || !r.data?.data) {
       setErro(r.data?.error || 'Não foi possível enviar. Tente de novo.');
@@ -295,6 +446,7 @@ export default function ChatInternoPanel({ system = 'crm' }: { system?: HeaderSy
     }
     const m: Mensagem = r.data.data;
     setTexto('');
+    limparAnexo();
     setMensagens((ms) => (ms.some((x) => x.id === m.id) ? ms : [...ms, m]));
     ultimoSeq.current = Math.max(ultimoSeq.current, m.seq);
     rolarParaFim();
@@ -560,7 +712,7 @@ export default function ChatInternoPanel({ system = 'crm' }: { system?: HeaderSy
                                   <span className="text-[10px] text-slate-500 shrink-0">{horaCurta(u?.criadaEm || c.atualizadaEm)}</span>
                                 </span>
                                 <span className="flex items-center justify-between gap-2">
-                                  <span className={`text-[11.5px] truncate ${c.naoLidas ? 'text-slate-800' : 'text-slate-500'}`}>{u ? prefixo + u.texto.replace(/\s+/g, ' ') : 'Sem mensagens'}</span>
+                                  <span className={`text-[11.5px] truncate ${c.naoLidas ? 'text-slate-800' : 'text-slate-500'}`}>{u ? prefixo + (u.texto ? u.texto.replace(/\s+/g, ' ') : u.anexo ? `📎 ${u.anexo.nome}` : '') : 'Sem mensagens'}</span>
                                   {c.naoLidas > 0 && (
                                     <span className="shrink-0 min-w-[18px] h-[18px] px-1 rounded-full text-white text-[10px] font-bold leading-[18px] text-center" style={{ backgroundColor: accent.base }}>{c.naoLidas}</span>
                                   )}
@@ -717,7 +869,22 @@ export default function ChatInternoPanel({ system = 'crm' }: { system?: HeaderSy
           {/* Conversa aberta */}
           {view === 'conversa' && ativa && (
             <>
-              <div ref={listaRef} className="flex-1 overflow-y-auto px-3 py-3 bg-slate-50" data-testid="chat-interno-mensagens">
+              <div
+                ref={listaRef}
+                className={`flex-1 overflow-y-auto px-3 py-3 bg-slate-50 ${arrastando ? 'outline-2 outline-dashed outline-offset-[-6px] outline-slate-400' : ''}`}
+                data-testid="chat-interno-mensagens"
+                onDragOver={(e) => {
+                  if (!Array.from(e.dataTransfer.types).includes('Files')) return;
+                  e.preventDefault();
+                  setArrastando(true);
+                }}
+                onDragLeave={() => setArrastando(false)}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  setArrastando(false);
+                  escolherArquivo(e.dataTransfer.files?.[0]);
+                }}
+              >
                 {carregando && <p className="text-center text-[11px] text-slate-500 py-4"><Loader2 className="inline w-3.5 h-3.5 animate-spin" /> Carregando…</p>}
                 {!carregando && mensagens.length === 0 && (
                   <p className="text-center text-[12px] text-slate-500 py-6">Nenhuma mensagem ainda. Diga oi!</p>
@@ -742,9 +909,11 @@ export default function ChatInternoPanel({ system = 'crm' }: { system?: HeaderSy
                           {!minha && ativa.tipo === 'grupo' && !mesmoAutor && (
                             <p className="text-[10.5px] font-semibold mb-0.5" style={{ color: corAvatar(m.autorUid) }}>{m.autorNome}</p>
                           )}
-                          <p className="whitespace-pre-wrap break-words select-text">{m.texto}</p>
-                          <p className={`text-[9.5px] mt-0.5 text-right ${minha ? 'text-white/75' : 'text-slate-400'}`}>
+                          {m.anexo && <BlocoAnexo conversaId={ativa.id} anexo={m.anexo} minha={minha} />}
+                          {m.texto && <p className="whitespace-pre-wrap break-words select-text">{m.texto}</p>}
+                          <p className={`flex items-center justify-end gap-1 text-[9.5px] mt-0.5 ${minha ? 'text-white/75' : 'text-slate-400'}`}>
                             {new Date(m.criadaEm).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}
+                            {minha && <Recibo seq={m.seq} leituras={leituras} meuUid={meuUid} grupo={ativa.tipo === 'grupo'} />}
                           </p>
                         </div>
                       </div>
@@ -754,8 +923,50 @@ export default function ChatInternoPanel({ system = 'crm' }: { system?: HeaderSy
               </div>
               <div className="border-t border-slate-200 p-2 bg-white">
                 {erro && <p className="mb-1.5 text-[11px] text-red-700">{erro}</p>}
+                {anexo && (
+                  <div className="mb-1.5 flex items-center gap-2 rounded border border-slate-200 bg-slate-50 p-1.5" data-testid="chat-interno-anexo-pendente">
+                    {anexo.preview ? (
+                      // eslint-disable-next-line @next/next/no-img-element
+                      <img src={anexo.preview} alt="" className="h-12 w-12 rounded object-cover border border-slate-200" />
+                    ) : (
+                      <span className="h-12 w-12 rounded bg-white border border-slate-200 inline-flex items-center justify-center text-slate-500"><FileText className="w-5 h-5" /></span>
+                    )}
+                    <span className="flex-1 min-w-0">
+                      <span className="block text-[12px] font-semibold text-slate-800 truncate">{anexo.nome}</span>
+                      <span className="block text-[11px] text-slate-500">{tamanhoLegivel(anexo.arquivo.size)}</span>
+                    </span>
+                    <button type="button" onClick={limparAnexo} aria-label="Tirar anexo" title="Tirar anexo" className="p-1 rounded text-slate-500 hover:bg-slate-200 cursor-pointer">
+                      <X className="w-4 h-4" />
+                    </button>
+                  </div>
+                )}
                 <div className="flex items-end gap-2">
+                  <input
+                    ref={arquivoRef}
+                    type="file"
+                    className="hidden"
+                    onChange={(e) => escolherArquivo(e.target.files?.[0])}
+                    data-testid="chat-interno-arquivo"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => arquivoRef.current?.click()}
+                    aria-label="Anexar arquivo"
+                    title="Anexar arquivo (até 10 MB). Também dá para colar uma imagem ou arrastar o arquivo."
+                    className="h-[34px] w-[30px] shrink-0 inline-flex items-center justify-center rounded text-slate-500 hover:bg-slate-100 hover:text-slate-700 cursor-pointer"
+                    data-testid="chat-interno-anexar"
+                  >
+                    <Paperclip className="w-4 h-4" />
+                  </button>
                   <textarea
+                    onPaste={(e) => {
+                      const itens = Array.from(e.clipboardData?.items || []);
+                      const arq = itens.find((i) => i.kind === 'file')?.getAsFile();
+                      if (arq) {
+                        e.preventDefault();
+                        escolherArquivo(arq);
+                      }
+                    }}
                     ref={inputRef}
                     value={texto}
                     onChange={(e) => setTexto(e.target.value)}
@@ -775,7 +986,7 @@ export default function ChatInternoPanel({ system = 'crm' }: { system?: HeaderSy
                   <button
                     type="button"
                     onClick={() => void enviar()}
-                    disabled={!texto.trim() || enviando}
+                    disabled={(!texto.trim() && !anexo) || enviando}
                     aria-label="Enviar"
                     title="Enviar"
                     className="h-[34px] w-[34px] shrink-0 inline-flex items-center justify-center rounded text-white cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
