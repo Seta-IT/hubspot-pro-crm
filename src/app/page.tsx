@@ -89,6 +89,7 @@ import { canDeleteCrmItemFromPermissions, canExportCrmDataFromUser } from './lib
 import { canSendCrmEmailFromPermissions } from './lib/email-composer';
 import ClientEmailComposerModal, { ClientEmailInitialPayload } from './components/ClientEmailComposerModal';
 import AssistenteIaPanel from './components/AssistenteIaPanel';
+import ChatInternoPanel from './components/ChatInternoPanel';
 import { ALVO_SECAO_ERP } from './lib/assistente-chat-texto';
 import {
   CRM_LISTING_URL,
@@ -2604,9 +2605,12 @@ export default function HubSpotProCrmApp() {
             }}
           />
         )}
-        {/* TOAST NOTIFICATION */}
+        {/* Chat interno da equipe: balão flutuante no canto inferior direito (18/12). */}
+        <ChatInternoPanel system={headerSystem} />
+
+        {/* TOAST NOTIFICATION (acima do balão do chat) */}
         {toastMessage && (
-          <div className="fixed bottom-5 right-5 z-50 bg-[#213343] text-white px-4 py-3 rounded-[6px] shadow-2xl border-l-4 border-[#00bda5] flex items-center gap-2.5 text-xs font-semibold">
+          <div className="fixed bottom-[88px] right-5 z-50 bg-[#213343] text-white px-4 py-3 rounded-[6px] shadow-2xl border-l-4 border-[#00bda5] flex items-center gap-2.5 text-xs font-semibold">
             <CheckCircle2 className="w-4 h-4 text-[#00bda5] shrink-0" />
             <span>{toastMessage}</span>
           </div>
