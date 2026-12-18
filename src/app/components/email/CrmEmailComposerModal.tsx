@@ -84,6 +84,10 @@ export interface CrmEmailComposerModalProps {
   deal?: { id: string; title?: string | null; value?: number | null } | null;
   associatedContacts?: ComposerContactInput[];
   canSendEmail?: boolean;
+  /** Responder / Encaminhar: assunto, corpo (HTML) e destinatários já preenchidos. */
+  initialSubject?: string;
+  initialBodyHtml?: string;
+  initialTo?: string[];
   onClose: () => void;
   onSent: (result?: { fallback: boolean; relay: 'outlook' | 'resend' }) => void;
 }
@@ -171,6 +175,9 @@ export function CrmEmailComposerModal({
   deal,
   associatedContacts = [],
   canSendEmail = false,
+  initialSubject,
+  initialBodyHtml,
+  initialTo,
   onClose,
   onSent,
 }: CrmEmailComposerModalProps) {
@@ -179,6 +186,16 @@ export function CrmEmailComposerModal({
   const [loading, setLoading] = useState(true);
   const [accountId, setAccountId] = useState('');
   const [recipients, setRecipients] = useState<ComposerRecipient[]>(() => {
+    if (initialTo) {
+      const known = [contact, ...associatedContacts].filter(Boolean) as ComposerContactInput[];
+      return initialTo
+        .map((raw) => String(raw || '').trim())
+        .filter((email) => email.includes('@'))
+        .map((email) => {
+          const c = known.find((k) => String(k.email || '').toLowerCase() === email.toLowerCase());
+          return { email, name: c ? [c.firstName, c.lastName].filter(Boolean).join(' ').trim() : '', contactId: c?.id || null };
+        });
+    }
     const fromRecord = defaultRecipientsForRecord({ kind, contact, associatedContacts });
     if (fromRecord.length) return fromRecord;
     return parseEmails(defaultTo).map((email) => ({ email, name: '', contactId: null }));
@@ -188,8 +205,8 @@ export function CrmEmailComposerModal({
   const [bcc, setBcc] = useState('');
   const [showCc, setShowCc] = useState(false);
   const [showBcc, setShowBcc] = useState(false);
-  const [subject, setSubject] = useState('');
-  const [body, setBody] = useState('');
+  const [subject, setSubject] = useState(initialSubject || '');
+  const [body, setBody] = useState(() => (initialBodyHtml ? sanitizeEmailHtml(initialBodyHtml) : ''));
   const [track, setTrack] = useState(true);
   const [signature, setSignature] = useState(DEFAULT_SETA_SIGNATURE);
   const [sending, setSending] = useState(false);
@@ -222,6 +239,16 @@ export function CrmEmailComposerModal({
   const [associations, setAssociations] = useState<TimelineAssociations>(() =>
     defaultTimelineAssociations({ kind, deal: deal || (record.dealId ? { id: record.dealId, title: recordLabel } : null), contact, company })
   );
+  /** Registros que podem ser marcados em "Associado a N registros" (os iniciais e os escolhidos depois). */
+  const [knownAssociations, setKnownAssociations] = useState<TimelineAssociations>(associations);
+
+  // Responder / Encaminhar: o editor só existe depois do carregamento; põe o texto citado uma vez.
+  const seededBody = useRef(false);
+  useEffect(() => {
+    if (loading || seededBody.current || !bodyRef.current) return;
+    seededBody.current = true;
+    if (body && !bodyRef.current.innerHTML) bodyRef.current.innerHTML = body;
+  }, [loading, body]);
 
   const varCtx: TemplateVarContext = useMemo(
     () => ({
@@ -357,6 +384,7 @@ export function CrmEmailComposerModal({
     setSuggestOpen((cur) => nextRecipientSuggestionsOpen(cur, 'select'));
     if (r.contactId && !associations.contactId) {
       setAssociations((a) => ({ ...a, contactId: r.contactId, contactLabel: r.name || r.email }));
+      setKnownAssociations((a) => ({ ...a, contactId: r.contactId, contactLabel: r.name || r.email }));
     }
   };
 
@@ -665,7 +693,7 @@ export function CrmEmailComposerModal({
     );
   }
 
-  const tabBtn = (id: TabId, label: string, icon: ReactNode, locked?: boolean, testId?: string) => (
+  const tabBtn = (id: TabId, label: string, icon: ReactNode, locked?: boolean, testId?: string, withMenu?: boolean) => (
     <button
       type="button"
       data-testid={testId}
@@ -678,7 +706,7 @@ export function CrmEmailComposerModal({
         setShowInsert(false);
         setShowAssoc(false);
       }}
-      className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-semibold cursor-pointer ${
+      className={`inline-flex items-center gap-1 px-2 py-1.5 rounded-md text-[13px] font-semibold cursor-pointer ${
         locked
           ? 'text-slate-400 cursor-not-allowed'
           : activeTab === id
@@ -686,9 +714,8 @@ export function CrmEmailComposerModal({
             : 'text-slate-700 hover:bg-slate-50'
       }`}
     >
-      {icon}
       {label}
-      {locked ? <Lock className="w-3 h-3" /> : null}
+      {locked ? <Lock className="w-3 h-3" /> : withMenu ? <ChevronDown className="w-3 h-3" /> : null}
     </button>
   );
 
@@ -699,32 +726,34 @@ export function CrmEmailComposerModal({
       aria-modal="false"
       aria-label="E-mail"
     >
-      <div className="flex items-center justify-between px-3 py-2 border-b border-slate-200 bg-slate-800 text-white rounded-t-xl shrink-0">
-        <h3 className="text-sm font-semibold truncate">E-mail{recordLabel ? ` — ${recordLabel}` : ''}</h3>
-        <div className="flex items-center gap-0.5">
-          <button type="button" onClick={() => setMinimized(true)} className="p-1.5 rounded hover:bg-white/10 cursor-pointer" aria-label="Minimizar">
-            <Minus className="w-4 h-4" />
+      <div className="flex items-center justify-between px-3 py-2.5 border-b border-slate-200 bg-white text-slate-900 rounded-t-xl shrink-0">
+        <div className="flex items-center gap-2 min-w-0">
+          <button type="button" onClick={() => setMinimized(true)} className="p-1 rounded text-slate-600 hover:bg-slate-100 cursor-pointer" aria-label="Minimizar">
+            <ChevronDown className="w-4 h-4" />
           </button>
+          <h3 className="text-base font-semibold truncate" title={recordLabel || undefined}>E-mail</h3>
+        </div>
+        <div className="flex items-center gap-0.5 text-slate-600">
           <button
             type="button"
             onClick={() => setExpanded((v) => !v)}
-            className="p-1.5 rounded hover:bg-white/10 cursor-pointer"
+            className="p-1.5 rounded hover:bg-slate-100 cursor-pointer"
             aria-label="Expandir"
           >
             {expanded ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
           </button>
-          <button type="button" onClick={onClose} className="p-1.5 rounded hover:bg-white/10 cursor-pointer" aria-label="Fechar">
+          <button type="button" onClick={onClose} className="p-1.5 rounded hover:bg-slate-100 cursor-pointer" aria-label="Fechar">
             <X className="w-4 h-4" />
           </button>
         </div>
       </div>
 
-      <div className="px-3 py-1.5 border-b border-slate-100 flex flex-wrap items-center gap-1 shrink-0">
+      <div className="px-2 py-1.5 border-b border-slate-200 flex flex-wrap items-center gap-1 shrink-0">
         {tabBtn('templates', 'Modelos', <LayoutTemplate className="w-3.5 h-3.5" />, false, 'composer-tab-templates')}
         {tabBtn('sequences', 'Sequências', <Mail className="w-3.5 h-3.5" />, sequencesLocked, 'composer-tab-sequences')}
         {tabBtn('documents', 'Documentos', <FileText className="w-3.5 h-3.5" />, true, 'composer-tab-documents')}
-        {tabBtn('meetings', 'Meetings', <Calendar className="w-3.5 h-3.5" />, true, 'composer-tab-meetings')}
-        {tabBtn('quotes', 'Orçamentos', <FileText className="w-3.5 h-3.5" />, quotesLocked, 'composer-tab-quotes')}
+        {tabBtn('meetings', 'Reuniões', <Calendar className="w-3.5 h-3.5" />, true, 'composer-tab-meetings')}
+        {tabBtn('quotes', 'Orçamentos', <FileText className="w-3.5 h-3.5" />, quotesLocked, 'composer-tab-quotes', true)}
       </div>
 
       {activeTab === 'templates' && (
@@ -807,13 +836,18 @@ export function CrmEmailComposerModal({
 
         {!loading && (
           <>
-            <div className="flex items-start gap-2 border-b border-slate-100 py-1.5">
-              <span className="text-xs font-semibold text-slate-500 w-12 shrink-0 pt-1.5">Para</span>
+            <div className="flex items-start gap-2 border-b border-slate-200 py-2">
+              <span className="text-sm font-semibold text-slate-800 w-16 shrink-0 pt-1">Para</span>
               <div ref={toFieldRef} className="flex-1 min-w-0 relative">
                 <div className="flex flex-wrap items-center gap-1">
                   {recipients.map((r) => (
-                    <span key={r.email} className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-slate-100 text-[11px] font-semibold text-slate-700">
-                      {r.name ? `${r.name} <${r.email}>` : r.email}
+                    <span
+                      key={r.email}
+                      title={r.email}
+                      data-testid="crm-mail-recipient-chip"
+                      className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md border border-slate-300 bg-slate-100 text-xs text-slate-800"
+                    >
+                      {r.name || r.email}
                       <button
                         type="button"
                         className="text-slate-400 hover:text-slate-700 cursor-pointer"
@@ -875,48 +909,48 @@ export function CrmEmailComposerModal({
                   </div>
                 )}
               </div>
-              <div className="flex items-center gap-2 shrink-0 pt-1">
+            </div>
+            <div className="flex items-center gap-2 border-b border-slate-200 py-2">
+              <span className="text-sm font-semibold text-slate-800 w-16 shrink-0">De</span>
+              {activeAccounts.length ? (
+                <select value={accountId} onChange={(e) => setAccountId(e.target.value)} className="flex-1 min-w-0 text-sm text-slate-800 border-0 focus:ring-0 p-0 bg-transparent">
+                  {activeAccounts.map((a) => (
+                    <option key={a.id} value={a.id}>
+                      {a.displayName ? `${a.displayName} (${a.mailboxAddress})` : a.mailboxAddress}
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <span className="flex-1 text-xs font-semibold text-slate-500">Conecte sua caixa em Minha Conta</span>
+              )}
+              <div className="flex items-center gap-2.5 shrink-0">
                 {!showCc && (
-                  <button type="button" onClick={() => setShowCc(true)} className="text-[11px] font-semibold text-slate-500 hover:underline cursor-pointer">
+                  <button type="button" onClick={() => setShowCc(true)} className="text-sm font-semibold text-sky-700 hover:underline cursor-pointer" data-testid="crm-mail-show-cc">
                     Cc
                   </button>
                 )}
                 {!showBcc && (
-                  <button type="button" onClick={() => setShowBcc(true)} className="text-[11px] font-semibold text-slate-500 hover:underline cursor-pointer">
+                  <button type="button" onClick={() => setShowBcc(true)} className="text-sm font-semibold text-sky-700 hover:underline cursor-pointer" data-testid="crm-mail-show-bcc">
                     Cco
                   </button>
                 )}
               </div>
             </div>
             {showCc && (
-              <div className="flex items-center gap-2 border-b border-slate-100 py-1.5">
-                <span className="text-xs font-semibold text-slate-500 w-12 shrink-0">Cc</span>
-                <input value={cc} onChange={(e) => setCc(e.target.value)} className="flex-1 text-xs border-0 focus:ring-0 p-0" />
+              <div className="flex items-center gap-2 border-b border-slate-200 py-2">
+                <span className="text-sm font-semibold text-slate-800 w-16 shrink-0">Cc</span>
+                <input value={cc} onChange={(e) => setCc(e.target.value)} placeholder="email@empresa.com.br" className="flex-1 text-sm border-0 focus:ring-0 p-0" />
               </div>
             )}
             {showBcc && (
-              <div className="flex items-center gap-2 border-b border-slate-100 py-1.5">
-                <span className="text-xs font-semibold text-slate-500 w-12 shrink-0">Cco</span>
-                <input value={bcc} onChange={(e) => setBcc(e.target.value)} className="flex-1 text-xs border-0 focus:ring-0 p-0" />
+              <div className="flex items-center gap-2 border-b border-slate-200 py-2">
+                <span className="text-sm font-semibold text-slate-800 w-16 shrink-0">Cco</span>
+                <input value={bcc} onChange={(e) => setBcc(e.target.value)} placeholder="email@empresa.com.br" className="flex-1 text-sm border-0 focus:ring-0 p-0" />
               </div>
             )}
-            <div className="flex items-center gap-2 border-b border-slate-100 py-1.5">
-              <span className="text-xs font-semibold text-slate-500 w-12 shrink-0">De</span>
-              {activeAccounts.length ? (
-                <select value={accountId} onChange={(e) => setAccountId(e.target.value)} className="flex-1 text-xs border-0 focus:ring-0 p-0 bg-transparent">
-                  {activeAccounts.map((a) => (
-                    <option key={a.id} value={a.id}>
-                      {a.displayName ? `${a.displayName} <${a.mailboxAddress}>` : a.mailboxAddress}
-                    </option>
-                  ))}
-                </select>
-              ) : (
-                <span className="text-xs font-semibold text-slate-500">Conecte sua caixa em Minha Conta</span>
-              )}
-            </div>
-            <div className="flex items-center gap-2 border-b border-slate-100 py-1.5">
-              <span className="text-xs font-semibold text-slate-500 w-12 shrink-0">Assunto</span>
-              <input value={subject} onChange={(e) => setSubject(e.target.value)} maxLength={200} placeholder="Assunto" className="flex-1 text-xs border-0 focus:ring-0 p-0" />
+            <div className="flex items-center gap-2 border-b border-slate-200 py-2">
+              <span className="text-sm font-semibold text-slate-800 w-16 shrink-0">Assunto</span>
+              <input value={subject} onChange={(e) => setSubject(e.target.value)} maxLength={200} placeholder="Assunto" className="flex-1 text-base text-slate-900 border-0 focus:ring-0 p-0" />
             </div>
 
             <div className="relative">
@@ -938,9 +972,11 @@ export function CrmEmailComposerModal({
               />
             </div>
 
-            <div className="pt-3 mt-1 border-t border-slate-200 space-y-3 text-sm text-slate-800">
-              <img src={SETA_LOGO_PUBLIC_PATH} alt={SETA_LOGO_ALT} width={200} height={64} className="h-12 w-auto" />
-              <div className="whitespace-pre-line text-sm text-slate-800">{signature.split('\n\nNota de Confidencialidade')[0]}</div>
+            <div className="pt-3 mt-1 border-t border-slate-200 space-y-3 text-sm text-slate-800" data-testid="crm-mail-signature">
+              <div className="flex flex-wrap items-center gap-5">
+                <img src={SETA_LOGO_PUBLIC_PATH} alt={SETA_LOGO_ALT} width={200} height={64} className="h-16 w-auto shrink-0" />
+                <div className="whitespace-pre-line text-sm text-slate-800 border-l border-slate-200 pl-4 min-w-0">{signature.split('\n\nNota de Confidencialidade')[0]}</div>
+              </div>
               {signature.includes('Nota de Confidencialidade') ? (
                 <div className="space-y-2 text-xs text-slate-700">
                   <div>
@@ -1118,51 +1154,6 @@ export function CrmEmailComposerModal({
           >
             <Paperclip className="w-3.5 h-3.5" />
           </button>
-          <div className="relative ml-1">
-            <button
-              type="button"
-              onClick={() => { setShowAssoc((v) => !v); setShowInsert(false); setShowMoreFmt(false); }}
-              className="inline-flex items-center gap-1 px-1.5 py-1 text-[11px] font-semibold text-slate-500 hover:bg-slate-50 rounded cursor-pointer"
-            >
-              Associado a {associatedCount} registro{associatedCount === 1 ? '' : 's'} <ChevronDown className="w-3 h-3" />
-            </button>
-            {showAssoc && (
-              <div className="absolute bottom-full left-0 mb-1 z-20 w-64 rounded-lg border border-slate-200 bg-white shadow-xl p-2 space-y-2">
-                <label className="block text-[11px] font-semibold text-slate-600">
-                  Negócio
-                  <input
-                    value={associations.dealId || ''}
-                    onChange={(e) => setAssociations((a) => ({ ...a, dealId: e.target.value.trim() || null, dealLabel: e.target.value.trim() || null }))}
-                    placeholder="id do negócio"
-                    className="mt-0.5 w-full px-2 py-1 rounded border border-slate-200 text-xs"
-                  />
-                </label>
-                <label className="block text-[11px] font-semibold text-slate-600">
-                  Contato
-                  <input
-                    value={associations.contactId || ''}
-                    onChange={(e) => setAssociations((a) => ({ ...a, contactId: e.target.value.trim() || null }))}
-                    placeholder="id do contato"
-                    className="mt-0.5 w-full px-2 py-1 rounded border border-slate-200 text-xs"
-                  />
-                </label>
-                <label className="block text-[11px] font-semibold text-slate-600">
-                  Empresa
-                  <input
-                    value={associations.companyId || ''}
-                    onChange={(e) => setAssociations((a) => ({ ...a, companyId: e.target.value.trim() || null }))}
-                    placeholder="id da empresa"
-                    className="mt-0.5 w-full px-2 py-1 rounded border border-slate-200 text-xs"
-                  />
-                </label>
-                <p className="text-[10px] text-slate-500">
-                  {associations.dealLabel || associations.contactLabel || associations.companyLabel
-                    ? [associations.dealLabel, associations.contactLabel, associations.companyLabel].filter(Boolean).join(' · ')
-                    : 'O e-mail entra na timeline de cada registro preenchido.'}
-                </p>
-              </div>
-            )}
-          </div>
         </div>
 
         {attachments.length ? (
@@ -1182,6 +1173,54 @@ export function CrmEmailComposerModal({
             ))}
           </ul>
         ) : null}
+
+        <div className="relative border-t border-slate-100 pt-1.5" data-testid="crm-mail-associations">
+          <button
+            type="button"
+            onClick={() => { setShowAssoc((v) => !v); setShowInsert(false); setShowMoreFmt(false); }}
+            className="inline-flex items-center gap-1 px-1 py-1 text-sm font-semibold text-slate-800 hover:bg-slate-50 rounded cursor-pointer"
+          >
+            Associado a {associatedCount} registro{associatedCount === 1 ? '' : 's'} <ChevronDown className="w-3.5 h-3.5" />
+          </button>
+          {showAssoc && (
+            <div className="absolute bottom-full left-0 mb-1 z-20 w-80 rounded-lg border border-slate-200 bg-white shadow-xl p-2 space-y-1">
+              <p className="px-1 pb-1 text-[11px] text-slate-500">O e-mail entra na linha do tempo de cada registro marcado.</p>
+              {([
+                ['dealId', 'dealLabel', 'Negócio'],
+                ['contactId', 'contactLabel', 'Contato'],
+                ['companyId', 'companyLabel', 'Empresa'],
+              ] as const).map(([idKey, labelKey, kindLabel]) => {
+                const knownId = knownAssociations[idKey];
+                if (!knownId) return null;
+                const checked = associations[idKey] === knownId;
+                return (
+                  <label key={idKey} className="flex items-start gap-2 px-1 py-1 rounded hover:bg-slate-50 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      onChange={(e) =>
+                        setAssociations((a) => ({
+                          ...a,
+                          [idKey]: e.target.checked ? knownId : null,
+                          [labelKey]: e.target.checked ? knownAssociations[labelKey] : null,
+                        }))
+                      }
+                      className="mt-0.5 accent-accent"
+                      data-testid={`crm-mail-assoc-${idKey}`}
+                    />
+                    <span className="min-w-0">
+                      <span className="block text-[10px] font-semibold uppercase tracking-wide text-slate-400">{kindLabel}</span>
+                      <span className="block text-xs font-semibold text-slate-800 truncate">{knownAssociations[labelKey] || knownId}</span>
+                    </span>
+                  </label>
+                );
+              })}
+              {countTimelineAssociations(knownAssociations) === 0 ? (
+                <p className="px-1 py-1 text-xs text-slate-500">Nenhum registro para associar.</p>
+              ) : null}
+            </div>
+          )}
+        </div>
 
         <div className="flex flex-wrap items-center gap-2">
           <div className="relative">

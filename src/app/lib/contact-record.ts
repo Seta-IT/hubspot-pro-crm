@@ -8,6 +8,7 @@
 import { contactEmailForRead, isInventedContactEmail } from '../../modules/data-health/invented-contact-email';
 import { validateEmail } from '../../modules/data-health/validators';
 import { DEAL_ASSOC_KEYS, readAssocIds } from './association-panel';
+import { isSameSentEmail, parseLoggedEmailEvent, type ActivityEmailInfo } from './email-activity';
 
 // ----------------------------------------------------------------------------
 // Rota
@@ -227,6 +228,8 @@ export type EmailLike = {
   occurredAt: string;
   openCount?: number | null;
   clickCount?: number | null;
+  cc?: string[] | null;
+  attachmentNames?: string[] | null;
 };
 
 export type ActivityItem = {
@@ -243,6 +246,8 @@ export type ActivityItem = {
   taskId?: string;
   /** Tarefa concluída (círculo marcado). */
   done?: boolean;
+  /** Só em e-mails: remetente, destinatários e status para o cartão no padrão HubSpot. */
+  email?: ActivityEmailInfo;
 };
 
 export type ActivityGroup = { key: string; label: string; items: ActivityItem[] };
@@ -327,6 +332,17 @@ export function toActivityItems(input: {
       at: e.occurredAt,
       overdue: false,
       meta: `${dir}${opens ? ` · ${opens} abertura(s)` : ''}${clicks ? ` · ${clicks} clique(s)` : ''}`,
+      email: {
+        messageId: String(e.id),
+        direction: String(e.direction || '') === 'RECEBIDO' ? 'RECEBIDO' : 'ENVIADO',
+        fromName: String(e.fromName || e.fromAddress || ''),
+        fromAddress: String(e.fromAddress || ''),
+        to: Array.isArray(e.to) ? e.to.map(String) : [],
+        cc: Array.isArray(e.cc) ? e.cc.map(String) : [],
+        opens,
+        clicks,
+        attachmentNames: Array.isArray(e.attachmentNames) ? e.attachmentNames.map(String) : [],
+      },
     });
   }
   for (const t of input.tasks || []) {
@@ -360,6 +376,21 @@ export function toActivityItems(input: {
       at: h.occurredAt,
       overdue: false,
       meta: bits.join(' · '),
+      ...(kind === 'EMAIL'
+        ? {
+            email: {
+              messageId: null,
+              direction: 'ENVIADO' as const,
+              fromName: String(h.ownerName || ''),
+              fromAddress: '',
+              to: [],
+              cc: [],
+              opens: 0,
+              clicks: 0,
+              attachmentNames: [],
+            },
+          }
+        : {}),
     });
   }
   const taskIds = new Set((input.tasks || []).map((t) => String(t.id)));
@@ -369,6 +400,30 @@ export function toActivityItems(input: {
     // como card próprio (com o círculo de concluir): não repetir na linha do tempo.
     const mirrorOf = ev.metadata && typeof ev.metadata === 'object' ? String((ev.metadata as Record<string, unknown>).taskId || '') : '';
     if (kind === 'TASK' && mirrorOf && taskIds.has(mirrorOf)) continue;
+    if (kind === 'EMAIL') {
+      const parsed = parseLoggedEmailEvent({ title: ev.title, body: ev.body, actor: ev.actor, metadata: ev.metadata || null });
+      // O compositor grava o mesmo envio na caixa e na linha do tempo: um cartão só, com o corpo
+      // mais completo (o da caixa guarda só os 500 primeiros caracteres numa linha).
+      const twin = items.find(
+        (x) => x.kind === 'EMAIL' && x.email?.messageId && isSameSentEmail({ subject: x.title, at: x.at }, { subject: parsed.subject, at: ev.createdAt })
+      );
+      if (twin) {
+        if (parsed.body.length > twin.body.length) twin.body = parsed.body;
+        continue;
+      }
+      items.push({
+        id: `tl:${ev.id}`,
+        kind,
+        sourceType: String(ev.type || ''),
+        title: parsed.subject,
+        body: parsed.body,
+        actor: String(ev.actor || ''),
+        at: ev.createdAt,
+        overdue: false,
+        email: parsed.info,
+      });
+      continue;
+    }
     items.push({
       id: `tl:${ev.id}`,
       kind,
