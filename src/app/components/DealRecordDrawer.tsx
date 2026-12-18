@@ -389,16 +389,20 @@ export default function DealRecordDrawer({
     void load();
     return () => { cancelled = true; };
   }, [deal.id, deal.stageId, deal.status]);
-  const runFollowupAction = async (action: 'pause' | 'resume') => {
+  const [followupSentAt, setFollowupSentAt] = useState('');
+  const runFollowupAction = async (action: 'pause' | 'resume' | 'start') => {
     setFollowupBusy(true);
     try {
       const res = await fetch(`/api/deals/${deal.id}/proposal-followup`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action }),
+        body: JSON.stringify(action === 'start' ? { action, sentAt: followupSentAt || undefined } : { action }),
       });
       const json = await res.json().catch(() => ({}));
-      if (res.ok) setFollowup(json.data || null);
+      if (res.ok) {
+        setFollowup(json.data || null);
+        if (action === 'start') onShowToast?.('Sequência de follow-up iniciada.');
+      }
       else onShowToast?.(json.error || 'Não foi possível atualizar a sequência.');
     } finally {
       setFollowupBusy(false);
@@ -1218,7 +1222,7 @@ export default function DealRecordDrawer({
               </div>
             </div>
 
-            {followup && (followup.enrollment || followup.canPause || followup.canResume || followup.statusLabel === 'Ativa') && (
+            {followup && (followup.enrollment || followup.canPause || followup.canResume || followup.canStart || followup.statusLabel === 'Ativa') && (
               <section data-testid="proposal-followup-status" className="rounded-lg border border-slate-200 p-3 space-y-1.5">
                 <div className="text-[10px] font-semibold uppercase tracking-wide text-slate-500">Sequência de follow-up</div>
                 <div className="text-xs font-semibold text-slate-900">{followup.statusLabel}</div>
@@ -1238,6 +1242,29 @@ export default function DealRecordDrawer({
                   >
                     {followupBusy ? 'Salvando...' : followup.canPause ? 'Pausar' : 'Retomar'}
                   </button>
+                )}
+                {followup.canStart && (
+                  <div data-testid="proposal-followup-start" className="mt-1 space-y-1">
+                    <div className="text-[11px] text-slate-600">Proposta enviada fora do STI-hub? Informe o dia do envio e inicie. O 1º e-mail sai agora, em horário comercial.</div>
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        type="date"
+                        aria-label="Dia do envio da proposta"
+                        value={followupSentAt}
+                        max={new Date().toISOString().slice(0, 10)}
+                        onChange={(e) => setFollowupSentAt(e.target.value)}
+                        className="px-2 py-1 rounded-md border border-slate-200 text-[11px] text-slate-800"
+                      />
+                      <button
+                        type="button"
+                        disabled={followupBusy}
+                        onClick={() => runFollowupAction('start')}
+                        className="px-2.5 py-1 rounded-md border border-slate-200 bg-white text-[11px] font-semibold text-slate-800 hover:border-accent cursor-pointer disabled:opacity-50"
+                      >
+                        {followupBusy ? 'Salvando...' : 'Iniciar cadência'}
+                      </button>
+                    </div>
+                  </div>
                 )}
               </section>
             )}

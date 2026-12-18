@@ -2736,6 +2736,12 @@ export interface ProposalFollowupEnrollment {
   stoppedAt: string | null;
   lastError: string | null;
   sentSteps: FollowupSentStep[];
+  /** E-mail de feedback quando o negócio é perdido durante a sequência: quando sai e quando saiu. */
+  feedbackDueAt?: string | null;
+  /** Início manual: dia (ISO) em que a proposta foi enviada fora do STI-hub, usado em {data_envio}. */
+  proposalSentAt?: string | null;
+  startedManually?: boolean;
+  feedbackSentAt?: string | null;
   createdAt: string;
   updatedAt: string;
 }

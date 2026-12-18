@@ -50,12 +50,43 @@ export function visibleTools(auth: Pick<AuthContext, 'scopes' | 'moduleAccess'>)
   return INTEGRATION_USE_CASES.filter((uc) => isUseCaseEnabled(uc) && hasScope(auth as AuthContext, uc.requiredScope));
 }
 
+/**
+ * Chave de idempotencia como ARGUMENTO da tool. Clientes de chat (ChatGPT, Claude) nao enviam
+ * _meta personalizado, entao sem isto toda criacao voltava 428. O modelo gera a chave; repeticao
+ * com o mesmo payload devolve a resposta original, payload diferente => 409 (mesma regra do _meta).
+ */
+export const IDEMPOTENCY_ARG = 'idempotencyKey';
+const IDEMPOTENCY_ARG_SCHEMA = {
+  type: 'string',
+  minLength: 8,
+  maxLength: 128,
+  pattern: '^[A-Za-z0-9_.:-]{8,128}$',
+  description:
+    'Chave unica desta operacao (8-128 caracteres A-Z a-z 0-9 _ . : -), por exemplo um UUID novo. Gere uma nova para cada criacao; repita a mesma so ao reenviar exatamente o mesmo pedido.',
+};
+
+function inputSchemaFor(uc: UseCaseDefinition): Record<string, unknown> {
+  const js = toolSchema(uc.inputSchema, 'input');
+  if (!uc.mutation) return js;
+  const properties = { ...((js.properties as Record<string, unknown>) || {}), [IDEMPOTENCY_ARG]: IDEMPOTENCY_ARG_SCHEMA };
+  const required = Array.isArray(js.required) ? [...(js.required as string[])] : [];
+  if (uc.requireIdempotencyKey && !required.includes(IDEMPOTENCY_ARG)) required.push(IDEMPOTENCY_ARG);
+  return { ...js, properties, ...(required.length ? { required } : {}) };
+}
+
+/** Separa a chave de idempotencia (argumento) dos argumentos do caso de uso (schema strict). */
+export function splitIdempotencyArg(args: unknown): { args: unknown; key?: string } {
+  if (!args || typeof args !== 'object' || Array.isArray(args) || !(IDEMPOTENCY_ARG in (args as Record<string, unknown>))) return { args };
+  const { [IDEMPOTENCY_ARG]: raw, ...rest } = args as Record<string, unknown>;
+  return { args: rest, key: typeof raw === 'string' ? raw : String(raw ?? '') };
+}
+
 export function describeTool(uc: UseCaseDefinition) {
   return {
     name: uc.toolName,
     title: uc.summary,
     description: `${uc.description} (escopo: ${uc.requiredScope})`,
-    inputSchema: toolSchema(uc.inputSchema, 'input'),
+    inputSchema: inputSchemaFor(uc),
     outputSchema: toolSchema(uc.outputSchema, 'output'),
     annotations: {
       title: uc.summary,
@@ -105,7 +136,7 @@ async function handleMessage(
           'Servidor MCP do STI-hub: CRM (contatos, empresas, negocios, atividades, pipelines, tarefas, automacao, marketing, insights, saude da base), ' +
           'Chamados SetaDesk (TEC-/FIN-) e ERP (leitura: painel, orcamentos, contratos, OS, vendas, compras, catalogo, cadastros, financeiro, bancos, fiscal; escrita reversivel: orcamentos, contratos, OS, pedidos, catalogo, fornecedores, lancamentos em aberto). ' +
           'Dados respeitam a carteira, os escopos e as alcadas do usuario; chamados mascarados; segredos fiscais nunca expostos. ' +
-          'Criacoes exigem _meta["stihub/idempotencyKey"]. Sem exclusao, merge, envio de e-mail/sequence, emissao de fatura/NF/remessa, baixa/pagamento, aprovacao/aceite, ativacao/disparo de automacao, sincronizacao ou administracao.',
+          'Criacoes exigem o argumento idempotencyKey (um UUID novo por criacao; tambem aceito em _meta["stihub/idempotencyKey"]). Para orcamento: ache a empresa (crm_companies_list) e, se precisar, o catalogo (erp_catalog_list) antes de erp_proposals_create; o orcamento nasce como RASCUNHO no STI-hub. Sem exclusao, merge, envio de e-mail/sequence, emissao de fatura/NF/remessa, baixa/pagamento, aprovacao/aceite, ativacao/disparo de automacao, sincronizacao ou administracao.',
       });
     }
     case 'ping':
@@ -114,7 +145,7 @@ async function handleMessage(
       return rpcResult(id, { tools: visibleTools(auth).map(describeTool) });
     case 'tools/call': {
       const name = String((params as { name?: unknown }).name || '');
-      const args = (params as { arguments?: unknown }).arguments ?? {};
+      const rawArgs = (params as { arguments?: unknown }).arguments ?? {};
       const meta = ((params as { _meta?: unknown })._meta || {}) as Record<string, unknown>;
       const uc = findUseCaseByToolName(name);
       // CISO 26/11 (Lote 3, 1): commit perigoso com a flag desligada => 404 OPERATION_DISABLED (fora do tools/list).
@@ -126,12 +157,17 @@ async function handleMessage(
         await audit(store, { requestId, channel: 'mcp', authType: auth.authType, auth, action: `tools/call:${name.slice(0, 64) || '?'}`, path: req.path, statusCode: 404, ip: req.ip, startedAt, errorCode: 'TOOL_NOT_FOUND', now: deps.now() });
         return rpcError(id, -32602, `Unknown tool: ${name.slice(0, 64)}`);
       }
+      // Leitura: argumentos intactos (o schema strict recusa campo extra). Escrita: a chave pode vir
+      // no _meta (stihub/idempotencyKey) ou como argumento idempotencyKey (clientes de chat).
+      const split = uc.mutation ? splitIdempotencyArg(rawArgs) : { args: rawArgs };
+      const args = split.args;
       let idem: Awaited<ReturnType<typeof beginIdempotency>> = { kind: 'none' };
       if (uc.mutation) {
-        const key = typeof meta['stihub/idempotencyKey'] === 'string' ? String(meta['stihub/idempotencyKey']) : undefined;
+        const metaKey = typeof meta['stihub/idempotencyKey'] === 'string' ? String(meta['stihub/idempotencyKey']) : undefined;
+        const key = metaKey ?? split.key;
         if (uc.requireIdempotencyKey && !key) {
           await audit(store, { requestId, channel: 'mcp', authType: auth.authType, auth, scope: uc.requiredScope, action: `tools/call:${uc.toolName}`, path: req.path, statusCode: 428, ip: req.ip, startedAt, errorCode: 'IDEMPOTENCY_KEY_REQUIRED', now: deps.now() });
-          return rpcResult(id, { isError: true, content: [{ type: 'text', text: JSON.stringify({ status: 428, code: 'IDEMPOTENCY_KEY_REQUIRED', title: 'Esta criacao exige _meta["stihub/idempotencyKey"] (8-128 caracteres A-Z a-z 0-9 _ . : -).' }) }] });
+          return rpcResult(id, { isError: true, content: [{ type: 'text', text: JSON.stringify({ status: 428, code: 'IDEMPOTENCY_KEY_REQUIRED', title: 'Esta criacao exige o argumento idempotencyKey (ou _meta["stihub/idempotencyKey"]): 8-128 caracteres A-Z a-z 0-9 _ . : -, por exemplo um UUID novo.' }) }] });
         }
         if (key) {
           // Reautoriza (escopo, dono ativo, teto vivo, alcada) ANTES de olhar o cache de replay.
@@ -142,7 +178,7 @@ async function handleMessage(
           }
         }
         idem = await beginIdempotency(store, auth, key, 'MCP', `tools/call:${uc.toolName}`, args, deps);
-        if (idem.kind === 'invalid') return rpcError(id, -32602, 'stihub/idempotencyKey invalida (8-128 caracteres A-Z a-z 0-9 _ . : -).');
+        if (idem.kind === 'invalid') return rpcError(id, -32602, 'idempotencyKey invalida (8-128 caracteres A-Z a-z 0-9 _ . : -).');
         if (idem.kind === 'conflict') {
           return rpcResult(id, { isError: true, content: [{ type: 'text', text: JSON.stringify({ status: 409, code: idem.code, title: idem.title }) }] });
         }

@@ -1,5 +1,5 @@
 // Envio oficial da sequência de follow-up: caixa Outlook 365 do proprietário (Microsoft Graph).
-import { getAccessToken, type MailboxDeps } from '../../api/mailbox-routes';
+import { getAccessToken, syncMailboxes, type MailboxDeps } from '../../api/mailbox-routes';
 import { sendGraphMail } from '../email/ms-graph';
 import { buildTrackedEmailBody, newTrackingId } from '../email/mail-tracking';
 import type { CrmEmailMessage } from '../email/mailbox-store';
@@ -13,6 +13,16 @@ export function createOutlookFollowupSendDeps(deps: MailboxDeps, origin?: string
     },
     async listDealMessages(dealId) {
       return deps.store.listForRecord({ dealId }, 200);
+    },
+    async listRecordMessages(ref) {
+      if (ref.contactId) return deps.store.listForRecord({ contactId: ref.contactId }, 200);
+      if (ref.companyId) return deps.store.listForRecord({ companyId: ref.companyId }, 200);
+      return [];
+    },
+    async syncOwnerMailboxes(ownerEmails) {
+      for (const email of ownerEmails) {
+        await syncMailboxes(deps, await deps.store.listAccounts(email));
+      }
     },
     async sendMail(input) {
       const accounts = (await deps.store.listAccounts(input.ownerEmail)).filter((a) => a.status === 'ATIVADO');
