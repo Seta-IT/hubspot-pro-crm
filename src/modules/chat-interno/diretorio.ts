@@ -6,11 +6,12 @@
 import { getPostgresPool, isPostgresEnabled } from '../../db/postgres';
 import { colegasDoCadastro, type ColegaChat } from './api';
 
-const TTL_MS = 60_000;
+const FRESCO_MS = 60_000;
+const MAX_IDADE_MS = 30 * 60_000;
 let cache: { em: number; colegas: ColegaChat[] } | null = null;
+let atualizando: Promise<ColegaChat[]> | null = null;
 
-export async function carregarDiretorioChat(agora = Date.now()): Promise<ColegaChat[]> {
-  if (cache && agora - cache.em < TTL_MS) return cache.colegas;
+async function lerCadastro(): Promise<ColegaChat[]> {
   let users: unknown = [];
   const pool = isPostgresEnabled() ? getPostgresPool() : null;
   if (pool) {
@@ -20,10 +21,35 @@ export async function carregarDiretorioChat(agora = Date.now()): Promise<ColegaC
     const { getRepository } = await import('../../db/repository');
     users = getRepository().getRbacState().users;
   }
-  const colegas = colegasDoCadastro(users);
-  // Cadastro vazio = leitura estranha: não guarda no cache para tentar de novo na próxima.
-  if (colegas.length) cache = { em: agora, colegas };
-  return colegas;
+  return colegasDoCadastro(users);
+}
+
+function atualizar(agora: number): Promise<ColegaChat[]> {
+  if (!atualizando) {
+    atualizando = lerCadastro()
+      .then((colegas) => {
+        // Cadastro vazio = leitura estranha: não guarda no cache para tentar de novo na próxima.
+        if (colegas.length) cache = { em: agora, colegas };
+        return colegas;
+      })
+      .finally(() => {
+        atualizando = null;
+      });
+  }
+  return atualizando;
+}
+
+/**
+ * Colegas do cadastro. A leitura do JSON do estado é lenta, então: até 1 min usa o cache; depois,
+ * devolve o cache na hora e atualiza por trás (até 30 min); sem cache, espera a leitura.
+ */
+export async function carregarDiretorioChat(agora = Date.now()): Promise<ColegaChat[]> {
+  if (cache && agora - cache.em < FRESCO_MS) return cache.colegas;
+  if (cache && agora - cache.em < MAX_IDADE_MS) {
+    void atualizar(agora).catch(() => undefined);
+    return cache.colegas;
+  }
+  return atualizar(agora);
 }
 
 export function limparCacheDiretorioChat(): void {

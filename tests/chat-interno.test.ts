@@ -167,3 +167,77 @@ describe('chat interno — criar e gerenciar grupos', () => {
     assert.equal((await ana('POST', ['conversas', d.id, 'participantes'], { participantes: ['usr-caio'] })).status, 404);
   });
 });
+
+describe('chat interno — entregue e lida', () => {
+  it('devolve até onde cada participante leu, para o ✓✓', async () => {
+    const store = new MemoryChatStore();
+    const ana = api(store, ANA);
+    const bia = api(store, BIA);
+    const id = ((await ana('POST', ['conversas'], { com: 'usr-bia' })).body.data as any).id;
+    const m = (await ana('POST', ['conversas', id, 'mensagens'], { texto: 'Oi' })).body.data as any;
+    let r = await ana('GET', ['conversas', id, 'mensagens']);
+    const lidaBia = () => (r.body.leituras as any[]).find((l) => l.uid === 'usr-bia').lidaAte;
+    assert.ok(lidaBia() < m.seq, 'antes de abrir: só entregue');
+    await bia('POST', ['conversas', id, 'lida'], { ate: m.seq });
+    r = await ana('GET', ['conversas', id, 'mensagens'], undefined, `depois=${m.seq}`);
+    assert.equal((r.body.data as any[]).length, 0);
+    assert.equal(lidaBia(), m.seq, 'depois de abrir: lida');
+    // Quem não participa não vê as leituras.
+    assert.equal((await api(store, CAIO)('GET', ['conversas', id, 'mensagens'])).status, 404);
+  });
+});
+
+describe('chat interno — anexos', () => {
+  it('envia arquivo e imagem colada, baixa só quem participa e recusa acima de 10 MB', async () => {
+    const store = new MemoryChatStore();
+    const ana = api(store, ANA);
+    const bia = api(store, BIA);
+    const caio = api(store, CAIO);
+    const id = ((await ana('POST', ['conversas'], { com: 'usr-bia' })).body.data as any).id;
+    const bytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 1, 2, 3]);
+    const up = (u: typeof ana, bin: Uint8Array | undefined, q: string) =>
+      handleChatApi({ method: 'POST', segs: ['conversas', id, 'anexos'], query: new URLSearchParams(q), bin }, u === ana ? ANA : u === bia ? BIA : CAIO, store, async () => COLEGAS);
+
+    const r = await up(ana, bytes, 'nome=print.png&tipo=image/png');
+    assert.equal(r.status, 201);
+    const anexo = r.body.data as any;
+    assert.equal(anexo.nome, 'print.png');
+    assert.equal(anexo.tamanho, 7);
+
+    assert.equal((await up(caio, bytes, 'nome=x.png&tipo=image/png')).status, 404, 'fora da conversa não envia');
+    assert.equal((await up(ana, new Uint8Array(LIMITES_CHAT.maxBytesAnexo + 1), 'nome=grande.zip')).status, 413);
+    assert.equal((await up(ana, new Uint8Array(0), 'nome=vazio.txt')).status, 400);
+
+    // Mensagem só com o anexo (sem texto).
+    const m = await ana('POST', ['conversas', id, 'mensagens'], { texto: '', anexoId: anexo.id });
+    assert.equal(m.status, 201);
+    assert.equal((m.body.data as any).anexo.id, anexo.id);
+    // O mesmo anexo não vai em duas mensagens, e anexo inexistente é recusado.
+    assert.equal((await ana('POST', ['conversas', id, 'mensagens'], { texto: 'de novo', anexoId: anexo.id })).status, 400);
+    assert.equal((await ana('POST', ['conversas', id, 'mensagens'], { texto: '' })).status, 400);
+
+    const baixa = await bia('GET', ['conversas', id, 'anexos', anexo.id]);
+    assert.equal(baixa.status, 200);
+    assert.deepEqual(Array.from(baixa.arquivo!.dados), Array.from(bytes));
+    assert.equal(baixa.arquivo!.tipo, 'image/png');
+    assert.equal((await caio('GET', ['conversas', id, 'anexos', anexo.id])).status, 404);
+
+    const lista = (await bia('GET', ['conversas'])).body.data as any[];
+    assert.equal(lista[0].ultimaMensagem.anexo.nome, 'print.png');
+  });
+
+  it('limpa nome e tipo do arquivo', async () => {
+    const store = new MemoryChatStore();
+    const id = ((await api(store, ANA)('POST', ['conversas'], { com: 'usr-bia' })).body.data as any).id;
+    const r = await handleChatApi(
+      { method: 'POST', segs: ['conversas', id, 'anexos'], query: new URLSearchParams({ nome: '../../etc/pa\u0000sswd<script>.html', tipo: 'text/html; charset=x' }), bin: new Uint8Array([1]) },
+      ANA,
+      store,
+      async () => COLEGAS,
+    );
+    assert.equal(r.status, 201);
+    const a = r.body.data as any;
+    assert.ok(!a.nome.includes('/') && !a.nome.includes('\u0000') && !a.nome.includes('<'), a.nome);
+    assert.equal(a.tipo, 'text/html');
+  });
+});
