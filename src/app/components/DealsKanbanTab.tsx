@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import {
   Plus,
   Building2,
@@ -498,32 +498,59 @@ export default function DealsKanbanTab({
   const [noteBody, setNoteBody] = useState('');
   const [savingNote, setSavingNote] = useState(false);
 
+  // Perf 18/12: a ficha reaberta mostra na hora as atividades já carregadas (e atualiza por trás);
+  // só a primeira abertura de cada negócio mostra "Carregando atividades...".
+  const dealDetailCacheRef = useRef(new Map<string, { timeline: TimelineEvent[]; proposals: ErpCommercialProposal[]; contracts: ErpRentalContract[] }>());
+  const dealDetailReqRef = useRef(0);
+  const setTimelineFor = (dealId: string, timeline: TimelineEvent[]) => {
+    const cached = dealDetailCacheRef.current.get(dealId);
+    if (cached) dealDetailCacheRef.current.set(dealId, { ...cached, timeline });
+    setDealTimeline(timeline);
+  };
+
   const openDealDetail = async (deal: EnrichedDeal) => {
     setSelectedDeal(deal);
     setTimelineFilterType('ALL');
-    setLoadingDetail(true);
+    const reqId = ++dealDetailReqRef.current;
+    const cached = dealDetailCacheRef.current.get(deal.id);
+    if (cached) {
+      setDealTimeline(cached.timeline);
+      setDetailProposals(cached.proposals);
+      setDetailContracts(cached.contracts);
+      setLoadingDetail(false);
+    } else {
+      setLoadingDetail(true);
+    }
     try {
       const res = await fetch(`/api/deals/${deal.id}`);
+      // Outra ficha foi aberta enquanto esta carregava: a resposta antiga não sobrescreve a nova.
+      if (reqId !== dealDetailReqRef.current) return;
       if (res.ok) {
         const json = await res.json();
-        setDealTimeline(json.data?.timeline || []);
-        if (Array.isArray(json.data?.proposals)) {
-          setDetailProposals(json.data.proposals);
-        } else {
-          setDetailProposals([]);
-        }
-        if (Array.isArray(json.data?.rentalContracts)) {
-          setDetailContracts(json.data.rentalContracts);
-        } else {
-          setDetailContracts([]);
-        }
+        if (reqId !== dealDetailReqRef.current) return;
+        const fresh: TimelineEvent[] = json.data?.timeline || [];
+        // Sem mudança desde a última abertura: mantém a mesma lista (a ficha não recarrega tarefas/e-mails à toa).
+        const timeline = cached && JSON.stringify(cached.timeline) === JSON.stringify(fresh) ? cached.timeline : fresh;
+        const proposals: ErpCommercialProposal[] = Array.isArray(json.data?.proposals) ? json.data.proposals : [];
+        const contracts: ErpRentalContract[] = Array.isArray(json.data?.rentalContracts) ? json.data.rentalContracts : [];
+        dealDetailCacheRef.current.set(deal.id, { timeline, proposals, contracts });
+        setDealTimeline(timeline);
+        setDetailProposals(proposals);
+        setDetailContracts(contracts);
+      } else if (!cached) {
+        setDealTimeline([]);
+        setDetailProposals([]);
+        setDetailContracts([]);
       }
     } catch {
-      setDealTimeline([]);
-      setDetailProposals([]);
-      setDetailContracts([]);
+      if (reqId !== dealDetailReqRef.current) return;
+      if (!cached) {
+        setDealTimeline([]);
+        setDetailProposals([]);
+        setDetailContracts([]);
+      }
     } finally {
-      setLoadingDetail(false);
+      if (reqId === dealDetailReqRef.current) setLoadingDetail(false);
     }
   };
 
@@ -548,7 +575,7 @@ export default function DealsKanbanTab({
         const res = await fetch(`/api/deals/${dealId}`);
         if (res.ok) {
           const json = await res.json();
-          setDealTimeline(json.data?.timeline || []);
+          setTimelineFor(dealId, json.data?.timeline || []);
         }
       }
       return true;
@@ -2194,7 +2221,7 @@ export default function DealsKanbanTab({
             const res = await fetch(`/api/deals/${selectedDeal.id}`);
             if (res.ok) {
               const json = await res.json();
-              setDealTimeline(json.data?.timeline || []);
+              setTimelineFor(selectedDeal.id, json.data?.timeline || []);
             }
             setNoteTitle('');
             setNoteBody('');
@@ -2216,7 +2243,7 @@ export default function DealsKanbanTab({
             const det = await fetch(`/api/deals/${selectedDeal.id}`);
             if (det.ok) {
               const dj = await det.json();
-              setDealTimeline(dj.data?.timeline || []);
+              setTimelineFor(selectedDeal.id, dj.data?.timeline || []);
             }
           }}
           currentUserName={currentOwnerName}
