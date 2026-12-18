@@ -472,7 +472,7 @@ export default function CrmSidebar({
 
   return (
     <>
-      <aside className={`hidden md:flex w-60 rounded-l-lg ${shellClass}`}>{renderSidebarContent(false)}</aside>
+      <aside className={`hidden md:flex w-52 rounded-l-lg ${shellClass}`}>{renderSidebarContent(false)}</aside>
       {mobileDrawerOpen && (
         <div className="fixed inset-0 z-50 md:hidden flex">
           <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-xs" onClick={closeMobileIfOpen} />

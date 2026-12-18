@@ -1234,7 +1234,7 @@ export default function DealsKanbanTab({
       {viewMode === 'KANBAN' && !showSalesTools && (
         <div className="space-y-0" data-testid="deals-kanban-board">
           <div className="overflow-x-auto pb-2">
-            <div className="flex gap-2 min-w-full items-stretch">
+            <div className="flex gap-3 min-w-full items-stretch">
               {stages.map((stage) => {
                 const stageDeals = filteredDeals.filter((d) => d.stageId === stage.id);
                 const colTotal = stageDeals.reduce((sum, d) => sum + d.value, 0);
@@ -1254,7 +1254,7 @@ export default function DealsKanbanTab({
                       if (dragOverStageId === stage.id) setDragOverStageId(null);
                     }}
                     onDrop={(e) => handleDropOnStage(e, stage.id)}
-                    className={`flex-1 min-w-[148px] max-w-[240px] sm:max-w-none rounded-[4px] bg-[#f5f8fa] border flex flex-col max-h-[min(720px,calc(100vh-260px))] ${
+                    className={`flex-1 min-w-[252px] max-w-[320px] rounded-md bg-[#f5f8fa] border flex flex-col max-h-[min(720px,calc(100vh-260px))] ${
                       isDragTarget ? 'border-accent ring-1 ring-accent/30' : 'border-[#cbd6e2]'
                     }`}
                     data-testid={`deals-kanban-column-${stage.id}`}
@@ -1268,13 +1268,16 @@ export default function DealsKanbanTab({
                       </div>
                     </div>
 
-                    <div className="px-1.5 pb-1 space-y-1 overflow-y-auto flex-1">
+                    <div className="px-2 pb-2 space-y-2 overflow-y-auto flex-1">
                       {stageDeals.map((deal) => {
                         const isUpdating = updatingDealId === deal.id;
                         const ownerName = deal.ownerName || '—';
-                        const closeDateStr = formatDealPropertyDate(deal.expectedCloseDate);
                         const createdStr = formatDealPropertyDate(deal.createdAt);
                         const ageLabel = formatDealAgeLabel(deal.createdAt);
+                        // Como no HubSpot: idade da última atividade (ou da criação, se nunca houve).
+                        const activityLabel = formatDealAgeLabel(deal.lastActivityAt || deal.createdAt);
+                        // Alerta amarelo = negócio parado (mesma regra do filtro "parados").
+                        const activityStale = Boolean(deal.isRotting);
                         const assocName = deal.company?.name || (deal.contact ? `${deal.contact.firstName} ${deal.contact.lastName}` : '');
                         return (
                           <div
@@ -1295,78 +1298,84 @@ export default function DealsKanbanTab({
                             data-testid="deals-kanban-card"
                             data-owner-locked={canEditThisDeal(deal) ? undefined : 'true'}
                             title={canEditThisDeal(deal) ? undefined : dealLockHint()}
-                            className={`group relative bg-white rounded-md px-2.5 py-2 border border-[#dfe3eb] shadow-xs hover:shadow-sm transition ${canEditThisDeal(deal) ? 'cursor-grab active:cursor-grabbing' : 'cursor-default'} ${
+                            className={`group relative bg-white rounded-lg px-3 py-3 border border-[#dfe3eb] shadow-[0_1px_2px_rgba(45,62,80,0.08)] hover:shadow-md hover:border-[#cbd6e2] transition ${canEditThisDeal(deal) ? 'cursor-grab active:cursor-grabbing' : 'cursor-default'} ${
                               isUpdating ? 'opacity-60 pointer-events-none' : ''
                             }`}
                           >
-                            <div className="flex items-start gap-1.5">
+                            {/* Cartão no padrão do HubSpot (18/12): título, 3 propriedades, empresa, última atividade e ações. */}
+                            <div className="flex items-start gap-2">
                               <button
                                 type="button"
                                 onClick={() => openDealDetail(deal)}
                                 className="text-left flex-1 min-w-0 cursor-pointer"
                                 title={deal.title}
                               >
-                                <h4 className="text-[12px] font-semibold text-[#0091ae] hover:underline leading-[1.25] line-clamp-2 break-words">
+                                <h4 className="text-[13px] font-semibold text-[#0b5cad] hover:underline leading-[1.3] line-clamp-2 break-words">
                                   {deal.title}
                                 </h4>
                                 {typeof deal.customProperties?.sourceDealId === 'string' && (
-                                  <p className="mt-0.5 text-[10px] text-[#7c98b6] truncate" title={`Negócio original: ${String(deal.customProperties?.sourceDealTitle || deal.customProperties.sourceDealId)}`}>
+                                  <p className="mt-0.5 text-[11px] text-[#7c98b6] truncate" title={`Negócio original: ${String(deal.customProperties?.sourceDealTitle || deal.customProperties.sourceDealId)}`}>
                                     Ref. negócio original (valor e proposta ficam lá)
                                   </p>
                                 )}
                               </button>
                               <Clock
-                                className="w-3.5 h-3.5 mt-px shrink-0 text-[#7c98b6]"
+                                className="w-4 h-4 mt-px shrink-0 text-[#516f90]"
                                 aria-label={ageLabel ? `Criado ${ageLabel}` : 'Negócio'}
                               />
                             </div>
 
-                            <dl className="mt-1 space-y-0.5 text-[11px] leading-[1.35] text-[#516f90]">
-                              <div className="flex flex-wrap gap-x-1 min-w-0">
-                                <dt className="shrink-0">Valor:</dt>
-                                <dd className="font-semibold text-[#33475b] whitespace-nowrap">{formatBRL(deal.value)}</dd>
+                            <dl className="mt-2 space-y-1 text-[13px] leading-[1.4] text-[#33475b]" data-testid="deals-kanban-card-props">
+                              <div className="min-w-0">
+                                <dt className="inline">Valor: </dt>
+                                <dd className="inline whitespace-nowrap">{formatBRL(deal.value)}</dd>
                               </div>
-                              <div className="flex flex-wrap gap-x-1 min-w-0">
-                                <dt className="shrink-0">Data de fechamento:</dt>
-                                <dd className="text-[#33475b] whitespace-nowrap" title={closeDateStr}>{closeDateStr}</dd>
+                              <div className="min-w-0">
+                                <dt className="inline">Proprietário do negócio: </dt>
+                                <dd className="inline break-words" title={ownerName}>{ownerName}</dd>
                               </div>
-                              <div className="flex flex-wrap gap-x-1 min-w-0">
-                                <dt className="shrink-0">Proprietário do negócio:</dt>
-                                <dd className="truncate text-[#33475b]" title={ownerName}>{ownerName}</dd>
-                              </div>
-                              <div className="flex flex-wrap gap-x-1 min-w-0">
-                                <dt className="shrink-0">Data de criação:</dt>
-                                <dd className="text-[#33475b] whitespace-nowrap" title={createdStr}>{createdStr}</dd>
+                              <div className="min-w-0">
+                                <dt className="inline">Data de criação: </dt>
+                                <dd className="inline whitespace-nowrap" title={createdStr}>{createdStr}</dd>
                               </div>
                             </dl>
 
                             {assocName ? (
-                              <div className="mt-1 flex items-center gap-1 min-w-0" title={assocName}>
+                              <div className="mt-2 pt-2 border-t border-[#eaf0f6] flex items-center gap-2 min-w-0" title={assocName}>
                                 <span
-                                  className="w-4 h-4 rounded-full bg-[#eaf0f6] text-[#516f90] text-[7px] font-semibold inline-flex items-center justify-center shrink-0"
+                                  className="w-5 h-5 rounded bg-[#eaf0f6] text-[#516f90] text-[9px] font-semibold inline-flex items-center justify-center shrink-0"
                                   aria-label={deal.company ? `Empresa: ${assocName}` : `Contato: ${assocName}`}
                                 >
-                                  {deal.company ? <Building2 className="w-2.5 h-2.5" /> : getInitials(assocName)}
+                                  {deal.company ? <Building2 className="w-3 h-3" /> : getInitials(assocName)}
                                 </span>
-                                <span className="text-[11px] leading-[1.35] text-[#0091ae] truncate">{assocName}</span>
+                                <span className="text-[13px] leading-[1.35] text-[#0b5cad] truncate">{assocName}</span>
                               </div>
                             ) : null}
 
-                            {ageLabel ? (
-                              <div className="mt-1">
+                            {activityLabel ? (
+                              <div className={`mt-2 pt-2 ${assocName ? 'border-t border-[#eaf0f6]' : ''}`}>
                                 <span
-                                  className="inline-flex items-center gap-1 px-1.5 py-px rounded-full bg-[#fef6e0] border border-[#f5e3b3] text-[10px] leading-[1.4] font-medium text-[#7a5b00]"
-                                  title={`Criado ${ageLabel}`}
+                                  className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md border text-[12px] leading-[1.4] font-normal ${
+                                    activityStale ? 'bg-[#fef6e0] border-[#f5c26b] text-[#33475b]' : 'bg-[#f5f8fa] border-[#dfe3eb] text-[#33475b]'
+                                  }`}
+                                  title={deal.lastActivityAt ? `Última atividade ${activityLabel}` : `Sem atividade registrada; criado ${activityLabel}`}
+                                  data-testid="deals-kanban-card-activity"
                                 >
-                                  <Calendar className="w-2.5 h-2.5" />
-                                  {ageLabel}
+                                  <Mail className="w-3.5 h-3.5 text-[#516f90]" />
+                                  {activityLabel}
+                                  {activityStale ? (
+                                    <>
+                                      <span className="w-px h-3 bg-[#d6b25e]" aria-hidden="true" />
+                                      <AlertTriangle className="w-3.5 h-3.5 text-[#c08a00]" aria-label="Sem atividade recente" />
+                                    </>
+                                  ) : null}
                                 </span>
                               </div>
                             ) : null}
 
-                            <div className="mt-1 hidden group-hover:flex group-focus-within:flex has-[details[open]]:flex items-center justify-end gap-0">
-                              <button type="button" title="Observação" aria-label={`Adicionar observação em ${deal.title}`} onClick={() => { setNoteType('NOTE'); openDealDetail(deal); }} className="p-0.5 rounded text-[#516f90] hover:bg-[#eaf0f6] cursor-pointer">
-                                <MessageSquarePlus className="w-3.5 h-3.5" />
+                            <div className="mt-2 flex items-center justify-end gap-1" data-testid="deals-kanban-card-actions">
+                              <button type="button" title="Observação" aria-label={`Adicionar observação em ${deal.title}`} onClick={() => { setNoteType('NOTE'); openDealDetail(deal); }} className="p-1 rounded text-[#33475b] hover:bg-[#eaf0f6] cursor-pointer">
+                                <MessageSquarePlus className="w-4 h-4" />
                               </button>
                               <button type="button" title="E-mail" aria-label={`Enviar e-mail sobre ${deal.title}`} onClick={() => {
                                   const linked = resolveDealLinkedProposal(deal, proposals);
@@ -1375,19 +1384,19 @@ export default function DealsKanbanTab({
                                       ? buildProposalCrmEmailPayload({ proposal: linked, deal, contact: deal.contact, company: deal.company })
                                       : { docType: 'PROPOSAL', companyName: deal.company?.name || deal.title, companyCnpj: deal.company?.cnpj || undefined, recipientName: deal.contact ? `${deal.contact.firstName} ${deal.contact.lastName}` : ownerName, recipientEmail: deal.contact?.email || undefined, amountBrl: deal.value, dealId: deal.id, contactId: deal.contactId, companyId: deal.companyId }
                                   );
-                                }} className="p-0.5 rounded text-[#516f90] hover:bg-[#eaf0f6] cursor-pointer">
-                                <Mail className="w-3.5 h-3.5" />
+                                }} className="p-1 rounded text-[#33475b] hover:bg-[#eaf0f6] cursor-pointer">
+                                <Mail className="w-4 h-4" />
                               </button>
-                              <button type="button" title="Tarefa" aria-label={`Criar tarefa em ${deal.title}`} onClick={() => { setNoteType('TASK'); openDealDetail(deal); }} className="p-0.5 rounded text-[#516f90] hover:bg-[#eaf0f6] cursor-pointer">
-                                <CheckSquare className="w-3.5 h-3.5" />
+                              <button type="button" title="Tarefa" aria-label={`Criar tarefa em ${deal.title}`} onClick={() => { setNoteType('TASK'); openDealDetail(deal); }} className="p-1 rounded text-[#33475b] hover:bg-[#eaf0f6] cursor-pointer">
+                                <CheckSquare className="w-4 h-4" />
                               </button>
-                              <button type="button" title="Reunião" aria-label={`Agendar reunião em ${deal.title}`} onClick={() => { setNoteType('MEETING'); openDealDetail(deal); }} className="p-0.5 rounded text-[#516f90] hover:bg-[#eaf0f6] cursor-pointer">
-                                <CalendarPlus className="w-3.5 h-3.5" />
+                              <button type="button" title="Reunião" aria-label={`Agendar reunião em ${deal.title}`} onClick={() => { setNoteType('MEETING'); openDealDetail(deal); }} className="p-1 rounded text-[#33475b] hover:bg-[#eaf0f6] cursor-pointer">
+                                <CalendarPlus className="w-4 h-4" />
                               </button>
                               <div className="relative">
                                 <details className="group/more">
-                                  <summary className="list-none p-0.5 rounded text-[#516f90] hover:bg-[#eaf0f6] cursor-pointer" title="Mais ações" aria-label={`Mais ações para ${deal.title}`}>
-                                    <MoreHorizontal className="w-3.5 h-3.5" />
+                                  <summary className="list-none p-1 rounded text-[#33475b] hover:bg-[#eaf0f6] cursor-pointer" title="Mais ações" aria-label={`Mais ações para ${deal.title}`}>
+                                    <MoreHorizontal className="w-4 h-4" />
                                   </summary>
                                   <div className="absolute right-0 z-20 mt-1 w-44 rounded-[6px] border border-[#cbd6e2] bg-white shadow-lg py-1 text-[11px]">
                                     <button type="button" className="w-full text-left px-3 py-1.5 hover:bg-[#f5f8fa] cursor-pointer" onClick={() => openDealDetail(deal)}>Abrir ficha</button>
