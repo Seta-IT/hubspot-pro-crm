@@ -1039,7 +1039,7 @@ const abrirChamado: AssistenteTool<ChamadoArgs> = {
   name: 'abrir_chamado',
   rotas: ['GET /api/companies', 'POST /api/tickets'],
   disponivel: (u) => u.moduleAccess.chamados,
-  descricao: 'Abre um chamado (ticket) no STI HUB Desk Service. Não envia mensagem ao cliente.',
+  descricao: 'Abre um chamado (ticket) no Desk Service. Não envia mensagem ao cliente.',
   tipo: 'gravacao',
   parameters: {
     type: 'object',
@@ -2212,7 +2212,7 @@ function fichaDoAchado(x: Achado): { detalhes: DetalheRegistro[]; acoes: AcaoReg
     case 'Chamado':
       return {
         detalhes: detalhesChamado(b),
-        acoes: id ? [{ tipo: 'abrir', rotulo: 'Abrir no STI HUB Desk Service', alvo: { type: 'TICKET', id, query: String(b.key || '') }, href: '/?tela=CHAMADOS_QUEUE' }] : [],
+        acoes: id ? [{ tipo: 'abrir', rotulo: 'Abrir no Desk Service', alvo: { type: 'TICKET', id, query: String(b.key || '') }, href: '/?tela=CHAMADOS_QUEUE' }] : [],
         registro: { tipo: 'chamado', id, codigo: b.key ? String(b.key) : undefined },
       };
     case 'Cliente':

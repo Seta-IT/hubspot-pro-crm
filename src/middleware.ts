@@ -219,6 +219,16 @@ export function resolveErpAccountRoleFromClaims(
   return LEGACY_ROLE_TO_ERP_ROLE[legacy] || 'ERP_NONE';
 }
 
+/**
+ * 16/12 (decisao do Marcelo): quem tem o modulo Chamados ve TODOS os contatos, para vincular o
+ * solicitante ao abrir chamado. So leitura (GET da lista e de um contato); editar segue CRM.
+ */
+export function isChamadosContactsReadRoute(pathname: string, method?: string): boolean {
+  if (String(method || 'GET').toUpperCase() !== 'GET') return false;
+  const clean = (pathname || '/').toLowerCase().replace(/\/+$/, '');
+  return clean === '/api/contacts' || /^\/api\/contacts\/[^/]+$/.test(clean);
+}
+
 export function classifyRouteRequiredModule(
   pathname: string
 ): StiHubMacroModule | null {
@@ -328,7 +338,8 @@ export function evaluateStiHubRouteProtection(input: {
       const hasModule =
         (requiredModule === 'CRM' && modAccess.crm) ||
         (requiredModule === 'ERP' && modAccess.erp) ||
-        (requiredModule === 'CHAMADOS' && modAccess.chamados);
+        (requiredModule === 'CHAMADOS' && modAccess.chamados) ||
+        (requiredModule === 'CRM' && modAccess.chamados && isChamadosContactsReadRoute(input.pathname, input.method));
 
       if (!hasModule) {
         return {
