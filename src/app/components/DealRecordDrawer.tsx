@@ -653,7 +653,7 @@ export default function DealRecordDrawer({
       company: patch.companyId ? companies.find((c) => c.id === patch.companyId) || deal.company : deal.company,
       customProperties: patch.customProperties as EnrichedDeal['customProperties'],
     });
-    const word = kind === 'contacts' ? 'Contato' : kind === 'companies' ? 'Empresa' : kind === 'tickets' ? 'STI HUB Desk Service' : 'Negócio';
+    const word = kind === 'contacts' ? 'Contato' : kind === 'companies' ? 'Empresa' : kind === 'tickets' ? 'Desk Service' : 'Negócio';
     onShowToast?.(ids.length > 1 ? `${ids.length} registros associados ao negócio.` : `${word} associado(a) ao negócio.`);
     if (onRefreshAll) await onRefreshAll();
   };
@@ -848,7 +848,7 @@ export default function DealRecordDrawer({
         countLabel: (n) => `${n} ${n === 1 ? 'empresa associada' : 'empresas associadas'}`,
       },
       tickets: {
-        title: 'Tickets/Chamados associados',
+        title: 'Chamados do Desk Service associados',
         placeholder: 'Buscar ticket',
         countLabel: (n) => `${n} ${n === 1 ? 'ticket associado' : 'tickets associados'}`,
       },
@@ -1699,7 +1699,7 @@ export default function DealRecordDrawer({
                 },
                 {
                   id: 'tickets',
-                  title: 'Tickets/Chamados',
+                  title: 'Desk Service',
                   count: canViewChamados ? associatedTickets.length : 0,
                   visible: true,
                   emptyHint: 'Acompanhe as solicitações dos clientes associadas a este registro.',

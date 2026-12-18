@@ -718,7 +718,9 @@ describe('migracao 0007 e segredo fora do banco/logs', () => {
   it('0009_email_webhook e aditiva e idempotente: so CREATE ... IF NOT EXISTS, sem DROP/ALTER/DELETE e sem clientState', () => {
     const m = SETADESK_MIGRATIONS.find((x) => x.id === '0009_email_webhook');
     assert.ok(m);
-    assert.equal(SETADESK_MIGRATIONS[SETADESK_MIGRATIONS.length - 1].id, '0009_email_webhook');
+    // 18/12: a 0010 (Chatwoot) veio depois; a 0009 continua logo após a 0007.
+    const idx = SETADESK_MIGRATIONS.findIndex((x) => x.id === '0009_email_webhook');
+    assert.equal(SETADESK_MIGRATIONS[idx - 1].id, '0007_ticket_trash');
     for (const stmt of m!.sql.split(';').map((s) => s.trim()).filter(Boolean)) {
       assert.match(stmt, /^CREATE (UNIQUE )?(TABLE|INDEX) IF NOT EXISTS /i);
     }

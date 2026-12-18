@@ -69,6 +69,9 @@ export function isPublicStiHubPath(pathname: string, method = 'GET'): boolean {
   // vem de /api/chatwoot/*, que exige sessão MFA. Sem isso o iframe cairia no /login (que não
   // pode ser emoldurado) em vez de mostrar o botão "Entrar no STI-hub".
   if (clean === '/chatwoot' && String(method || 'GET').toUpperCase() === 'GET') return true;
+  // Chatwoot + Desk Service (17/12): webhook do Chatwoot. Só POST e só o caminho exato; o token
+  // (CHATWOOT_WEBHOOK_TOKEN, tempo constante) é conferido na rota, que relê tudo na API do Chatwoot.
+  if (clean === '/api/chatwoot/webhook' && String(method || 'GET').toUpperCase() === 'POST') return true;
   // Parecer CISO 04/11: rastreio do e-mail do CRM. So GET e so o formato exato do caminho
   // assinado (o HMAC e conferido na rota; sem chave a rota nao toca o banco). Nada mais sob
   // /api/email-track e publico.
@@ -219,6 +222,16 @@ export function resolveErpAccountRoleFromClaims(
   return LEGACY_ROLE_TO_ERP_ROLE[legacy] || 'ERP_NONE';
 }
 
+/**
+ * 16/12 (decisao do Marcelo): quem tem o modulo Chamados ve TODOS os contatos, para vincular o
+ * solicitante ao abrir chamado. So leitura (GET da lista e de um contato); editar segue CRM.
+ */
+export function isChamadosContactsReadRoute(pathname: string, method?: string): boolean {
+  if (String(method || 'GET').toUpperCase() !== 'GET') return false;
+  const clean = (pathname || '/').toLowerCase().replace(/\/+$/, '');
+  return clean === '/api/contacts' || /^\/api\/contacts\/[^/]+$/.test(clean);
+}
+
 export function classifyRouteRequiredModule(
   pathname: string
 ): StiHubMacroModule | null {
@@ -328,7 +341,8 @@ export function evaluateStiHubRouteProtection(input: {
       const hasModule =
         (requiredModule === 'CRM' && modAccess.crm) ||
         (requiredModule === 'ERP' && modAccess.erp) ||
-        (requiredModule === 'CHAMADOS' && modAccess.chamados);
+        (requiredModule === 'CHAMADOS' && modAccess.chamados) ||
+        (requiredModule === 'CRM' && modAccess.chamados && isChamadosContactsReadRoute(input.pathname, input.method));
 
       if (!hasModule) {
         return {

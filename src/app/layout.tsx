@@ -9,7 +9,7 @@ export const fetchCache = 'force-no-store';
 export const metadata = {
   title: 'STI-hub | Seta Telecom CRM & ERP',
   description:
-    'STI-hub — STI HUB CRM, STI HUB ERP e STI HUB Desk Service da Seta Telecom (SETA IT): Propostas PDF, Contratos de Locação e Copiloto IA.',
+    'STI-hub — STI HUB CRM, STI HUB ERP e Desk Service da Seta Telecom (SETA IT): Propostas PDF, Contratos de Locação e Copiloto IA.',
 };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {

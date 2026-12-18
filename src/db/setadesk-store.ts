@@ -784,6 +784,21 @@ export function ticketKeysNeededForRoute(
   return 0;
 }
 
+/**
+ * Pipeline da sequencia usada na reserva da chave (16/12). Precisa ser o MESMO que
+ * createServiceTicket escolhe: pipelineId informado; senao categoria BILLING => Financeiro;
+ * senao o padrao (null). Antes, o portal e a criacao sem pipelineId com BILLING reservavam
+ * uma chave TEC; o chamado FIN caia na numeracao local e a resposta devolvia um numero que
+ * nao era o gravado (ex.: o cliente via FIN-2 e o banco tinha FIN-4).
+ */
+export function reservePipelineIdForTicketRoute(body: Record<string, unknown> | null | undefined): string | null {
+  if (!body || typeof body !== 'object') return null;
+  const pl = (body as { pipelineId?: unknown }).pipelineId;
+  if (typeof pl === 'string' && pl.trim()) return pl.trim();
+  if ((body as { category?: unknown }).category === 'BILLING') return 'pl-fin';
+  return null;
+}
+
 const INSERT_ATTACHMENT_SQL = `
 INSERT INTO setadesk_ticket_attachments
   (id, ticket_id, filename, mime_type, size_bytes, storage, url, source, external_id, created_at)

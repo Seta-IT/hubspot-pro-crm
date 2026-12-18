@@ -1,3 +1,5 @@
+import type { SentAttachmentMeta, SentAttachmentStore } from '../modules/email/sent-attachments-store';
+import { sentAttachmentSummary } from './sent-attachments-routes';
 import { stopFollowupForDeal } from '../modules/deals/proposal-followup-service';
 // ============================================================================
 // STI-hub — E-mail individual do CRM pela caixa Outlook 365 do proprio usuario (04/11/2026).
@@ -163,6 +165,8 @@ export interface MailboxDeps {
   sendLimiter: SlidingWindowRateLimiter;
   /** Remetente transacional (mesmo do ERP) quando a caixa Outlook não envia. */
   resend?: { apiKey: string; from: string } | null;
+  /** Guarda os arquivos anexados junto da ficha (contato/empresa/negócio) depois do envio. */
+  sentAttachments?: SentAttachmentStore | null;
 }
 
 export function newMailboxSendLimiter(): SlidingWindowRateLimiter {
@@ -849,6 +853,22 @@ export async function handleMailboxRoute(
       await deps.store.insertMessage(rec);
       item = toTimelineEmail(rec);
     }
+    // Arquivos anexados ficam guardados junto da ficha (o envio já saiu: falha aqui só avisa).
+    let storedAttachments: SentAttachmentMeta[] = [];
+    if (deps.sentAttachments && parsedAtt.attachments.length) {
+      try {
+        storedAttachments = await deps.sentAttachments.save({
+          module: 'CRM',
+          emailRef: item?.id || `graph:${sent.id}`,
+          subject: v.subject,
+          sentBy: actor.email,
+          links: { contactId: v.contactId || null, companyId: v.companyId || null, dealId: v.dealId || null },
+          files: parsedAtt.attachments.map((a) => ({ filename: a.filename, contentType: a.contentType, contentBase64: a.contentBytes })),
+        });
+      } catch (e) {
+        console.warn('[mailbox] anexos enviados, mas não foi possível guardá-los na ficha', { error: e instanceof Error ? e.message : String(e) });
+      }
+    }
     audit(deps.repo, actor, query, 'MAILBOX_EMAIL_SENT', `${m} ${cleanPath}`, 'SUCCESS',
       `E-mail enviado pela caixa ${account.mailboxAddress} para ${v.to.length + v.cc.length} destinatario(s); registrado: ${logIt ? 'sim' : 'nao'}; anexos: ${attachmentNames.length ? attachmentNames.join(', ') : 'nenhum'}.`);
     return {
@@ -861,6 +881,7 @@ export async function handleMailboxRoute(
           email: item,
           relay: publicClientEmailRelay(delivered.relay),
           fallback: Boolean(delivered.fallback),
+          attachments: storedAttachments.map(sentAttachmentSummary),
         },
       },
     };

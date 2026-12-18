@@ -4,7 +4,6 @@ import React, { Suspense, useCallback, useState } from 'react';
 import { portalActionErrorMessage } from './portal-feedback';
 import { useSearchParams } from 'next/navigation';
 import {
-  Radio,
   Search,
   CheckCircle2,
   Clock,
@@ -12,10 +11,8 @@ import {
   Send,
   Star,
   Plus,
-  ArrowLeft,
   ShieldCheck,
   MessageSquare,
-  Phone,
   RefreshCw,
   Mail,
 } from 'lucide-react';
@@ -47,11 +44,15 @@ const STATUS_LABEL: Record<string, string> = {
 };
 
 const PROGRESS_STEPS: Array<{ id: TicketStatus; label: string; desc: string }> = [
-  { id: 'OPEN', label: '1. Chamado Aberto', desc: 'Protocolo registrado na fila NOC' },
-  { id: 'IN_PROGRESS', label: '2. Atendimento NOC / Campo', desc: 'Engenharia atuando no diagnóstico' },
-  { id: 'WAITING_CUSTOMER', label: '3. Validação do Cliente', desc: 'Aguardando confirmação ou janela' },
-  { id: 'RESOLVED', label: '4. Resolvido & Normalizado', desc: 'Operação restabelecida com SLA' },
+  { id: 'OPEN', label: '1. Recebido', desc: 'Seu chamado foi registrado' },
+  { id: 'IN_PROGRESS', label: '2. Em atendimento', desc: 'Nossa equipe está cuidando do caso' },
+  { id: 'WAITING_CUSTOMER', label: '3. Aguardando você', desc: 'Precisamos de uma informação ou confirmação' },
+  { id: 'RESOLVED', label: '4. Resolvido', desc: 'Atendimento concluído' },
 ];
+
+/** Canais oficiais (as mesmas caixas que abrem chamado por e-mail). */
+const SUPPORT_MAILBOX = 'suporte-sti@setatelecom.com.br';
+const FINANCE_MAILBOX = 'financeiro-sti@setatelecom.com.br';
 
 function CustomerPortalContent() {
   const searchParams = useSearchParams();
@@ -72,7 +73,7 @@ function CustomerPortalContent() {
   const [replyError, setReplyError] = useState('');
 
   // CSAT state
-  const [csatRating, setCsatRating] = useState<number>(5);
+  const [csatRating, setCsatRating] = useState<number>(0);
   const [csatFeedback, setCsatFeedback] = useState('');
   const [submittingCsat, setSubmittingCsat] = useState(false);
   const [csatSubmittedNotice, setCsatSubmittedNotice] = useState(false);
@@ -84,12 +85,13 @@ function CustomerPortalContent() {
   const [newCompany, setNewCompany] = useState('');
   const [newPhone, setNewPhone] = useState('');
   const [newCategory, setNewCategory] = useState<TicketCategory>('INCIDENT');
-  const [newPriority, setNewPriority] = useState<TicketPriority>('HIGH');
+  const [newPriority, setNewPriority] = useState<TicketPriority>('MEDIUM');
   const [newSerial, setNewSerial] = useState('');
   const [newSubject, setNewSubject] = useState('');
   const [newDescription, setNewDescription] = useState('');
   const [creatingTicket, setCreatingTicket] = useState(false);
   const [createdProtocol, setCreatedProtocol] = useState<PortalTicket | null>(null);
+  const [createError, setCreateError] = useState('');
 
   const lookupTicket = useCallback(async (key: string, email: string) => {
     const k = key.trim().toUpperCase();
@@ -185,6 +187,7 @@ function CustomerPortalContent() {
     if (!newSubject.trim() || !newEmail.trim()) return;
     setCreatingTicket(true);
     setCreatedProtocol(null);
+    setCreateError('');
     try {
       const res = await fetch('/api/portal/tickets', {
         method: 'POST',
@@ -214,8 +217,13 @@ function CustomerPortalContent() {
           setNewSubject('');
           setNewDescription('');
           setNewSerial('');
+          return;
         }
       }
+      // Antes (16/12) uma falha aqui nao mostrava nada: o cliente achava que o chamado tinha sido aberto.
+      setCreateError(portalActionErrorMessage(res.status, 'CREATE'));
+    } catch {
+      setCreateError(portalActionErrorMessage(null, 'CREATE'));
     } finally {
       setCreatingTicket(false);
     }
@@ -244,25 +252,21 @@ function CustomerPortalContent() {
             <div>
               <div className="flex items-center gap-2">
                 <h1 className="text-base font-semibold tracking-tight">
-                  Portal do Cliente &amp; Central NOC 24x7
+                  Portal do Cliente • Desk Service
                 </h1>
-                <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-500/20 text-emerald-300 border border-emerald-400/30">
-                  SLA Garantido em Contrato
-                </span>
               </div>
               <p className="text-xs text-slate-300">
-                SETA TELECOM LTDA • Acompanhamento de Chamados Técnicos, Voz SIP/PABX, SD-WAN e RMA de Locação
+                Seta Telecom • Abra e acompanhe seus chamados de suporte técnico e financeiro
               </p>
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
-            <a
-              href="/"
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-white text-xs font-semibold border border-white/15 transition"
-            >
-              <ArrowLeft className="w-3.5 h-3.5" />
-              Voltar ao Console CRM / NOC
+          <div className="hidden md:flex flex-col items-end gap-0.5 text-[11px] text-slate-300">
+            <a href={`mailto:${SUPPORT_MAILBOX}`} className="inline-flex items-center gap-1.5 hover:text-white">
+              <Mail className="w-3.5 h-3.5" /> Suporte: {SUPPORT_MAILBOX}
+            </a>
+            <a href={`mailto:${FINANCE_MAILBOX}`} className="inline-flex items-center gap-1.5 hover:text-white">
+              <Mail className="w-3.5 h-3.5" /> Financeiro: {FINANCE_MAILBOX}
             </a>
           </div>
         </div>
@@ -282,8 +286,8 @@ function CustomerPortalContent() {
                   : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
               }`}
             >
-              <Radio className="w-4 h-4 text-accent" />
-              Consultar Protocolo
+              <Search className="w-4 h-4" />
+              Acompanhar chamado
             </button>
 
             <button
@@ -296,17 +300,14 @@ function CustomerPortalContent() {
               }`}
             >
               <Plus className="w-4 h-4" />
-              Abrir Novo Chamado Técnico ou RMA
+              Abrir novo chamado
             </button>
           </div>
 
           <div className="flex items-center gap-3 text-xs text-slate-500">
             <span className="inline-flex items-center gap-1 font-semibold text-emerald-700">
               <ShieldCheck className="w-4 h-4 text-emerald-600" />
-              Ambiente Seguro • Notas internas ocultas
-            </span>
-            <span className="hidden sm:inline-flex items-center gap-1">
-              <Phone className="w-3.5 h-3.5 text-slate-400" /> Plantão NOC: (11) 3003-SETA
+              Acesso seguro: só você vê o seu chamado
             </span>
           </div>
         </div>
@@ -323,7 +324,7 @@ function CustomerPortalContent() {
                     required
                     value={lookupKey}
                     onChange={(e) => setLookupKey(e.target.value.toUpperCase())}
-                    placeholder="Chave do chamado (ex: SD-123)"
+                    placeholder="Nº do chamado (ex.: TEC-123)"
                     autoComplete="off"
                     className="w-full pl-10 pr-4 py-2.5 rounded-xl border border-slate-200 text-xs bg-slate-50 focus:bg-white focus:outline-none focus:border-[#0d2b4e] font-mono"
                   />
@@ -335,7 +336,7 @@ function CustomerPortalContent() {
                     required
                     value={lookupEmail}
                     onChange={(e) => setLookupEmail(e.target.value)}
-                    placeholder="E-mail do contato cadastrado no chamado"
+                    placeholder="E-mail usado para abrir o chamado"
                     autoComplete="email"
                     className="w-full pl-10 pr-4 py-2.5 rounded-xl border border-slate-200 text-xs bg-slate-50 focus:bg-white focus:outline-none focus:border-[#0d2b4e]"
                   />
@@ -345,7 +346,7 @@ function CustomerPortalContent() {
                   disabled={loading}
                   className="px-5 py-2.5 rounded-xl bg-[#0d2b4e] hover:bg-[#1e3a6e] text-white text-xs font-semibold transition cursor-pointer disabled:opacity-50"
                 >
-                  Consultar Protocolo
+                  {loading ? 'Consultando...' : 'Consultar'}
                 </button>
                 {authed && (
                   <button
@@ -359,7 +360,7 @@ function CustomerPortalContent() {
                 )}
               </form>
               <p className="text-[11px] text-slate-500">
-                Por segurança, o chamado só é exibido quando a chave e o e-mail do contato conferem.
+                Por segurança, o chamado só aparece quando o número e o e-mail conferem. O número está no e-mail de confirmação que você recebeu.
               </p>
               {lookupError && (
                 <div className="text-xs font-semibold text-rose-700 flex items-center gap-1.5">
@@ -373,7 +374,7 @@ function CustomerPortalContent() {
                 <div className="p-6 bg-[#0d2b4e] text-white space-y-3">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="px-3 py-1 rounded-lg bg-[#f26522] text-white font-mono text-sm font-semibold">
-                      Protocolo {activeTicket.key}
+                      Chamado {activeTicket.key}
                     </span>
                     <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold bg-white/10 border border-white/20">
                       {activeTicket.status === 'RESOLVED' || activeTicket.status === 'CLOSED' ? (
@@ -428,7 +429,7 @@ function CustomerPortalContent() {
                   <div className="p-5 bg-amber-50/70 border-b border-amber-200 space-y-3">
                     <h4 className="text-xs font-semibold text-slate-900 flex items-center gap-1.5">
                       <Star className="w-4 h-4 text-amber-500 fill-amber-400" />
-                      Avalie o Atendimento do NOC Seta Telecom (Pesquisa CSAT)
+                      Como foi o atendimento? Dê uma nota de 1 a 5
                     </h4>
                     <div className="flex flex-wrap items-center gap-2">
                       {[1, 2, 3, 4, 5].map((star) => (
@@ -450,13 +451,13 @@ function CustomerPortalContent() {
                         type="text"
                         value={csatFeedback}
                         onChange={(e) => setCsatFeedback(e.target.value)}
-                        placeholder="Comentário opcional de elogio ou melhoria..."
+                        placeholder="Comentário (opcional)"
                         className="flex-1 min-w-[200px] px-3 py-1.5 rounded-xl border border-amber-300 bg-white text-xs"
                       />
                     </div>
                     {csatSubmittedNotice && (
                       <div className="text-xs font-semibold text-emerald-700 flex items-center gap-1">
-                        <CheckCircle2 className="w-4 h-4" /> Obrigado! Sua avaliação CSAT foi gravada com sucesso.
+                        <CheckCircle2 className="w-4 h-4" /> Obrigado! Sua avaliação foi registrada.
                       </div>
                     )}
                     {csatError && (
@@ -470,7 +471,7 @@ function CustomerPortalContent() {
                 <div className="p-6 space-y-4">
                   <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-500 flex items-center gap-1.5">
                     <MessageSquare className="w-3.5 h-3.5 text-accent" />
-                    Histórico de Interações Públicas ({activeTicket.comments.length})
+                    Conversa ({activeTicket.comments.length})
                   </h3>
                   <div className="space-y-3">
                     {activeTicket.comments.map((c, idx) => (
@@ -490,7 +491,7 @@ function CustomerPortalContent() {
                                 c.authorRole === 'CUSTOMER' ? 'bg-slate-200 text-slate-700' : 'bg-[#0d2b4e] text-white'
                               }`}
                             >
-                              {c.authorRole === 'CUSTOMER' ? 'Cliente' : 'Engenharia NOC Seta'}
+                              {c.authorRole === 'CUSTOMER' ? 'Você' : 'Equipe Seta Telecom'}
                             </span>
                           </span>
                           <span className="text-[11px] text-slate-500">{formatDateTimeBR(c.createdAt)}</span>
@@ -505,7 +506,11 @@ function CustomerPortalContent() {
                       rows={3}
                       value={replyText}
                       onChange={(e) => setReplyText(e.target.value)}
-                      placeholder="Envie uma nova informação, log ou confirme a normalização do serviço para a equipe NOC..."
+                      placeholder={
+                        activeTicket.status === 'RESOLVED' || activeTicket.status === 'CLOSED'
+                          ? 'Se o problema voltou, escreva aqui para a nossa equipe.'
+                          : 'Escreva uma mensagem para a nossa equipe (novas informações, dúvidas ou confirmação).'
+                      }
                       className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-xs focus:outline-none focus:border-[#0d2b4e]"
                     />
                     {replyError && (
@@ -520,7 +525,7 @@ function CustomerPortalContent() {
                         className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-accent hover:bg-accent-hover text-white text-xs font-semibold shadow-sm transition disabled:opacity-40 cursor-pointer"
                       >
                         <Send className="w-3.5 h-3.5" />
-                        {sendingReply ? 'Enviando...' : 'Enviar Mensagem ao NOC'}
+                        {sendingReply ? 'Enviando...' : 'Enviar mensagem'}
                       </button>
                     </div>
                   </form>
@@ -528,7 +533,7 @@ function CustomerPortalContent() {
               </div>
             ) : (
               <div className="bg-white rounded-2xl border border-slate-200 p-10 text-center text-sm text-slate-500">
-                Informe a chave do chamado e o e-mail do contato para acompanhar o atendimento.
+                Informe o número do chamado e o e-mail usado na abertura para acompanhar o atendimento.
               </div>
             )}
           </div>
@@ -536,14 +541,9 @@ function CustomerPortalContent() {
           /* TAB 2: OPEN NEW SUPPORT TICKET OR RMA */
           <div className="bg-white rounded-2xl border border-slate-200 p-6 shadow-sm max-w-3xl mx-auto space-y-5">
             <div className="border-b border-slate-100 pb-4">
-              <span className="text-[11px] font-semibold uppercase tracking-wider text-accent">
-                Abertura Direta com SLA Contratual
-              </span>
-              <h2 className="text-lg font-semibold text-slate-900 mt-0.5">
-                Abrir Novo Chamado Técnico no NOC ou Solicitar RMA de Locação
-              </h2>
+              <h2 className="text-lg font-semibold text-slate-900">Abrir novo chamado</h2>
               <p className="text-xs text-slate-500 mt-0.5">
-                Seu chamado cai diretamente na fila de engenharia correspondente (N1/N2/N3 ou Field Service) com número de protocolo imediato.
+                Você recebe o número do chamado na hora. Assuntos de fatura e boleto vão para o Financeiro; os demais, para o Suporte Técnico.
               </p>
             </div>
 
@@ -552,18 +552,18 @@ function CustomerPortalContent() {
                 <div className="flex items-center justify-between">
                   <span className="text-xs font-semibold text-emerald-900 flex items-center gap-1.5">
                     <CheckCircle2 className="w-4 h-4 text-emerald-600" />
-                    Protocolo {createdProtocol.key} registrado com sucesso!
+                    Chamado {createdProtocol.key} aberto com sucesso
                   </span>
                   <button
                     type="button"
                     onClick={() => setActiveTab('TRACK')}
                     className="px-3 py-1 rounded-lg bg-emerald-700 text-white text-xs font-semibold cursor-pointer"
                   >
-                    Acompanhar Protocolo Agora →
+                    Acompanhar chamado →
                   </button>
                 </div>
                 <p className="text-xs text-emerald-800">
-                  Guarde a chave <strong className="font-mono">{createdProtocol.key}</strong>: para consultar, informe-a junto com o e-mail usado na abertura.
+                  Guarde o número <strong className="font-mono">{createdProtocol.key}</strong>: para acompanhar, informe-o junto com o e-mail usado na abertura.
                 </p>
               </div>
             )}
@@ -572,21 +572,21 @@ function CustomerPortalContent() {
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Seu Nome Completo *
+                    Seu nome *
                   </label>
                   <input
                     type="text"
                     required
                     value={newName}
                     onChange={(e) => setNewName(e.target.value)}
-                    placeholder="Ex: Ricardo Almeida"
+                    placeholder="Nome e sobrenome"
                     className="w-full px-3.5 py-2 rounded-xl border border-slate-200 text-xs"
                   />
                 </div>
 
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    E-mail Corporativo *
+                    E-mail *
                   </label>
                   <input
                     type="email"
@@ -602,20 +602,20 @@ function CustomerPortalContent() {
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Empresa / Razão Social
+                    Empresa
                   </label>
                   <input
                     type="text"
                     value={newCompany}
                     onChange={(e) => setNewCompany(e.target.value)}
-                    placeholder="Ex: Bemisa Participações S.A."
+                    placeholder="Razão social ou nome da empresa"
                     className="w-full px-3.5 py-2 rounded-xl border border-slate-200 text-xs"
                   />
                 </div>
 
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Telefone / WhatsApp de Contato
+                    Telefone / WhatsApp
                   </label>
                   <PhoneInput
                     kind="phone"
@@ -628,46 +628,46 @@ function CustomerPortalContent() {
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Tipo de Solicitação
+                    Assunto
                   </label>
                   <select
                     value={newCategory}
                     onChange={(e) => setNewCategory(e.target.value as TicketCategory)}
                     className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs bg-white"
                   >
-                    <option value="INCIDENT">Incidente Link / Voz SIP / PABX</option>
-                    <option value="SUPPORT">RMA / Equipamento Locado</option>
-                    <option value="BUG">Falha Entroncamento E1 / Core</option>
-                    <option value="BILLING">2ª Via Fatura Locação / Fiscal</option>
-                    <option value="FEATURE_REQUEST">Ampliação de Ramais / Link</option>
+                    <option value="INCIDENT">Falha em link, telefonia ou PABX</option>
+                    <option value="SUPPORT">Equipamento ou dúvida técnica</option>
+                    <option value="BUG">Falha em entroncamento ou rede</option>
+                    <option value="BILLING">Fatura, boleto ou nota fiscal</option>
+                    <option value="FEATURE_REQUEST">Novo serviço ou ampliação</option>
                   </select>
                 </div>
 
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Impacto / Severidade (SLA)
+                    Impacto
                   </label>
                   <select
                     value={newPriority}
                     onChange={(e) => setNewPriority(e.target.value as TicketPriority)}
                     className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs bg-white"
                   >
-                    <option value="CRITICAL">P1 • Parada Total (SLA 1h / 4h)</option>
-                    <option value="HIGH">P2 • Degradação Severa (SLA 2h / 8h)</option>
-                    <option value="MEDIUM">P3 • Falha Parcial (SLA 4h / 24h)</option>
-                    <option value="LOW">P4 • Dúvida / Agendamento (SLA 8h / 48h)</option>
+                    <option value="CRITICAL">Crítico: serviço parado</option>
+                    <option value="HIGH">Alto: serviço muito degradado</option>
+                    <option value="MEDIUM">Médio: falha parcial</option>
+                    <option value="LOW">Baixo: dúvida ou agendamento</option>
                   </select>
                 </div>
 
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Serial Number / Circuito (Opcional)
+                    Nº de série ou circuito (opcional)
                   </label>
                   <input
                     type="text"
                     value={newSerial}
                     onChange={(e) => setNewSerial(e.target.value)}
-                    placeholder="Ex: SN-SETA-PABX-99812A"
+                    placeholder="Se souber, informe aqui"
                     className="w-full px-3.5 py-2 rounded-xl border border-slate-200 text-xs font-mono"
                   />
                 </div>
@@ -675,32 +675,37 @@ function CustomerPortalContent() {
 
               <div>
                 <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  Assunto Resumido *
+                  Resumo *
                 </label>
                 <input
                   type="text"
                   required
                   value={newSubject}
                   onChange={(e) => setNewSubject(e.target.value)}
-                  placeholder="Ex: Perda de registro SIP nos ramais da recepção / Solicitação de troca de aparelho Yealink"
+                  placeholder="Ex.: Ramais da recepção sem linha"
                   className="w-full px-3.5 py-2 rounded-xl border border-slate-200 text-xs"
                 />
               </div>
 
               <div>
                 <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  Descrição Técnica / Sintomas Observados *
+                  Descreva o que está acontecendo *
                 </label>
                 <textarea
                   rows={4}
                   required
                   value={newDescription}
                   onChange={(e) => setNewDescription(e.target.value)}
-                  placeholder="Informe o horário do início do incidente, ramais ou circuitos afetados e disponibilidade para acesso remoto/visita..."
+                  placeholder="Desde quando acontece, o que foi afetado e o melhor horário para falarmos com você."
                   className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-xs"
                 />
               </div>
 
+              {createError && (
+                <div role="alert" className="text-xs font-semibold text-rose-700 flex items-center gap-1.5">
+                  <AlertTriangle className="w-4 h-4" /> {createError}
+                </div>
+              )}
               <div className="flex justify-end pt-2">
                 <button
                   type="submit"
@@ -708,13 +713,23 @@ function CustomerPortalContent() {
                   className="inline-flex items-center gap-2 px-6 py-3 rounded-xl bg-accent hover:bg-accent-hover text-white text-xs font-semibold shadow-sm transition cursor-pointer disabled:opacity-50"
                 >
                   <Send className="w-4 h-4" />
-                  {creatingTicket ? 'Gerando Protocolo...' : 'Registrar Chamado com SLA Garantido'}
+                  {creatingTicket ? 'Abrindo chamado...' : 'Abrir chamado'}
                 </button>
               </div>
             </form>
           </div>
         )}
       </main>
+
+      <footer className="border-t border-slate-200 bg-white">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 py-4 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
+          <span>Seta Telecom • Desk Service</span>
+          <span className="flex flex-wrap gap-x-4 gap-y-1">
+            <a href={`mailto:${SUPPORT_MAILBOX}`} className="hover:text-slate-800">Suporte: {SUPPORT_MAILBOX}</a>
+            <a href={`mailto:${FINANCE_MAILBOX}`} className="hover:text-slate-800">Financeiro: {FINANCE_MAILBOX}</a>
+          </span>
+        </div>
+      </footer>
     </div>
   );
 }
@@ -724,7 +739,7 @@ export default function CustomerPortalPage() {
     <Suspense
       fallback={
         <div className="min-h-screen bg-[#f5f8fa] flex items-center justify-center text-xs font-semibold text-slate-500">
-          Carregando Portal do Cliente Seta Telecom...
+          Carregando o Portal do Cliente...
         </div>
       }
     >

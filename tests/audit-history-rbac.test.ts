@@ -466,11 +466,14 @@ describe('RBAC/carteira — GET /api/contacts/:id (antigo)', () => {
     assert.equal((r.body as { code?: string }).code, 'CRM_CONTACTS_FORBIDDEN');
   });
 
-  it('usuário só de Chamados: 403 (módulo CRM)', async () => {
+  it('usuário só de Chamados: lê o contato (Desk Service 16/12), sem empresa/negócios do CRM', async () => {
     const { repo, get, mine } = setup();
     const noc = repo.findRbacUserRecord('', 'henrique.noc@setatelecom.com.br')!;
     const r = await get(`/api/contacts/${mine.id}`, tokenFor(noc.id, noc.email, noc.roleId, noc.scope, true));
-    assert.equal(r.status, 403);
+    assert.equal(r.status, 200);
+    const d = (r.body as { data: { id: string; deals: unknown[] } }).data;
+    assert.equal(d.id, mine.id);
+    assert.deepEqual(d.deals, []);
   });
 
   it('id malformado / encoding inválido: 400', async () => {
