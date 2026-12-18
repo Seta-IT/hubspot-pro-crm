@@ -50,6 +50,8 @@ export interface FollowupStatusView {
   stopLabel: string | null;
   canPause: boolean;
   canResume: boolean;
+  /** Pode iniciar à mão (proposta enviada fora do STI-hub). */
+  canStart?: boolean;
 }
 
 export const OWNER_MAILBOX_UNAVAILABLE_DETAIL = 'Dono sem caixa conectada ou não identificado';
@@ -460,12 +462,13 @@ function buildVars(
   deal: Deal,
   contact: Contact | null,
   company: Company | null,
-  enrollment?: Pick<ProposalFollowupEnrollment, 'enteredAt'> | null
+  enrollment?: Pick<ProposalFollowupEnrollment, 'enteredAt' | 'proposalSentAt'> | null
 ): FollowupTemplateVars {
   const owner = resolveDealOwner(repo, deal);
   const contato = contact ? (contact.firstName || '').trim().split(/\s+/)[0] || `${contact.lastName || ''}`.trim() || 'tudo bem' : 'tudo bem';
   const adv = solutionAdvantages(deal, repo);
-  const entered = enrollment?.enteredAt ? new Date(enrollment.enteredAt) : null;
+  const sentIso = enrollment?.proposalSentAt || enrollment?.enteredAt;
+  const entered = sentIso ? new Date(sentIso) : null;
   return {
     contato,
     empresa: company?.name || deal.title || 'sua empresa',
@@ -649,7 +652,80 @@ export function resumeFollowup(repo: CrmRepository, dealId: string, now = new Da
 }
 
 export function getFollowupStatus(repo: CrmRepository, dealId: string): FollowupStatusView {
-  return formatFollowupStatus(repo.getLatestProposalFollowup?.(dealId) || null, isProposalFollowupEnabled());
+  const view = formatFollowupStatus(repo.getLatestProposalFollowup?.(dealId) || null, isProposalFollowupEnabled());
+  const deal = repo.getDealById(dealId);
+  return { ...view, canStart: !!deal && manualStartBlocker(repo, deal) === null };
+}
+
+/** Motivo que impede o início manual; null = pode iniciar. */
+export function manualStartBlocker(repo: CrmRepository, deal: Deal): string | null {
+  if (!isProposalFollowupEnabled()) return 'A sequência de follow-up está desligada.';
+  const onlyDeals = followupOnlyDealIds();
+  if (onlyDeals && !onlyDeals.has(deal.id)) return 'A sequência está liberada só para os negócios de teste.';
+  if (deal.status !== 'OPEN') return 'O negócio não está em aberto.';
+  if (!isFollowupActiveStage(deal.pipelineId, deal.stageId, repo.listPipelines?.() || [])) {
+    return 'O negócio precisa estar em Proposta Enviada (ou FUP).';
+  }
+  const existing = repo.getActiveProposalFollowup?.(deal.id) || repo.getLatestProposalFollowup?.(deal.id);
+  if (existing && (existing.status === 'ACTIVE' || existing.status === 'PAUSED')) return 'A sequência já está em andamento.';
+  return null;
+}
+
+/**
+ * Início manual, para proposta enviada fora do STI-hub. O 1º e-mail fica para agora (horário comercial)
+ * e os demais seguem a agenda a partir de hoje; {data_envio} usa o dia informado.
+ */
+export function startFollowupManually(
+  repo: CrmRepository,
+  dealId: string,
+  proposalSentYmd?: string | null,
+  now = new Date()
+): { enrollment: ProposalFollowupEnrollment | null; error?: string } {
+  const deal = repo.getDealById(dealId);
+  if (!deal) return { enrollment: null, error: 'Negócio não encontrado.' };
+  const blocker = manualStartBlocker(repo, deal);
+  if (blocker) return { enrollment: null, error: blocker };
+  const todayYmd = civilDateInTimezone(now);
+  let sentYmd = todayYmd;
+  if (proposalSentYmd) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(proposalSentYmd) || Number.isNaN(Date.parse(`${proposalSentYmd}T12:00:00Z`))) {
+      return { enrollment: null, error: 'Data de envio inválida (use AAAA-MM-DD).' };
+    }
+    if (proposalSentYmd > todayYmd) return { enrollment: null, error: 'A data de envio não pode ser no futuro.' };
+    sentYmd = proposalSentYmd;
+  }
+  const nowIso = now.toISOString();
+  const contact = deal.contactId ? repo.getContactById(deal.contactId) || null : null;
+  const eligibility = isContactEligibleForFollowup(repo, contact);
+  if (!eligibility.ok) return { enrollment: null, error: eligibility.detail || 'Contato sem e-mail válido.' };
+  ensureFollowupTemplates(repo, nowIso);
+  // Base da agenda = hoje menos o 1º intervalo, para o 1º e-mail vencer agora.
+  const baseYmd = addDaysYmd(todayYmd, -FOLLOWUP_SCHEDULE_OFFSET_DAYS[0]);
+  const enteredAt = zonedCivilToUtc(baseYmd, FOLLOWUP_BUSINESS_START);
+  const enrollment: ProposalFollowupEnrollment = {
+    id: newId(),
+    dealId: deal.id,
+    contactId: deal.contactId,
+    companyId: deal.companyId,
+    pipelineId: deal.pipelineId,
+    triggerStageId: deal.stageId,
+    enteredAt: enteredAt.toISOString(),
+    proposalSentAt: zonedCivilToUtc(sentYmd, '12:00').toISOString(),
+    startedManually: true,
+    status: 'ACTIVE',
+    sentCount: 0,
+    nextStepIndex: 0,
+    nextSendAt: scheduleFollowupStep(enteredAt, 0, now).toISOString(),
+    stopReason: null,
+    stopDetail: null,
+    stoppedAt: null,
+    lastError: null,
+    sentSteps: [],
+    createdAt: nowIso,
+    updatedAt: nowIso,
+  };
+  repo.saveProposalFollowupEnrollment(enrollment);
+  return { enrollment };
 }
 
 async function detectMailboxStops(repo: CrmRepository, deps: FollowupSendDeps, enr: ProposalFollowupEnrollment, now: Date): Promise<boolean> {

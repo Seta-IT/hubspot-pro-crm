@@ -579,6 +579,7 @@ import {
   pauseFollowup,
   processDueFollowups,
   resumeFollowup,
+  startFollowupManually,
   stopFollowupForProposal,
   toPublicEnrollment,
 } from '../modules/deals/proposal-followup-service';
@@ -10250,6 +10251,14 @@ export class CrmApiRouter {
             const enr = pauseFollowup(this.repo, dealId);
             return { status: 200, body: { data: getFollowupStatus(this.repo, dealId), enrollment: enr ? toPublicEnrollment(enr) : enr } };
           }
+          if (action === 'start') {
+            const sentAt = String((body as { sentAt?: string })?.sentAt || '').trim() || null;
+            const started = startFollowupManually(this.repo, dealId, sentAt);
+            if (!started.enrollment) {
+              return { status: 409, body: { error: started.error || 'Não foi possível iniciar a sequência.', code: 'FOLLOWUP_START_BLOCKED' } };
+            }
+            return { status: 200, body: { data: getFollowupStatus(this.repo, dealId), enrollment: toPublicEnrollment(started.enrollment) } };
+          }
           if (action === 'resume') {
             if (!isProposalFollowupEnabled()) {
               return { status: 409, body: { error: 'Sequência de follow-up indisponível', code: 'FOLLOWUP_DISABLED' } };
@@ -10257,7 +10266,7 @@ export class CrmApiRouter {
             const enr = resumeFollowup(this.repo, dealId);
             return { status: 200, body: { data: getFollowupStatus(this.repo, dealId), enrollment: enr ? toPublicEnrollment(enr) : enr } };
           }
-          return { status: 400, body: { error: 'Informe action: "pause" ou "resume".', code: 'FOLLOWUP_ACTION_INVALID' } };
+          return { status: 400, body: { error: 'Informe action: "start", "pause" ou "resume".', code: 'FOLLOWUP_ACTION_INVALID' } };
         }
       }
 
