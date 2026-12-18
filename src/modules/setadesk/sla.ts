@@ -173,19 +173,19 @@ export function computeRealtimeTicketsAndKpis(rawTickets: ServiceTicket[], now: 
   const avgFirstResponseMinutes =
     firstRespMins.length > 0
       ? Math.max(1, Math.round(firstRespMins.reduce((a, b) => a + b, 0) / firstRespMins.length))
-      : 18;
+      : 0;
 
   const resMins = evaluated
     .map((t) => t.resolutionMinutesTaken)
     .filter((m): m is number => typeof m === 'number' && m > 0);
   const avgResolutionMinutes =
-    resMins.length > 0 ? Math.max(1, Math.round(resMins.reduce((a, b) => a + b, 0) / resMins.length)) : 120;
+    resMins.length > 0 ? Math.max(1, Math.round(resMins.reduce((a, b) => a + b, 0) / resMins.length)) : 0;
 
   const csatScores = evaluated.map((t) => t.csatScore).filter((s): s is number => typeof s === 'number');
   const avgCsat =
     csatScores.length > 0
       ? Number((csatScores.reduce((a, b) => a + b, 0) / csatScores.length).toFixed(2))
-      : 4.9;
+      : 0;
 
   return {
     tickets: evaluated,
@@ -200,6 +200,10 @@ export function computeRealtimeTicketsAndKpis(rawTickets: ServiceTicket[], now: 
       avgFirstResponseMinutes,
       avgResolutionMinutes,
       avgCsat,
+      // Sem amostra, a media fica 0 e a tela mostra "sem dados" (antes caia em 18 min / 120 min / 4,9).
+      firstResponseSamples: firstRespMins.length,
+      resolutionSamples: resMins.length,
+      csatSamples: csatScores.length,
     },
   };
 }

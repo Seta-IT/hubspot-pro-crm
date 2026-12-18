@@ -99,6 +99,7 @@ import {
   reserveSetaDeskTicketKeys,
   syncSetaDeskTickets,
   ticketKeysNeededForRoute,
+  reservePipelineIdForTicketRoute,
   updateSetaDeskPipeline,
   type SetaDeskBaseline,
 } from '../db/setadesk-store';
@@ -125,7 +126,12 @@ import { runSetaDeskEmailIntake } from '../modules/setadesk-email/intake';
 import { isSetaDeskEmailWebhookEnabled } from '../modules/setadesk-email/webhook-config';
 import { createSetaDeskMailboxLock } from '../modules/setadesk-email/webhook-runtime';
 import { markSetaDeskTicketViewed } from '../modules/setadesk-email/first-view';
+import { enqueueAgentReplyEmail, type AgentReplyEmailInput } from '../modules/setadesk-email/agent-reply';
 import { resolveRequesterLink } from '../modules/setadesk-email/parse';
+import { readChatwootConfig } from '../modules/chatwoot/config';
+import { createChatwootClient } from '../modules/chatwoot/client';
+import { createPostgresChatwootDeskStore } from '../modules/chatwoot/desk-store';
+import { pushAgentReplyToChatwoot, resolveChatwootConversation } from '../modules/chatwoot/desk-sync';
 import { computeRealtimeTicketSla, computeRealtimeTicketsAndKpis } from '../modules/setadesk/sla';
 import { presentTicketEmailMessages } from '../modules/setadesk/ticket-thread';
 import { ensureSetaDeskSchema } from '../db/setadesk-store';
@@ -303,6 +309,7 @@ import {
 } from '../app/lib/home-screen';
 import {
   classifyRouteRequiredModule,
+  isChamadosContactsReadRoute,
   isProposalMutationPath,
   isPublicStiHubPath,
   PROPOSAL_EDITOR_ERP_ROLES,
@@ -549,6 +556,9 @@ import { presentContactEmail } from '../modules/data-health/invented-contact-ema
 import { isClosedDealCard, isClosedPipelineEntryBlocked, isSystemClosedDealCard } from '../modules/deals/unified-pipelines';
 import { canSeeRecordInScope, isMailboxScopeRestricted, isOwnedBy, getAccessToken, handleMailboxRoute, isMailboxRoute, newMailboxSendLimiter, userFacingClientSendFailure } from './mailbox-routes';
 import { deliverClientEmail, publicClientEmailRelay } from '../modules/email/deliver-client-email';
+import { parseMailboxAttachments } from '../modules/email/mailbox-attachments';
+import { getDefaultSentAttachmentStore, MemorySentAttachmentStore, type SentAttachmentMeta, type SentAttachmentStore } from '../modules/email/sent-attachments-store';
+import { handleSentAttachmentRoute, isSentAttachmentRoute, sentAttachmentSummary } from './sent-attachments-routes';
 import { presentContactCustomProperties, toCompanyCadastro } from '../modules/crm-access/carteira';
 import { buildServiceOrderFromProposal, normalizeServiceOrderItems, serviceOrderItemsTotal } from '../modules/erp/service-order-items';
 import {
@@ -1264,6 +1274,33 @@ export function boundedListLimit(limitRaw: string | undefined, defaultLimit: num
   return String(Math.min(LIST_MAX_LIMIT, n));
 }
 
+/** 16/12: marca (fora do JSON) a resposta publica do atendente que tambem vai por e-mail. */
+const AGENT_REPLY_EMAIL = Symbol('agentReplyEmail');
+type AgentReplyMarked = { [AGENT_REPLY_EMAIL]?: AgentReplyEmailInput };
+function withAgentReplyEmail<T extends object>(resp: T, ticket: ServiceTicket, body: Record<string, unknown>): T {
+  const last = (ticket.comments || [])[ticket.comments.length - 1];
+  if (last && !last.isInternal && last.authorRole === 'AGENT' && String(last.body || '').trim()) {
+    (resp as AgentReplyMarked)[AGENT_REPLY_EMAIL] = {
+      ticketId: ticket.id,
+      commentId: last.id,
+      body: String(last.body),
+      authorName: last.author || null,
+    };
+  }
+  void body;
+  return resp;
+}
+
+/** 17/12 (Chatwoot): chamado que passou para Resolvido/Fechado resolve a conversa ligada. */
+const TICKET_STATUS_CHANGE = Symbol('ticketStatusChange');
+type StatusChangeMarked = { [TICKET_STATUS_CHANGE]?: { ticketId: string; status: string } };
+function withTicketStatusChange<T extends object>(resp: T, ticket: ServiceTicket, before: string | null | undefined): T {
+  if (ticket && ticket.status !== before && (ticket.status === 'RESOLVED' || ticket.status === 'CLOSED')) {
+    (resp as StatusChangeMarked)[TICKET_STATUS_CHANGE] = { ticketId: ticket.id, status: ticket.status };
+  }
+  return resp;
+}
+
 export class CrmApiRouter {
   private repo: CrmRepository;
   private isSingletonRepo: boolean;
@@ -1302,6 +1339,8 @@ export class CrmApiRouter {
 
   /** E-mail individual do CRM (caixa Outlook do usuario): tabelas proprias, fora do crm_state_v1. */
   private readonly mailboxStore: MailboxStore;
+  /** Arquivos que o usuário anexou nos e-mails enviados (tabela própria, ligada ao registro). */
+  private readonly sentAttachmentStore: SentAttachmentStore;
   private readonly hubspotActivityStore: HubSpotActivityStore;
   private readonly hubspotFetch: HubSpotFetch;
   private hubspotOwnerCache: Map<string, { name: string; email: string }> | null = null;
@@ -1316,7 +1355,7 @@ export class CrmApiRouter {
 
   constructor(
     repo?: CrmRepository,
-    options?: { certificateStore?: CertificateStore; companyEmitterStore?: CompanyEmitterStore; sefaz?: SefazRouterOptions; mailboxStore?: MailboxStore; mailboxFetch?: FetchLike; hubspotImport?: { store?: HubSpotActivityStore; fetch?: HubSpotFetch }; marketing?: MarketingRouterOptions; workflows?: WorkflowsRouterOptions; signalStore?: SignalStore; enterprise?: { experiments?: ExperimentStore; ai?: AiSuggestionStore; llm?: LlmClient | null }; wonWorkflow?: { store?: WonWorkflowStore; notifier?: WonWorkflowNotifier } }
+    options?: { certificateStore?: CertificateStore; companyEmitterStore?: CompanyEmitterStore; sefaz?: SefazRouterOptions; mailboxStore?: MailboxStore; sentAttachmentStore?: SentAttachmentStore; mailboxFetch?: FetchLike; hubspotImport?: { store?: HubSpotActivityStore; fetch?: HubSpotFetch }; marketing?: MarketingRouterOptions; workflows?: WorkflowsRouterOptions; signalStore?: SignalStore; enterprise?: { experiments?: ExperimentStore; ai?: AiSuggestionStore; llm?: LlmClient | null }; wonWorkflow?: { store?: WonWorkflowStore; notifier?: WonWorkflowNotifier } }
   ) {
     this.isSingletonRepo = !repo;
     this.repo = repo || getRepository();
@@ -1328,6 +1367,8 @@ export class CrmApiRouter {
       options?.companyEmitterStore ||
       (!repo ? getDefaultCompanyEmitterStore() : isPostgresEnabled() ? new PostgresCompanyEmitterStore() : new MemoryCompanyEmitterStore());
     this.mailboxStore = options?.mailboxStore || (!repo ? getDefaultMailboxStore() : new MemoryMailboxStore());
+    this.sentAttachmentStore =
+      options?.sentAttachmentStore || (!repo ? getDefaultSentAttachmentStore() : new MemorySentAttachmentStore());
     this.mailboxFetch = options?.mailboxFetch || ((input, init) => fetch(input, init));
     this.hubspotActivityStore = options?.hubspotImport?.store || (!repo ? getDefaultHubSpotActivityStore() : new MemoryHubSpotActivityStore());
     this.hubspotFetch = options?.hubspotImport?.fetch || ((input, init) => fetch(input, init));
@@ -2477,10 +2518,7 @@ export class CrmApiRouter {
           if (ticketRoute || routePlan?.sync) setaDeskBaseline = loaded.baseline;
         }
         const needed = setaDeskBaseline ? this.setaDeskTicketKeysNeeded(method, cleanPath, body) : 0;
-        const reservePipelineId =
-          body && typeof body === 'object' && typeof (body as { pipelineId?: unknown }).pipelineId === 'string'
-            ? String((body as { pipelineId: string }).pipelineId)
-            : null;
+        const reservePipelineId = reservePipelineIdForTicketRoute(body as Record<string, unknown>);
         this.repo.reserveTicketKeys(needed > 0 ? await reserveSetaDeskTicketKeys(needed, reservePipelineId) : []);
       } catch (err) {
         setaDeskBaseline = null;
@@ -2496,7 +2534,7 @@ export class CrmApiRouter {
         if (routePlan?.sync && ["POST", "PUT", "PATCH", "DELETE"].includes(method)) {
           return {
             status: 503,
-            body: { error: 'STI HUB Desk Service temporariamente indisponível. Tente de novo em instantes.', code: 'SETADESK_STORE_UNAVAILABLE' },
+            body: { error: 'Desk Service temporariamente indisponível. Tente de novo em instantes.', code: 'SETADESK_STORE_UNAVAILABLE' },
           };
         }
       }
@@ -2593,6 +2631,42 @@ export class CrmApiRouter {
         try {
           const actor = verifyStiHubSessionToken(query._sessionToken || null).claims?.email || null;
           await syncSetaDeskTickets(this.repo.getState().serviceTickets || [], setaDeskBaseline, actor);
+          // 16/12: resposta publica do atendente tambem por e-mail, so depois de gravada.
+          const pendingReply = (response as AgentReplyMarked)[AGENT_REPLY_EMAIL];
+          const statusChange = (response as StatusChangeMarked)[TICKET_STATUS_CHANGE];
+          const pool = pendingReply || statusChange ? getPostgresPool() : null;
+          // 17/12: chamado ligado a conversa do Chatwoot responde e resolve na conversa (não por e-mail).
+          let viaChatwoot = false;
+          const cwCfg = pool ? readChatwootConfig() : null;
+          if (pool && cwCfg) {
+            const cwDeps = { cw: createChatwootClient(cwCfg), store: createPostgresChatwootDeskStore(pool) };
+            if (pendingReply) {
+              try {
+                const r = await pushAgentReplyToChatwoot(pendingReply, cwDeps);
+                viaChatwoot = r.sent || r.reason !== 'NOT_LINKED';
+                if (!r.sent && r.reason === 'FAILED') console.error('[Desk Service] Falha ao enviar a resposta ao Chatwoot');
+              } catch (err) {
+                console.error('[Desk Service] Falha ao enviar a resposta ao Chatwoot:', (err as Error)?.name || 'erro');
+              }
+            }
+            if (statusChange) {
+              try {
+                await resolveChatwootConversation(statusChange.ticketId, statusChange.status, cwDeps);
+              } catch (err) {
+                console.error('[Desk Service] Falha ao resolver a conversa no Chatwoot:', (err as Error)?.name || 'erro');
+              }
+            }
+          }
+          if (pendingReply && pool && !viaChatwoot) {
+            try {
+              await enqueueAgentReplyEmail(
+                createPostgresSetaDeskEmailStore(pool, { contactEmailOf: (id) => this.repo.getContactById(id)?.email || null }),
+                pendingReply
+              );
+            } catch (err) {
+              console.error('[Desk Service] Falha ao enfileirar e-mail da resposta:', (err as Error)?.message || err);
+            }
+          }
         } catch (err) {
           console.error('[SetaDesk] Falha ao gravar chamados no Postgres:', (err as Error)?.message || err);
         }
@@ -6362,6 +6436,18 @@ export class CrmApiRouter {
     };
   }
 
+  /** Desk Service: sessão 2FA sem módulo CRM mas com Chamados (leitura de contatos liberada). */
+  private isChamadosOnlyContactReader(
+    query: Record<string, string | undefined>,
+    ctx: { trustedInternal: boolean; serviceAccount?: boolean }
+  ): boolean {
+    if (ctx.trustedInternal || ctx.serviceAccount) return false;
+    const token = query._sessionToken;
+    if (!token) return false;
+    const sess = this.repo.resolveSessionFromToken(token);
+    return Boolean(sess.authenticated && sess.mfaVerified && sess.user && !sess.moduleAccess?.crm && sess.moduleAccess?.chamados);
+  }
+
   /** GET /api/contacts/:id/record — dados da página completa do contato. */
   private contactRecordPage(
     id: string,
@@ -6436,13 +6522,15 @@ export class CrmApiRouter {
     if (!safeId) {
       return { ok: false, status: 400, body: { error: 'Identificador de contato inválido.', code: 'CONTACT_ID_INVALID' } };
     }
-    const contactPerm = this.sessionCrmItemPermission(query, ctx, 'crm.contacts');
+    const contactPerm = this.isChamadosOnlyContactReader(query, ctx)
+      ? { view: true, edit: false, delete: false }
+      : this.sessionCrmItemPermission(query, ctx, 'crm.contacts');
     if (!contactPerm.view) {
       return { ok: false, status: 403, body: { error: 'Seu perfil não tem permissão para abrir contatos.', code: 'CRM_CONTACTS_FORBIDDEN' } };
     }
     const contact = this.repo.getContactById(safeId);
     // Fora da carteira responde igual a inexistente (não revela que o registro existe).
-    if (!contact || !this.sessionCanSeeCrmRecord(query, ctx, { contactId: safeId })) {
+    if (!contact || (!this.isChamadosOnlyContactReader(query, ctx) && !this.sessionCanSeeCrmRecord(query, ctx, { contactId: safeId }))) {
       return { ok: false, status: 404, body: { error: 'Contato não encontrado.' } };
     }
     return { ok: true, safeId, contact, contactPerm };
@@ -6459,7 +6547,8 @@ export class CrmApiRouter {
   private crmActivityRowGuard(
     query: Record<string, string | undefined>,
     ctx: { trustedInternal: boolean; serviceAccount?: boolean },
-    filters: { contactId?: string; companyId?: string; dealId?: string }
+    filters: { contactId?: string; companyId?: string; dealId?: string },
+    opts?: { chamadosContactsRead?: boolean }
   ):
     | {
         ok: true;
@@ -6489,6 +6578,16 @@ export class CrmApiRouter {
       return { ok: false, status: 401, body: { error: 'Sessão corporativa STI-hub com 2FA obrigatória.', code: 'MFA_AUTH_REQUIRED' } };
     }
     if (!sess.moduleAccess?.crm) {
+      // Desk Service (16/12): quem só tem Chamados lê todos os contatos (lista), para vincular o
+      // solicitante ao abrir um chamado. Só leitura; editar/excluir seguem exigindo o CRM.
+      if (opts?.chamadosContactsRead && sess.moduleAccess?.chamados) {
+        const reader = {
+          id: String(sess.user.id || ''),
+          email: String(sess.user.email || '').toLowerCase(),
+          name: String(sess.user.name || sess.user.email || ''),
+        };
+        return { ok: true, canSee: () => false, canSeeOwned: () => true, canEnrich: { contact: false, company: false, deal: false }, actor: reader, restricted: false };
+      }
       return { ok: false, status: 403, body: { error: 'Seu perfil não tem acesso ao CRM.', code: 'MODULE_CRM_FORBIDDEN' } };
     }
     const perms = {
@@ -9147,7 +9246,8 @@ export class CrmApiRouter {
           const hasMod =
             (reqMod === "CRM" && resolvedSession.moduleAccess.crm) ||
             (reqMod === "ERP" && resolvedSession.moduleAccess.erp) ||
-            (reqMod === "CHAMADOS" && resolvedSession.moduleAccess.chamados);
+            (reqMod === "CHAMADOS" && resolvedSession.moduleAccess.chamados) ||
+            (reqMod === "CRM" && resolvedSession.moduleAccess.chamados && isChamadosContactsReadRoute(cleanPath, method));
           if (!hasMod) {
             this.repo.appendSecurityAuditLog({
               actorEmail: resolvedSession.user.email,
@@ -9452,7 +9552,7 @@ export class CrmApiRouter {
         if (method === "GET") {
           // RBAC fail-closed: módulo CRM + carteira filtrada no servidor ANTES de ordenar/paginar
           // (total, limit e offset valem só para o que o usuário enxerga).
-          const listGuard = this.crmActivityRowGuard(query, ctx, {});
+          const listGuard = this.crmActivityRowGuard(query, ctx, {}, { chamadosContactsRead: true });
           if (!listGuard.ok) return { status: listGuard.status, body: listGuard.body, headers: this.noStoreHeaders() };
           const contacts = this.repo
             .listContacts({
@@ -11947,7 +12047,7 @@ export class CrmApiRouter {
             return {
               status: 400,
               body: {
-                error: `Valor inválido em: ${badTicketEnums.join(', ')}. Use os valores do STI HUB Desk Service (status: ${TICKET_CREATE_ENUMS.status.join(', ')}).`,
+                error: `Valor inválido em: ${badTicketEnums.join(', ')}. Use os valores do Desk Service (status: ${TICKET_CREATE_ENUMS.status.join(', ')}).`,
                 code: 'TICKET_CREATE_FIELD_INVALID',
                 fields: badTicketEnums,
               },
@@ -12118,13 +12218,14 @@ export class CrmApiRouter {
             body: { error: 'Status do comentário inválido: use OPEN, IN_PROGRESS, WAITING_CUSTOMER, RESOLVED ou CLOSED.', code: 'TICKET_COMMENT_STATUS_INVALID' },
           };
         }
+        const statusBefore = this.repo.getServiceTicketById(idOrKey)?.status ?? null;
         const updated = this.addTeamTicketComment(idOrKey, body as Record<string, unknown>, query, ctx); // Pacote H
         if (!updated) {
           return { status: 404, body: { error: 'Chamado não encontrado.' } };
         }
         const sla = computeRealtimeTicketSla(updated);
         updated.slaStatus = sla.slaStatus;
-        return { status: 201, body: { data: maskTicketForResponse(updated) } };
+        return withTicketStatusChange(withAgentReplyEmail({ status: 201, body: { data: maskTicketForResponse(updated) } }, updated, body), updated, statusBefore);
       }
 
       const ticketCreateOsMatch = cleanPath.match(
@@ -12248,11 +12349,16 @@ export class CrmApiRouter {
                 body: { error: 'Status do comentário inválido: use OPEN, IN_PROGRESS, WAITING_CUSTOMER, RESOLVED ou CLOSED.', code: 'TICKET_COMMENT_STATUS_INVALID' },
               };
             }
+            const statusBefore = this.repo.getServiceTicketById(idOrKey)?.status ?? null;
             const withComment = this.addTeamTicketComment(idOrKey, body as Record<string, unknown>, query, ctx); // Pacote H
             if (!withComment) return { status: 404, body: { error: 'Chamado não encontrado.' } };
             const sla = computeRealtimeTicketSla(withComment);
             withComment.slaStatus = sla.slaStatus;
-            return { status: 200, body: { data: maskTicketForResponse(withComment) } };
+            return withTicketStatusChange(
+              withAgentReplyEmail({ status: 200, body: { data: maskTicketForResponse(withComment) } }, withComment, body),
+              withComment,
+              statusBefore
+            );
           }
 
           if (body.action === 'CREATE_OS') {
@@ -12294,13 +12400,14 @@ export class CrmApiRouter {
               },
             };
           }
+          const statusBefore = currentTicket.status;
           const updated = this.repo.updateServiceTicket(idOrKey, cleanedPatch as Partial<ServiceTicket>);
           if (!updated) {
             return { status: 404, body: { error: 'Chamado não encontrado.' } };
           }
           const sla = computeRealtimeTicketSla(updated);
           updated.slaStatus = sla.slaStatus;
-          return { status: 200, body: { data: maskTicketForResponse(updated) } };
+          return withTicketStatusChange({ status: 200, body: { data: maskTicketForResponse(updated) } }, updated, statusBefore);
         }
 
         if (method === 'DELETE') {
@@ -15183,6 +15290,40 @@ export class CrmApiRouter {
           attachedServiceOrder = { id: osDoc.serviceOrder.id, fileName: osDoc.fileName };
         }
 
+        // Arquivos escolhidos pelo usuário (17/12): mesma validação do e-mail do CRM (lista de tipos,
+        // conferência do conteúdo pelo cabeçalho, até 5 arquivos e 2,5 MB somados aos documentos
+        // que o servidor já anexa). Ficam gravados junto do registro só depois do envio aceito.
+        const serverAttachmentsToSend = serverInvoiceAttachments
+          .slice(0, 4)
+          .map((a) => ({
+            filename: String(a.filename || 'anexo').slice(0, 120),
+            contentBase64: String(a.content || ''),
+            contentType: String(a.content_type || 'text/html; charset=utf-8'),
+          }))
+          .filter((a) => a.contentBase64 && a.contentBase64.length <= 1_800_000);
+        const serverAttachmentBytes = serverAttachmentsToSend.reduce(
+          (n, a) => n + Math.floor(a.contentBase64.replace(/=+$/, '').length * 3 / 4),
+          0
+        );
+        const parsedUserAttachments = parseMailboxAttachments(rawMail.userAttachments ?? body.userAttachments, {
+          usedBytes: serverAttachmentBytes,
+        });
+        if (!parsedUserAttachments.ok) {
+          const tooLargeWithServerDocs =
+            parsedUserAttachments.code === 'MAILBOX_ATTACHMENT_TOO_LARGE' && serverAttachmentBytes > 0;
+          return {
+            status: 400,
+            body: {
+              error: tooLargeWithServerDocs
+                ? 'Os arquivos escolhidos, somados aos documentos que o sistema já anexa, passam de 2,5 MB. Tire um arquivo ou desmarque um documento.'
+                : parsedUserAttachments.error,
+              code: parsedUserAttachments.code,
+            },
+          };
+        }
+        const userAttachments = parsedUserAttachments.attachments;
+        const userAttachmentNames = userAttachments.map((a) => a.filename);
+
         const protocol = `STI-MAIL-${Date.now().toString(36).toUpperCase()}`;
         const nowIso = new Date().toISOString();
         const serverHtml = buildEmailHtmlFromText(rawEmailBody);
@@ -15229,14 +15370,14 @@ export class CrmApiRouter {
             subject: rawSubject,
             html: serverHtml,
             text: rawEmailBody,
-            attachments: serverInvoiceAttachments
-              .slice(0, 4)
-              .map((a) => ({
-                filename: String(a.filename || 'anexo').slice(0, 120),
-                contentBase64: String(a.content || ''),
-                contentType: String(a.content_type || 'text/html; charset=utf-8'),
-              }))
-              .filter((a) => a.contentBase64 && a.contentBase64.length <= 1_800_000),
+            attachments: [
+              ...serverAttachmentsToSend,
+              ...userAttachments.map((a) => ({
+                filename: a.filename,
+                contentBase64: a.contentBytes,
+                contentType: a.contentType,
+              })),
+            ],
           },
         });
         if (!delivered.ok) {
@@ -15309,7 +15450,9 @@ export class CrmApiRouter {
         const evt = this.repo.createTimelineEvent({
           type: 'EMAIL',
           title: `[${docType}] ${storedSubject}`,
-          body: `Para: ${to}${ccJoined ? ` | CC: ${ccJoined}` : ''} • Protocolo: ${protocol}\n\n${storedEmailBody.slice(0, 600)}`,
+          body: `Para: ${to}${ccJoined ? ` | CC: ${ccJoined}` : ''} • Protocolo: ${protocol}${
+            userAttachmentNames.length ? `\nAnexos: ${userAttachmentNames.join(', ')}` : ''
+          }\n\n${storedEmailBody.slice(0, 600)}`,
           contactId: emailLinks.contactId,
           companyId: emailLinks.companyId,
           dealId: emailLinks.dealId,
@@ -15323,6 +15466,7 @@ export class CrmApiRouter {
             publicPdfUrl: storedPublicPdfUrl,
             proposalLink: linkInfo ? { jti: linkInfo.jti, exp: linkInfo.exp } : null,
             externalRelay,
+            userAttachments: userAttachmentNames.length ? userAttachmentNames : undefined,
           },
         });
 
@@ -15350,7 +15494,9 @@ export class CrmApiRouter {
             author: `${this.sessionActorName(query)} (E-mail STI-hub)`, // Pacote G
             authorRole: 'AGENT',
             isInternal: !sePublic,
-            body: `E-mail enviado para ${to} (Protocolo ${protocol}):\n${storedEmailBody}`,
+            body: `E-mail enviado para ${to} (Protocolo ${protocol}):\n${storedEmailBody}${
+              userAttachmentNames.length ? `\n\nAnexos: ${userAttachmentNames.join(', ')}` : ''
+            }`,
           });
         }
 
@@ -15391,9 +15537,49 @@ export class CrmApiRouter {
           });
         }
 
-        const historyAttachments = Array.isArray(body.selectedAttachments)
-          ? (body.selectedAttachments as unknown[]).map((x) => String(x).slice(0, 200)).slice(0, 4)
-          : [];
+        const historyAttachments = [
+          ...(Array.isArray(body.selectedAttachments)
+            ? (body.selectedAttachments as unknown[]).map((x) => String(x).slice(0, 200)).slice(0, 4)
+            : []),
+          ...userAttachmentNames,
+        ];
+
+        // Guarda os arquivos do usuário ligados aos registros validados acima (o envio já saiu:
+        // uma falha aqui só gera aviso, nunca desfaz o envio).
+        let storedUserAttachments: SentAttachmentMeta[] = [];
+        if (userAttachments.length) {
+          const ticketRef = String(body.ticketId || rawMail.ticketId || '').trim();
+          const ticketForLink = ticketRef ? this.repo.getServiceTicketById(ticketRef) : undefined;
+          const erpLinked = Boolean(scopedProposalForHistory || invoiceId || requestedContract || attachedServiceOrder);
+          try {
+            storedUserAttachments = await this.sentAttachmentStore.save({
+              module: ticketForLink ? 'CHAMADOS' : erpLinked ? 'ERP' : 'CRM',
+              emailRef: protocol,
+              subject: storedSubject,
+              sentBy: ownerEmail || this.sessionActorName(query),
+              links: {
+                ticketId: ticketForLink ? ticketForLink.id : null,
+                contactId: emailLinks.contactId,
+                companyId: emailLinks.companyId,
+                dealId: emailLinks.dealId,
+                proposalId: scopedProposalForHistory?.id || null,
+                invoiceId: invoiceId || null,
+                contractId: requestedContract?.id || null,
+                serviceOrderId: attachedServiceOrder?.id || null,
+              },
+              files: userAttachments.map((a) => ({
+                filename: a.filename,
+                contentType: a.contentType,
+                contentBase64: a.contentBytes,
+              })),
+            });
+          } catch (e) {
+            console.warn('[STI-hub e-mail] send-email: anexos enviados, mas não foi possível guardá-los no registro.', {
+              protocol,
+              error: e instanceof Error ? e.message : String(e),
+            });
+          }
+        }
         const historyEntry = {
           sentAt: nowIso,
           to,
@@ -15468,6 +15654,8 @@ export class CrmApiRouter {
               timelineEventId: evt.id,
               followUpTask,
               emailHistoryEntry: historyEntry,
+              userAttachments: storedUserAttachments.map(sentAttachmentSummary),
+              userAttachmentsStored: userAttachments.length ? storedUserAttachments.length === userAttachments.length : undefined,
             },
           },
         };
@@ -15603,6 +15791,32 @@ export class CrmApiRouter {
         }
       }
 
+      // Arquivos anexados pelo usuario em e-mails enviados (chamados, CRM e ERP): lista e download.
+      if (isSentAttachmentRoute(cleanPath)) {
+        return handleSentAttachmentRoute(
+          {
+            store: this.sentAttachmentStore,
+            sessionEmail: () => {
+              const token = query._sessionToken;
+              if (!token || ctx.serviceAccount) return null;
+              const sess = this.repo.resolveSessionFromToken(token);
+              return sess.authenticated && sess.mfaVerified && sess.user?.email
+                ? String(sess.user.email).trim().toLowerCase()
+                : null;
+            },
+            canAccessLink: (key, id) => {
+              if (key === 'ticketId') return this.hasChamadosTicketAccess(query, { serviceAccount: ctx.serviceAccount });
+              if (key === 'contactId' || key === 'companyId' || key === 'dealId') {
+                return this.sessionHasCrmModule(query, { trustedInternal: false }) &&
+                  this.sessionCanSeeCrmRecord(query, { trustedInternal: false }, { [key]: id });
+              }
+              return this.hasErpSessionAccess(query, { serviceAccount: ctx.serviceAccount });
+            },
+          },
+          method, cleanPath, query
+        );
+      }
+
       // E-mail individual do CRM pela caixa Outlook do proprio usuario (sessao 2FA + modulo CRM).
       if (isMailboxRoute(cleanPath)) {
         const mailResendKey = resolveResendApiKey(this.repo.getRbacState().securityConfig?.resendApiKey);
@@ -15614,6 +15828,7 @@ export class CrmApiRouter {
             fetch: this.mailboxFetch,
             sendLimiter: this.mailboxSendLimiter,
             resend: mailResendKey ? { apiKey: mailResendKey, from: mailResendFrom } : null,
+            sentAttachments: this.sentAttachmentStore,
           },
           method, cleanPath, query, body, ctx
         );
@@ -17030,7 +17245,7 @@ export class CrmApiRouter {
             incrementalNewOrUpdated: Number(body.incrementalCount || 7),
             cursorTimestamp: nowIso,
             status: 'SUCCESS',
-            summary: `Sincronização incremental diária concluída (${elapsed}ms): base STI HUB ERP reconciliada com os schemas de CRM, ERP e STI HUB Desk Service.`,
+            summary: `Sincronização incremental diária concluída (${elapsed}ms): base STI HUB ERP reconciliada com os schemas de CRM, ERP e Desk Service.`,
           };
           this.syncLogs.unshift(newLog);
           return {

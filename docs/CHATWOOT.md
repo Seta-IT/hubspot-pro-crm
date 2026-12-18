@@ -40,3 +40,43 @@ Sem as três variáveis as rotas respondem 503 e o painel avisa.
 
 - A mensagem aparece no Chatwoot como enviada pelo dono do token (não pelo vendedor). Etapa 2: token por agente ou Agent Bot.
 - Contato só é criado quando alguém abre a conversa com o painel. Etapa 2: webhook do Chatwoot (`conversation_created`/`message_created`) para criar e registrar a conversa na timeline sem abrir o painel.
+
+# Chatwoot + Desk Service (17/12/2026)
+
+Pedido do Marcelo: as conversas de suporte e financeiro do Chatwoot ficam conectadas ao Desk Service.
+
+## O que acontece
+
+- **Conversa vira chamado** no pipeline TEC ou FIN, na fila da regra (caixa ou etiqueta do Chatwoot):
+  - automático, quando a conversa casa uma regra e o cliente já escreveu (`CHATWOOT_DESK_AUTO=on`, padrão);
+  - ou pelo botão **Abrir chamado** no painel do STI-hub dentro da conversa (escolhe Suporte/Financeiro e a fila).
+- **Mensagens da conversa entram no chamado** (uma vez cada, pelo id da mensagem):
+  - cliente → resposta pública do cliente (tira de "Aguardando cliente" ou "Resolvido" para "Em andamento");
+  - agente no Chatwoot → resposta pública do agente; nota privada → nota interna;
+  - atividade do Chatwoot (atribuição, resolvida…) → nota interna "Chatwoot: …".
+- **Resposta pública no Desk vai para a conversa** (no lugar do e-mail), assinada: `— Ana, Seta Telecom (chamado TEC-12)`. O eco que o Chatwoot devolve pelo webhook é reconhecido e não duplica.
+- **Chamado resolvido ou fechado no Desk resolve a conversa** no Chatwoot. Resolver só no Chatwoot não fecha o chamado.
+- Chamado fechado ou na lixeira: se o cliente volta a escrever, a conversa ganha um chamado **novo** (a lixeira nunca é reaberta em silêncio, como na entrada de e-mail).
+- O painel mostra o chamado da conversa (número, status, fila e link `/?chamado=<id>` que abre o chamado no STI-hub).
+
+## Configuração
+
+1. Cloud Run `sti-hub`:
+   - `CHATWOOT_WEBHOOK_TOKEN=<segredo de 24+ caracteres>` (Secret Manager). Sem ele o webhook responde 503.
+   - `CHATWOOT_DESK_ROUTES` (opcional). Regras separadas por `;`, etiqueta vence caixa:
+     - `inbox:3=TEC` caixa 3 inteira é suporte (fila padrão Suporte N1 - RMA)
+     - `inbox:5=FIN/Faturamento` caixa com fila definida
+     - `label:boleto=FIN/2ª Via de Boleto`
+     - Sem a variável: `label:suporte=TEC; label:financeiro=FIN`.
+   - `CHATWOOT_DESK_AUTO=off` para abrir chamado só pelo botão do painel.
+2. Chatwoot > Configurações > Integrações > **Webhooks** > Adicionar:
+   - URL: `https://sti-hub.setatelecom.com.br/api/chatwoot/webhook?token=<CHATWOOT_WEBHOOK_TOKEN>`
+   - Eventos: Conversa criada, Conversa atualizada, Status da conversa alterado, Mensagem criada.
+
+## Segurança
+
+- `/api/chatwoot/webhook` é público só em `POST` exato; o token é conferido em tempo constante.
+- Do corpo do webhook só saem o evento e o número da conversa. Caixa, etiquetas, contato e mensagens são relidos na API do Chatwoot com o token do servidor (um corpo forjado não inventa mensagem nem escolhe fila).
+- Uma transação por evento com trava por conversa (dois webhooks juntos não abrem dois chamados).
+- O bloco do chamado no painel exige agente do Chatwoot (mesmo e-mail) **e** o módulo Chamados.
+- Log sem conteúdo de conversa (só número do chamado e contagem).

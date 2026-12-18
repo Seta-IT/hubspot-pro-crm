@@ -40,8 +40,8 @@ export interface ProcessContext {
 }
 
 const QUEUE_BY_CATEGORY: Record<'SUPPORT' | 'BILLING', string> = {
-  SUPPORT: 'NOC N1 - Triagem & Monitoramento Zabbix',
-  BILLING: 'Financeiro & Faturamento Telecom',
+  SUPPORT: 'Suporte N1 - RMA',
+  BILLING: 'Financeiro Geral',
 };
 
 export const RELATED_SUGGESTION_MIN_SCORE = 0.5;
