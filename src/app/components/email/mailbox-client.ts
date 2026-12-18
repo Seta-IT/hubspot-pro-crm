@@ -49,20 +49,59 @@ export interface EmailRecordRef {
 }
 
 export const GENERIC_ERROR = 'Não foi possível concluir agora. Tente novamente em instantes.';
+/** Servidor ocupado ou fora do ar (429/502/503/504 da plataforma, sem JSON do STI-hub). */
+export const BUSY_ERROR = 'O STI-hub está sobrecarregado neste momento. Tente novamente em instantes.';
+/** Status da caixa não pôde ser lido: não dá para afirmar que a caixa está desconectada. */
+export const MAILBOX_STATUS_UNKNOWN =
+  'Não foi possível verificar sua caixa do Outlook agora. Isso não quer dizer que ela esteja desconectada.';
 
-export async function mailboxApi<T = unknown>(path: string, init?: { method?: string; body?: unknown }): Promise<{ ok: boolean; data: T | null; error: string | null }> {
-  try {
-    const res = await fetch(`/api/mailbox${path}`, {
-      method: init?.method || 'GET',
-      headers: init?.body !== undefined ? { 'Content-Type': 'application/json' } : undefined,
-      body: init?.body !== undefined ? JSON.stringify(init.body) : undefined,
-      cache: 'no-store',
-    });
-    const json = await res.json().catch(() => null);
-    if (!res.ok) return { ok: false, data: null, error: (json && typeof json.error === 'string' && json.error) || GENERIC_ERROR };
-    return { ok: true, data: (json?.data ?? null) as T, error: null };
-  } catch {
-    return { ok: false, data: null, error: GENERIC_ERROR };
+const TRANSIENT_STATUS = new Set([429, 502, 503, 504]);
+/** Esperas entre tentativas das leituras (GET) quando o servidor está ocupado. */
+export const MAILBOX_GET_RETRY_DELAYS_MS = [800, 2000];
+
+export function isTransientHttpStatus(status: number): boolean {
+  return TRANSIENT_STATUS.has(status);
+}
+
+/** Mensagem de erro de uma resposta não-ok: a do STI-hub quando vier em JSON; senão, por status. */
+export function mailboxErrorMessage(status: number, json: unknown): string {
+  const err = json && typeof json === 'object' ? (json as { error?: unknown }).error : undefined;
+  if (typeof err === 'string' && err.trim()) return err;
+  if (isTransientHttpStatus(status) || status === 0) return BUSY_ERROR;
+  return GENERIC_ERROR;
+}
+
+const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+export async function mailboxApi<T = unknown>(
+  path: string,
+  init?: { method?: string; body?: unknown; retryDelaysMs?: number[] }
+): Promise<{ ok: boolean; data: T | null; error: string | null; status: number }> {
+  const method = init?.method || 'GET';
+  // Só leituras são repetidas: um POST (enviar) repetido poderia mandar o e-mail duas vezes.
+  const delays = method === 'GET' ? init?.retryDelaysMs ?? MAILBOX_GET_RETRY_DELAYS_MS : [];
+  for (let attempt = 0; ; attempt++) {
+    let status = 0;
+    let json: unknown = null;
+    try {
+      const res = await fetch(`/api/mailbox${path}`, {
+        method,
+        headers: init?.body !== undefined ? { 'Content-Type': 'application/json' } : undefined,
+        body: init?.body !== undefined ? JSON.stringify(init.body) : undefined,
+        cache: 'no-store',
+      });
+      status = res.status;
+      json = await res.json().catch(() => null);
+      if (res.ok) return { ok: true, data: ((json as { data?: T } | null)?.data ?? null) as T, error: null, status };
+    } catch {
+      status = 0;
+    }
+    const retriable = status === 0 || isTransientHttpStatus(status);
+    if (retriable && attempt < delays.length) {
+      await sleep(delays[attempt]);
+      continue;
+    }
+    return { ok: false, data: null, error: mailboxErrorMessage(status, json), status };
   }
 }
 

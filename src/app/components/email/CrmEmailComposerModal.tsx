@@ -1,7 +1,7 @@
 'use client';
 // Janela flutuante de e-mail no padrão HubSpot, usada nas fichas de negócio, contato e empresa.
 // Envio pela caixa Outlook do usuário (Graph). Sem backdrop: fica no canto inferior direito.
-import { useEffect, useMemo, useRef, useState, type ClipboardEvent, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ClipboardEvent, type ReactNode } from 'react';
 import {
   AlignCenter,
   AlignLeft,
@@ -53,6 +53,7 @@ import { EMAIL_OUTLOOK_FALLBACK_NOTICE } from '../../lib/client-email-send-ui';
 import { EMAIL_MERGE_FIELD_GROUPS } from '../../lib/email-merge-fields';
 import {
   BTN_PRIMARY,
+  MAILBOX_STATUS_UNKNOWN,
   mailboxApi,
   mailboxSendDisabledReason,
   type EmailRecordRef,
@@ -212,6 +213,8 @@ export function CrmEmailComposerModal({
   const [signature, setSignature] = useState(DEFAULT_SETA_SIGNATURE);
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  /** Falha ao ler /api/mailbox/status (servidor ocupado, rede): não é o mesmo que caixa desconectada. */
+  const [statusLoadError, setStatusLoadError] = useState<string | null>(null);
   const [fallbackNotice, setFallbackNotice] = useState<string | null>(null);
   const [minimized, setMinimized] = useState(false);
   const [expanded, setExpanded] = useState(false);
@@ -264,19 +267,24 @@ export function CrmEmailComposerModal({
     [contact, company, deal, recipients, status, accountId]
   );
 
+  const loadMailboxStatus = useCallback(async () => {
+    setLoading(true);
+    setStatusLoadError(null);
+    const r = await mailboxApi<MailboxStatusView>('/status');
+    if (r.ok && r.data) {
+      setStatus(r.data);
+      setSignature((cur) => (cur && cur !== DEFAULT_SETA_SIGNATURE ? cur : (r.data!.signature && r.data!.signature.trim()) || DEFAULT_SETA_SIGNATURE));
+      const active = r.data.accounts.filter((a) => a.status === 'ATIVADO');
+      if (active[0]) setAccountId((cur) => cur || active[0].id);
+    } else {
+      setStatus(null);
+      setStatusLoadError(r.error);
+    }
+    setLoading(false);
+  }, []);
+
   useEffect(() => {
-    (async () => {
-      const r = await mailboxApi<MailboxStatusView>('/status');
-      if (r.ok && r.data) {
-        setStatus(r.data);
-        setSignature((r.data.signature && r.data.signature.trim()) || DEFAULT_SETA_SIGNATURE);
-        const active = r.data.accounts.filter((a) => a.status === 'ATIVADO');
-        if (active[0]) setAccountId(active[0].id);
-      } else {
-        setError(r.error);
-      }
-      setLoading(false);
-    })();
+    void loadMailboxStatus();
     (async () => {
       try {
         const res = await fetch('/api/email-templates', { cache: 'no-store' });
@@ -319,7 +327,7 @@ export function CrmEmailComposerModal({
         /* orçamentos opcionais */
       }
     })();
-  }, [record.dealId, record.companyId]);
+  }, [record.dealId, record.companyId, loadMailboxStatus]);
 
   useEffect(() => {
     const q = toQuery.trim();
@@ -366,6 +374,8 @@ export function CrmEmailComposerModal({
   const permissionBlocked = !canSendEmail;
   const sendDisabledReason = permissionBlocked
     ? NO_SEND_PERMISSION_REASON
+    : statusLoadError && !loading
+    ? 'Sem confirmação da caixa do Outlook. Clique em Tentar de novo.'
     : mailboxSendDisabledReason({
         loading,
         enabled: status?.enabled,
@@ -377,7 +387,8 @@ export function CrmEmailComposerModal({
       });
   const canSend = !sendDisabledReason;
   const associatedCount = countTimelineAssociations(associations);
-  const blockedMailbox = !loading && (!status?.enabled || activeAccounts.length === 0);
+  // Só bloqueia como "conecte sua caixa" quando o servidor respondeu; falha de leitura tem aviso próprio.
+  const blockedMailbox = !loading && !statusLoadError && (!status?.enabled || activeAccounts.length === 0);
   const sequencesLocked = !associations.contactId;
   const quotesLocked = proposals.length === 0;
 
@@ -824,6 +835,18 @@ export function CrmEmailComposerModal({
         {loading ? (
           <div className="flex items-center gap-2 py-3 text-xs font-semibold text-slate-500">
             <Loader2 className="w-4 h-4 animate-spin" /> Carregando...
+          </div>
+        ) : statusLoadError ? (
+          <div
+            role="alert"
+            data-testid="crm-mail-status-error"
+            className="text-xs font-semibold text-slate-700 bg-amber-50 border border-amber-300 rounded-lg p-3 my-2 space-y-2"
+          >
+            <p>{MAILBOX_STATUS_UNKNOWN}</p>
+            <p className="text-slate-600">{statusLoadError}</p>
+            <button type="button" onClick={() => void loadMailboxStatus()} className={BTN_PRIMARY} data-testid="crm-mail-status-retry">
+              Tentar de novo
+            </button>
           </div>
         ) : blockedMailbox ? (
           <p className="text-xs font-semibold text-slate-600 bg-slate-50 border border-slate-200 rounded-lg p-3 my-2">

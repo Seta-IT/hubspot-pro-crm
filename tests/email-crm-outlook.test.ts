@@ -22,7 +22,7 @@ import { importHubSpotEmailHistory, mapHubSpotEmail, type HubSpotEmailPage } fro
 import { buildGraphRequestHeaders, GraphError, isMailboxFeatureEnabled, parseGraphErrorCode } from '../src/modules/email/ms-graph';
 import { MAILBOX_MESSAGES, userFacingMailboxSendFailure } from '../src/api/mailbox-routes';
 import { handleEmailTrackRequest } from '../src/app/lib/email-track-route';
-import { mailboxSendDisabledReason } from '../src/app/components/email/mailbox-client';
+import { BUSY_ERROR, GENERIC_ERROR, mailboxApi, mailboxErrorMessage, mailboxSendDisabledReason } from '../src/app/components/email/mailbox-client';
 const oPath = (id: string) => `/api/email-track/o/${id}/${trackingSignature(id)}`;
 const cPath = (id: string, n: number) => `/api/email-track/c/${id}/${n}/${trackingSignature(id, n)}`;
 
@@ -641,5 +641,74 @@ describe('t127u: envio Outlook nas fichas + feedback do Enviar', () => {
     assert.match(deal, /defaultTo=\{contactEmailForRead\(\(emailTarget \|\| deal\.contact\)\?\.email\)\}/);
     assert.match(deal, /associatedContacts=\{associatedContacts\}/);
     assert.match(deal, /canSendEmail=\{canSendEmail\}/);
+  });
+});
+
+describe('caixa do Outlook: servidor ocupado não vira "conecte sua caixa" (18/12)', () => {
+  const realFetch = globalThis.fetch;
+  const readSrc = (p: string) => readFileSync(join(process.cwd(), p), 'utf8');
+  const withFetch = async (responses: Array<() => Response>, run: () => Promise<void>) => {
+    let i = 0;
+    const calls: string[] = [];
+    globalThis.fetch = (async (url: string, init?: RequestInit) => {
+      calls.push(`${init?.method || 'GET'} ${url}`);
+      const next = responses[Math.min(i, responses.length - 1)];
+      i++;
+      return next();
+    }) as typeof fetch;
+    try {
+      await run();
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+    return calls;
+  };
+  const html = (status: number) => () => new Response('<html>Rate exceeded.</html>', { status, headers: { 'content-type': 'text/html' } });
+  const json = (status: number, body: unknown) => () => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
+
+  it('mensagem por status quando a resposta não é JSON do STI-hub', () => {
+    assert.equal(mailboxErrorMessage(429, null), BUSY_ERROR);
+    assert.equal(mailboxErrorMessage(503, null), BUSY_ERROR);
+    assert.equal(mailboxErrorMessage(0, null), BUSY_ERROR);
+    assert.equal(mailboxErrorMessage(500, null), GENERIC_ERROR);
+    assert.equal(mailboxErrorMessage(503, { error: 'Recurso desligado.' }), 'Recurso desligado.');
+  });
+
+  it('GET repete após 429/503 e devolve o status quando o servidor volta', async () => {
+    let r: Awaited<ReturnType<typeof mailboxApi>> | null = null;
+    const calls = await withFetch([html(429), html(503), json(200, { data: { enabled: true, accounts: [] } })], async () => {
+      r = await mailboxApi('/status', { retryDelaysMs: [0, 0] });
+    });
+    assert.equal(calls.length, 3);
+    assert.equal(r!.ok, true);
+    assert.deepEqual(r!.data, { enabled: true, accounts: [] });
+  });
+
+  it('GET esgota as tentativas e devolve aviso de servidor ocupado', async () => {
+    let r: Awaited<ReturnType<typeof mailboxApi>> | null = null;
+    const calls = await withFetch([html(503)], async () => {
+      r = await mailboxApi('/status', { retryDelaysMs: [0, 0] });
+    });
+    assert.equal(calls.length, 3);
+    assert.equal(r!.ok, false);
+    assert.equal(r!.status, 503);
+    assert.equal(r!.error, BUSY_ERROR);
+  });
+
+  it('POST /send nunca é repetido (evita e-mail em dobro)', async () => {
+    let r: Awaited<ReturnType<typeof mailboxApi>> | null = null;
+    const calls = await withFetch([html(503), json(200, { data: {} })], async () => {
+      r = await mailboxApi('/send', { method: 'POST', body: {}, retryDelaysMs: [0, 0] });
+    });
+    assert.deepEqual(calls, ['POST /api/mailbox/send']);
+    assert.equal(r!.ok, false);
+  });
+
+  it('compositor separa falha de leitura do status de caixa desconectada e oferece Tentar de novo', () => {
+    const s = readSrc('src/app/components/email/CrmEmailComposerModal.tsx');
+    assert.match(s, /const blockedMailbox = !loading && !statusLoadError &&/);
+    assert.match(s, /data-testid="crm-mail-status-retry"/);
+    assert.match(s, /onClick=\{\(\) => void loadMailboxStatus\(\)\}/);
+    assert.match(s, /MAILBOX_STATUS_UNKNOWN/);
   });
 });
