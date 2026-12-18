@@ -2660,6 +2660,7 @@ export default function HubSpotProCrmApp() {
               tickets={tickets}
               initialSelectedTicketId={initialTicketIdForDrawer}
               onClearInitialTicket={() => setInitialTicketIdForDrawer(null)}
+              onOpenSettings={() => openSettingsHub(canOpenAdminCentralUi ? 'account-users' : 'pref-geral')}
               initialMacroTab={serviceDeskInitialTab}
               navigationTrigger={serviceDeskNavTrigger}
               onMacroTabChange={setServiceDeskCurrentTab}
