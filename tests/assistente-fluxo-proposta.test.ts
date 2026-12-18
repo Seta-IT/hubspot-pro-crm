@@ -265,8 +265,13 @@ describe('t171u — modelos do cadastro e acessórios compatíveis', () => {
     ] });
     assert.equal(r4.tipo, 'escolha_cliente' === r4.tipo ? 'escolha_cliente' : 'texto');
     assert.match(r4.texto, /Para qual cliente/);
-    const r5a = await c.diz('Foxconn');
+    const r5v = await c.diz('Foxconn');
+    assert.equal(r5v.tipo, 'texto');
+    // 17/12/2026: acessórios sem preço no cadastro => pergunta os valores antes do frete.
+    assert.match(r5v.texto, /Faltam os valores de 2 itens \(preço unitário\):\n1\. 2 x PWR-C1-1100WAC: sem preço no cadastro nem na LPU\n2\. 1 x C3850-NM-4-1G/);
+    const r5a = await c.diz('a definir');
     assert.equal(r5a.tipo, 'texto');
+    assert.match(r5a.texto, /valores a definir/);
     assert.match(r5a.texto, /Antes de montar o rascunho, confirme/);
     const r5 = await c.diz('1 frete 250\n2 imediato');
     assert.equal(r5.tipo, 'proposta', JSON.stringify(r5));

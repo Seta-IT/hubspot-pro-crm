@@ -16,6 +16,8 @@ import type { AssistenteUser } from '../../../../modules/assistente/tools';
 import { resolveIntegrationDeps } from '../../../../modules/integration/runtime';
 import { randomBytes } from 'node:crypto';
 import { getAssistenteStore } from '../../../../modules/assistente/conversas-store';
+import { lpuDoBanco } from '../../../../modules/assistente/precos';
+import { getPostgresPool } from '../../../../db/postgres';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -150,6 +152,8 @@ export async function POST(req: NextRequest, { params }: { params: { acao: strin
       criarMemoria: (m) => getAssistenteStore().criarMemoria(user.uid, m),
       listarRegras: () => getAssistenteStore().listarRegras(),
     },
+    // Preço de referência da LPU (só leitura; sem a tabela, a IA só não sugere valores).
+    precos: user.moduleAccess.erp ? lpuDoBanco(getPostgresPool() as any) : undefined,
   };
 
   const out = acao === 'chat' ? await handleChat(body, deps) : await handleExecute(body, deps);

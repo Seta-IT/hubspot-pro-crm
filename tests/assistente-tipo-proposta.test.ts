@@ -177,7 +177,7 @@ describe('assistente — ferramenta de criação exige o tipo', () => {
     const def = toolDefinitionsFor(ALL).find((t) => t.function.name === 'criar_rascunho_proposta')!;
     const p = def.function.parameters as any;
     assert.ok(p.required.includes('tipo_proposta'));
-    assert.deepEqual(p.properties.tipo_proposta.enum, ['produtos', 'servico_pontual', 'servico_mensal', 'locacao']);
+    assert.deepEqual(p.properties.tipo_proposta.enum, ['produtos', 'servico_pontual', 'servico_mensal', 'locacao', 'spare_parts']);
     assert.deepEqual(p.properties.forma_pagamento.enum, ['boleto', 'pix', 'ted']);
     assert.equal(p.properties.itens.items.properties.tipo, undefined);
     const tool = getTool('criar_rascunho_proposta')!;

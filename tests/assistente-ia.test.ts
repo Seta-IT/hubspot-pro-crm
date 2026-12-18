@@ -268,7 +268,9 @@ describe('assistente — fluxo de confirmação', () => {
     const d = deps({ llm: fakeLlm({ toolCalls: [{ name: 'criar_rascunho_proposta', args: { cliente: 'Alfa', tipo_proposta: 'produtos' } }] }) });
     const r = await handleChat({ mensagens: [{ papel: 'usuario', texto: 'gere uma proposta de produtos para a Alfa no valor de 500' }] }, d);
     assert.equal(r.body.tipo, 'texto');
-    assert.match(String(r.body.texto), /Ainda falta: os itens com quantidade/);
+    // 17/12/2026: produtos com cliente e sem item livre seguem o fluxo guiado (pergunta o produto).
+    assert.match(String(r.body.texto), /Anotei: valor R\$\s?500,00\.\n(?:Não encontrei a empresa "Alfa"|Proposta de Produtos)/);
+    assert.ok(r.body.fluxo, 'segue no rascunho guiado');
     // Sem valores (25/11/2026): o fluxo guiado conduz (cadastro de produtos), sem cartão incompleto.
     const g = await handleChat({ mensagens: [{ papel: 'usuario', texto: 'gere uma proposta de produtos para a Alfa com 2 switches' }] }, deps({ llm: llm0 }));
     assert.equal(g.body.tipo, 'texto');
@@ -542,8 +544,8 @@ describe('assistente — fluxo da proposta (A3C cloud, 36 meses)', () => {
   ];
   const PEDIDO = 'gere uma proposta locaçao de 36 meses para A3C cloud de 3 servidores dell r640 com 256Gb de ram e 3 SSDs de 2tb cada';
   const ITENS = [{ descricao: 'Servidor Dell R640, 256 GB RAM, 3 SSD 2 TB', quantidade: 3, tipo: 'locacao' }];
-  // Frete e prazo de entrega já respondidos ("ok" = padrão); a pergunta em si tem teste próprio.
-  const ENTREGA = { frete_a_definir: true, prazo_entrega_padrao: true };
+  // Frete, prazo de entrega e valores já respondidos ("ok" = padrão, "a definir"); as perguntas têm teste próprio.
+  const ENTREGA = { frete_a_definir: true, prazo_entrega_padrao: true, valores_a_definir: true };
   // Busca do servidor e literal (como a rota real): "A3C cloud" nao acha nada; sem search devolve tudo.
   const companiesRoute = (r: ApiCallRequest) => {
     const q = new URL(`http://x${r.path}`).searchParams.get('search');
