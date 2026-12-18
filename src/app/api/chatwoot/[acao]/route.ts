@@ -3,6 +3,8 @@
 //   POST /api/chatwoot/vincular       { contactId, companyId }
 //   POST /api/chatwoot/criar-empresa  { contactId, nome, dominio?, confirmado: true }
 //   POST /api/chatwoot/enviar         { conversationId, proposalId }
+//   GET  /api/chatwoot/chamado?conversa=<id>     (Desk Service, 17/12)
+//   POST /api/chatwoot/abrir-chamado  { conversationId, pipeline: TEC|FIN, fila? }
 // Sessão do vendedor (cookie stihub_session + MFA); as gravações passam pelo roteador da tela.
 import { NextRequest, NextResponse } from 'next/server';
 import { forwardToCrmRouter } from '../../_bridge';
@@ -14,6 +16,12 @@ import { readChatwootConfig, CHATWOOT_LIMITS } from '../../../../modules/chatwoo
 import { createChatwootClient, type ChatwootClient } from '../../../../modules/chatwoot/client';
 import { createChatwootApiCaller } from '../../../../modules/chatwoot/api-caller';
 import { contexto, criarEmpresa, enviarProposta, origemPermitida, vincularEmpresa, type ChatwootDeps } from '../../../../modules/chatwoot/service';
+import { abrirChamado, chamadoDaConversa } from '../../../../modules/chatwoot/desk-panel';
+import { parseDeskRoutes } from '../../../../modules/chatwoot/desk-config';
+import { createPostgresChatwootDeskStore } from '../../../../modules/chatwoot/desk-store';
+import { resolveChatwootContactLink } from '../../../../modules/chatwoot/desk-sync';
+import { getPostgresPool, loadStateFromPostgres } from '../../../../db/postgres';
+import { ensureSetaDeskSchema, isSetaDeskPostgresEnabled } from '../../../../db/setadesk-store';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -35,7 +43,14 @@ async function isAgent(cw: ChatwootClient, email: string): Promise<boolean> {
 
 async function handle(req: NextRequest, acao: string): Promise<NextResponse> {
   const method = req.method.toUpperCase();
-  const rotas: Record<string, string> = { contexto: 'GET', vincular: 'POST', 'criar-empresa': 'POST', enviar: 'POST' };
+  const rotas: Record<string, string> = {
+    contexto: 'GET',
+    vincular: 'POST',
+    'criar-empresa': 'POST',
+    enviar: 'POST',
+    chamado: 'GET',
+    'abrir-chamado': 'POST',
+  };
   if (rotas[acao] !== method) return json(404, { error: 'Não encontrado.' });
 
   const sessionToken = req.cookies.get('stihub_session')?.value || '';
@@ -93,6 +108,32 @@ async function handle(req: NextRequest, acao: string): Promise<NextResponse> {
     }
     return { status: res.status, body: out };
   });
+
+  if (acao === 'chamado' || acao === 'abrir-chamado') {
+    const pool = getPostgresPool();
+    const comBanco = Boolean(pool && isSetaDeskPostgresEnabled());
+    try {
+      if (comBanco) await ensureSetaDeskSchema(pool!);
+      const deskDeps = {
+        cw,
+        store: comBanco ? createPostgresChatwootDeskStore(pool!) : null,
+        rules: parseDeskRoutes(process.env.CHATWOOT_DESK_ROUTES).rules,
+        user: { email: String(claims.email || ''), name: String(claims.name || ''), chamados: (claims.moduleAccess?.chamados ?? enabled.includes('CHAMADOS')) === true },
+        isAgent: (email: string) => isAgent(cw, email).catch(() => false),
+        resolveContact: async (contato: Parameters<typeof resolveChatwootContactLink>[0]) => {
+          const st = await loadStateFromPostgres();
+          if (!st) return { contactId: null, companyId: null };
+          const empresas = new Set((st.companies || []).map((c) => String(c.id)));
+          return resolveChatwootContactLink(contato, (st.contacts || []) as any[], (id) => empresas.has(id));
+        },
+      };
+      const out = acao === 'chamado' ? await chamadoDaConversa(new URL(req.url).searchParams.get('conversa'), deskDeps) : await abrirChamado(body, deskDeps);
+      return json(out.status, out.body);
+    } catch (e) {
+      console.error('[chatwoot] erro no bloco do chamado', e instanceof Error ? e.name : 'erro');
+      return json(500, { error: 'Erro interno.', code: 'ERRO_INTERNO' });
+    }
+  }
 
   const deps: ChatwootDeps = {
     cw,

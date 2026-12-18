@@ -33,6 +33,10 @@ export interface CwMessage {
   privada: boolean;
   content: string;
   createdAt: number;
+  /** Quem escreveu (Desk Service, 17/12): contact = cliente, user = agente, agent_bot = robô. */
+  senderType?: string;
+  senderName?: string;
+  senderEmail?: string;
 }
 
 export interface CwConversation {
@@ -40,6 +44,10 @@ export interface CwConversation {
   inboxId: number | null;
   status: string;
   contact: CwContact | null;
+  /** Etiquetas da conversa (Desk Service: escolhem o pipeline e a fila). */
+  labels?: string[];
+  /** Tipo do canal da caixa (ex.: Channel::Whatsapp, Channel::Api, Channel::Email). */
+  channel?: string;
 }
 
 export interface ChatwootClient {
@@ -48,6 +56,8 @@ export interface ChatwootClient {
   getContact(id: number): Promise<CwContact>;
   listAgentEmails(): Promise<string[]>;
   sendMessage(conversationId: number, content: string): Promise<{ id: number }>;
+  /** Desk Service (17/12): muda o status da conversa (resolver quando o chamado é resolvido). */
+  toggleStatus?(conversationId: number, status: 'open' | 'resolved' | 'pending'): Promise<void>;
 }
 
 const str = (v: unknown, max = 500) => (typeof v === 'string' ? v.trim().slice(0, max) : '');
@@ -70,7 +80,18 @@ export function parseMessage(raw: unknown): CwMessage | null {
   const r = (raw && typeof raw === 'object' ? raw : null) as Record<string, any> | null;
   if (!r || !num(r.id)) return null;
   const tipo = typeof r.message_type === 'string' ? ({ incoming: 0, outgoing: 1, activity: 2, template: 3 } as Record<string, number>)[r.message_type] ?? 2 : num(r.message_type);
-  return { id: num(r.id), messageType: tipo, privada: r.private === true, content: str(r.content, 4000), createdAt: num(r.created_at) };
+  const sender = (r.sender && typeof r.sender === 'object' ? r.sender : null) as Record<string, unknown> | null;
+  const senderType = str(r.sender_type, 40) || str(sender?.type, 40);
+  return {
+    id: num(r.id),
+    messageType: tipo,
+    privada: r.private === true,
+    content: str(r.content, 4000),
+    createdAt: num(r.created_at),
+    senderType: senderType.toLowerCase(),
+    senderName: str(sender?.name, 200) || str(sender?.available_name, 200),
+    senderEmail: str(sender?.email, 200).toLowerCase(),
+  };
 }
 
 export function createChatwootClient(cfg: ChatwootConfig, fetchImpl: FetchLike = fetch as unknown as FetchLike): ChatwootClient {
@@ -107,6 +128,8 @@ export function createChatwootClient(cfg: ChatwootConfig, fetchImpl: FetchLike =
         inboxId: b?.inbox_id ? num(b.inbox_id) : null,
         status: str(b?.status, 30),
         contact: parseContact(sender),
+        labels: Array.isArray(b?.labels) ? b.labels.map((l: unknown) => str(l, 80).toLowerCase()).filter(Boolean) : [],
+        channel: str(b?.meta?.channel, 60),
       };
     },
     async listMessages(id) {
@@ -128,6 +151,9 @@ export function createChatwootClient(cfg: ChatwootConfig, fetchImpl: FetchLike =
     async sendMessage(conversationId, content) {
       const b = await call('POST', `/conversations/${conversationId}/messages`, { content, message_type: 'outgoing', private: false });
       return { id: num(b?.id) };
+    },
+    async toggleStatus(conversationId, status) {
+      await call('POST', `/conversations/${conversationId}/toggle_status`, { status });
     },
   };
 }

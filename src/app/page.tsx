@@ -1571,7 +1571,19 @@ export default function HubSpotProCrmApp() {
     if (!flowNav && appLoc) {
       applyAppLocation(appLoc);
     }
-    const locationAlreadyApplied = Boolean(flowNav || appLoc);
+    // Chatwoot + Desk Service (17/12): ?chamado=<id> abre o chamado (link do painel do Chatwoot).
+    const chamadoId =
+      typeof window !== 'undefined' && !flowNav && !appLoc && !crmDealId
+        ? (() => {
+            const v = new URLSearchParams(window.location.search).get('chamado') || '';
+            return /^[A-Za-z0-9_.:-]{1,120}$/.test(v) ? v : null;
+          })()
+        : null;
+    if (chamadoId) {
+      setInitialTicketIdForDrawer(chamadoId);
+      setActiveModule('SERVICE_DESK');
+    }
+    const locationAlreadyApplied = Boolean(flowNav || appLoc || chamadoId);
     const apply = (saved: HomeScreenId | null) => {
       setHomeScreenPreference(saved);
       const resolution = resolveInitialHomeScreen({ saved, access, deepLink });
