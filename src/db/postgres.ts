@@ -6,7 +6,7 @@ import { createHash } from 'node:crypto';
 import { Pool, PoolClient } from 'pg';
 import { CrmDatabaseState, ErpCommercialProposal } from './types';
 import { createInitialSeedState } from './seed';
-import { assertStateWriteAllowed, CrmStateMissingError, type KvRecordPrecondition } from './state-request-context';
+import { assertStateWriteAllowed, CrmStateMissingError, currentStateRequestContext, type KvRecordPrecondition } from './state-request-context';
 import { erpRecordVersion } from '../modules/erp/service-order-version';
 import { applyProposalDiff, KV_PROPOSALS_GUARD_TRIGGER_DDL, PROPOSALS_TABLE_DDL, insertGcProposalsIfAbsent, isEmptyDiff, PROPOSALS_STORAGE_MARKER, type ProposalDiff } from './proposal-store';
 import {
@@ -965,6 +965,14 @@ function storeKvStateCache(version: string, payload: CrmDatabaseState): void {
   kvStateCache = { version, payload: structuredClone({ ...payload, serviceTickets: [] }) as CrmDatabaseState };
 }
 
+/** Perf 18/12/2026: versao conferida da carga desta requisicao (cache miss). */
+function markLoadedVersion(version: string): void {
+  const sctx = currentStateRequestContext();
+  if (!sctx) return;
+  sctx.kvLoadedVersion = version;
+  sctx.perf = { ...(sctx.perf || {}), cacheHit: false };
+}
+
 async function readKvStateVersion(pool: Pool): Promise<string | null> {
   const r = await pool.query<{ u: string; x: string }>(KV_STATE_VERSION_SQL, ['crm_state_v1']);
   const row = r.rows[0];
@@ -1012,6 +1020,11 @@ export async function loadStateFromPostgres(options?: {
     if (cached) {
       if (versionBefore !== null && versionBefore === cached.version) {
         kvStateCacheStats.hits++;
+        const sctxHit = currentStateRequestContext();
+        if (sctxHit) {
+          sctxHit.kvLoadedVersion = cached.version;
+          sctxHit.perf = { ...(sctxHit.perf || {}), cacheHit: true };
+        }
         const payload = structuredClone(cached.payload);
         primeMirrorSnapshots(payload);
         return payload;
@@ -1033,6 +1046,7 @@ export async function loadStateFromPostgres(options?: {
         // So guarda se a versao nao mudou entre a conferencia e a releitura.
         if (versionBefore !== null && versionAfter !== null && versionAfter === versionBefore) {
           storeKvStateCache(versionAfter, payload);
+          markLoadedVersion(versionAfter);
         } else {
           kvStateCache = null;
         }
@@ -1041,7 +1055,10 @@ export async function loadStateFromPostgres(options?: {
         // houve gravacao no meio e o documento lido pode ser de outra versao => nao guarda.
         try {
           const v = await readKvStateVersion(pool);
-          if (v !== null && v === versionBefore) storeKvStateCache(v, payload);
+          if (v !== null && v === versionBefore) {
+            storeKvStateCache(v, payload);
+            markLoadedVersion(v);
+          }
           else kvStateCache = null;
         } catch {
           kvStateCache = null;

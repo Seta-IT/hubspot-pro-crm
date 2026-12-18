@@ -24,6 +24,13 @@ export interface StateRequestContext {
    * (SELECT ... FOR UPDATE). Versao diferente no banco => KvRecordVersionConflictError (409), nada gravado.
    */
   recordPreconditions?: KvRecordPrecondition[];
+  /**
+   * Perf 18/12/2026: versao (updated_at|xmin) do crm_state_v1 que esta requisicao carregou, quando
+   * conhecida (cache ou leitura conferida). Serve de chave para memorizar calculos da abertura.
+   */
+  kvLoadedVersion?: string;
+  /** Perf 18/12/2026: tempos desta requisicao (amostras de requisicoes lentas). */
+  perf?: { loadMs?: number; cacheHit?: boolean; persistMs?: number };
 }
 
 export interface KvRecordPrecondition {

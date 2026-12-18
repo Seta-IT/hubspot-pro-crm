@@ -88,7 +88,8 @@ import {
   syncStateToPostgres,
 } from '../db/postgres';
 import { erpRecordVersion, type VersionedErpCollection } from '../modules/erp/service-order-version';
-import { currentStateRequestContext, runWithStateRequestContext } from '../db/state-request-context';
+import { currentStateRequestContext, runWithStateRequestContext, type StateRequestContext } from '../db/state-request-context';
+import { normalizePerfRoute, recordPerfSample, shouldRecordPerfSample } from '../db/perf-samples';
 import type { CrmDatabaseState } from '../db/types';
 import type { Deal } from '../db/types';
 import type { Company } from '../db/types';
@@ -298,7 +299,7 @@ import type { NormalizedEspEvent } from '../modules/marketing/resend-webhook';
 import type { DistributedLockStore } from '../db/distributed-lock';
 import { TEMPLATE_BLOCK_LABELS } from '../modules/marketing/template-blocks';
 import type { SequenceExitRuleTrigger } from '../db/types';
-import { AiInsightsService } from '../modules/ai-insights/ai-insights-service';
+import { AiInsightsService, type AiInsightsReport } from '../modules/ai-insights/ai-insights-service';
 import { buildCrmDashboard, buildForecast, brMonthKey, dealForecastCategory, shiftBrMonth } from '../modules/dashboard/crm-dashboard';
 import { resolveActor as resolveAnalyticsActor } from './analytics-routes';
 import { normalizeEnumCustomProperties, optionLabel, validatePropertyInput, type CrmPropertyObjectType } from '../modules/properties/property-definitions';
@@ -1189,6 +1190,18 @@ const JOURNAL_ACK_PATHS = new Set(["/api/bootstrap", "/api/state", "/api/state/r
  * (impressao digital do documento igual a da carga desta requisicao => nao regrava ~4,5 MB).
  * O journal (tombstones, RBAC) continua sendo aplicado; se mudou algo, grava como antes.
  */
+/** Perf 18/12/2026: janela em que a abertura reaproveita duplicados/Data Health/IA do mesmo estado. */
+export const BOOTSTRAP_DERIVED_MEMO_WINDOW_MS = 120_000;
+
+/** Perf 18/12/2026: soma o tempo de gravacao do crm_state_v1 na amostra desta requisicao. */
+function addPersistMs(ms: number): void {
+  const sp = currentStateRequestContext();
+  if (sp) sp.perf = { ...(sp.perf || {}), persistMs: (sp.perf?.persistMs || 0) + ms };
+}
+
+/** Perf 18/12/2026: requisicoes em andamento nesta instancia (contexto das amostras lentas). */
+let dispatchInflight = 0;
+
 const UNCHANGED_STATE_SKIP_PATHS = new Set([
   "/api/bootstrap",
   "/api/state",
@@ -1907,7 +1920,13 @@ export class CrmApiRouter {
     customAiQuestion?: string,
     gcPrivileged = false,
     rbacView: ReturnType<CrmApiRouter['bootstrapRbacView']> = { full: false, userId: '', email: '' },
-    ticketAccess: BootstrapTicketAccess = { hasChamadosAccess: false, postgresEnabled: false, setaDeskLoaded: false }
+    ticketAccess: BootstrapTicketAccess = { hasChamadosAccess: false, postgresEnabled: false, setaDeskLoaded: false },
+    /**
+     * Perf 18/12/2026: chave (versao do crm_state_v1 + janela de 2 min) para reaproveitar duplicados,
+     * Data Health e relatorio de IA entre aberturas do MESMO estado (so quando a abertura nao mudou
+     * nada). Sem chave, calcula tudo como antes.
+     */
+    derivedMemoKey?: string
   ) {
     const rawContacts = this.repo.listContacts();
     const rawCompanies = this.repo.listCompanies();
@@ -2007,18 +2026,33 @@ export class CrmApiRouter {
       }),
     }));
 
-    const timeline = this.repo.listTimelineEvents();
-    // Item 1 da auditoria (15/12): a abertura do CRM não espera a detecção de duplicados. Com o
-    // índice em dia (atualização incremental, milissegundos) usa os pares; se ainda está na carga
-    // inicial em segundo plano, segue sem eles e avisa (duplicatesPending) — a tela Data Health
-    // busca os pares em /api/data-health/duplicates, que espera o índice.
-    const indexFresh = this.duplicatesIndex.trySyncFresh(rawContacts, rawCompanies);
-    if (!indexFresh) this.duplicatesIndex.warmUp(rawContacts, rawCompanies);
-    const fromIndex = indexFresh ? this.duplicatesIndex.read(rawContacts, rawCompanies, rawDeals, timeline) : null;
-    const duplicatesPending = !indexFresh;
-    const contactDuplicates = fromIndex ? fromIndex.contactDuplicates : duplicatesPending ? [] : detectDuplicateContacts(rawContacts, rawDeals, timeline);
-    const companyDuplicates = fromIndex ? fromIndex.companyDuplicates : duplicatesPending ? [] : detectDuplicateCompanies(rawCompanies, rawContacts, rawDeals, timeline);
-    const healthSummary = this.healthService.generateHealthSummary(this.repo, { contactDuplicates, companyDuplicates });
+    const derivedMemo =
+      derivedMemoKey && this.bootstrapDerivedMemo?.key === derivedMemoKey ? this.bootstrapDerivedMemo : null;
+    let duplicatesPending: boolean;
+    let contactDuplicates: { length: number };
+    let companyDuplicates: { length: number };
+    let healthSummary: ReturnType<DataHealthService['generateHealthSummary']>;
+    if (derivedMemo) {
+      duplicatesPending = false;
+      contactDuplicates = { length: derivedMemo.contactDuplicatesTotal };
+      companyDuplicates = { length: derivedMemo.companyDuplicatesTotal };
+      healthSummary = derivedMemo.healthSummary;
+    } else {
+      const timeline = this.repo.listTimelineEvents();
+      // Item 1 da auditoria (15/12): a abertura do CRM não espera a detecção de duplicados. Com o
+      // índice em dia (atualização incremental, milissegundos) usa os pares; se ainda está na carga
+      // inicial em segundo plano, segue sem eles e avisa (duplicatesPending) — a tela Data Health
+      // busca os pares em /api/data-health/duplicates, que espera o índice.
+      const indexFresh = this.duplicatesIndex.trySyncFresh(rawContacts, rawCompanies);
+      if (!indexFresh) this.duplicatesIndex.warmUp(rawContacts, rawCompanies);
+      const fromIndex = indexFresh ? this.duplicatesIndex.read(rawContacts, rawCompanies, rawDeals, timeline) : null;
+      duplicatesPending = !indexFresh;
+      const contactDups = fromIndex ? fromIndex.contactDuplicates : duplicatesPending ? [] : detectDuplicateContacts(rawContacts, rawDeals, timeline);
+      const companyDups = fromIndex ? fromIndex.companyDuplicates : duplicatesPending ? [] : detectDuplicateCompanies(rawCompanies, rawContacts, rawDeals, timeline);
+      contactDuplicates = contactDups;
+      companyDuplicates = companyDups;
+      healthSummary = this.healthService.generateHealthSummary(this.repo, { contactDuplicates: contactDups, companyDuplicates: companyDups });
+    }
     // CCE-2: a lista completa de pares duplicados chegou a 38 MB com a base importada; o bootstrap
     // leva só os totais e a tela Data Health busca os pares em GET /api/data-health/duplicates.
     const duplicates = {
@@ -2089,7 +2123,19 @@ export class CrmApiRouter {
     const emailTemplates = this.repo.listEmailTemplates();
     const snippets = this.repo.listSnippets();
 
-    const aiReport = this.aiInsightsService.generateInsights(this.repo, customAiQuestion, healthSummary);
+    const aiReport =
+      derivedMemo && !customAiQuestion
+        ? derivedMemo.aiReport
+        : this.aiInsightsService.generateInsights(this.repo, customAiQuestion, healthSummary);
+    if (derivedMemoKey && !derivedMemo && !duplicatesPending && !customAiQuestion) {
+      this.bootstrapDerivedMemo = {
+        key: derivedMemoKey,
+        contactDuplicatesTotal: contactDuplicates.length,
+        companyDuplicatesTotal: companyDuplicates.length,
+        healthSummary,
+        aiReport,
+      };
+    }
     const erpRaw = this.repo.getErpOverview();
     // Pacote I: config GestaoClick sem campos tecnicos para quem nao e admin/ERP FULL.
     const erp = { ...erpRaw, gestaoClickConfig: toGestaoClickConfigView(erpRaw.gestaoClickConfig, gcPrivileged) };
@@ -2336,16 +2382,40 @@ export class CrmApiRouter {
 
   async dispatch(req: ApiRequest): Promise<ApiResponse> {
     // CISO 19/11 (c): contexto por requisicao; a carga do estado marca se pode gravar.
-    return runWithStateRequestContext({ stateLoadOk: true }, () =>
-      // Caixa de notificações (18/12): as rotas enfileiram; entrega só se a resposta deu certo.
-      comFilaDeNotificacoes(
-        () => this.dispatchTimed(req),
-        (res) => res.status < 400,
-        async (eventos) => {
-          await entregarNotificacoes(this.usuariosNotificaveis(), eventos);
-        }
-      )
-    );
+    const sctx: StateRequestContext = { stateLoadOk: true };
+    const startedAt = Date.now();
+    const inflight = ++dispatchInflight;
+    let status = 0;
+    try {
+      const res = await runWithStateRequestContext(sctx, () =>
+        // Caixa de notificações (18/12): as rotas enfileiram; entrega só se a resposta deu certo.
+        comFilaDeNotificacoes(
+          () => this.dispatchTimed(req),
+          (r) => r.status < 400,
+          async (eventos) => {
+            await entregarNotificacoes(this.usuariosNotificaveis(), eventos);
+          }
+        )
+      );
+      status = res.status;
+      return res;
+    } finally {
+      dispatchInflight--;
+      // Perf 18/12/2026: amostra das requisicoes lentas (rota, carga do estado, gravacao) no Postgres.
+      const totalMs = Date.now() - startedAt;
+      if (shouldRecordPerfSample(totalMs)) {
+        recordPerfSample(getPostgresPool(), {
+          method: String(req.method || '').toUpperCase(),
+          route: normalizePerfRoute(req.path),
+          status,
+          totalMs,
+          loadMs: sctx.perf?.loadMs,
+          cacheHit: sctx.perf?.cacheHit,
+          persistMs: sctx.perf?.persistMs,
+          inflight,
+        });
+      }
+    }
   }
 
   /** Usuários do STI-hub para resolver destinatários (id, e-mail ou nome). */
@@ -2556,7 +2626,12 @@ export class CrmApiRouter {
       let stateLoadOk = false;
       if (!skipStateLoad) {
       try {
+        const loadStartedAt = Date.now();
         const pgState = await this.loadStateFromStore();
+        {
+          const sctxPerf = currentStateRequestContext();
+          if (sctxPerf) sctxPerf.perf = { ...(sctxPerf.perf || {}), loadMs: Date.now() - loadStartedAt };
+        }
         if (pgState) {
           const osMode = getErpStorageMode(pgState, SERVICE_ORDERS_RESOURCE);
           if (osMode === 'table' && pgState.erp) {
@@ -3053,7 +3128,12 @@ export class CrmApiRouter {
   }
 
   private async writeStateToStore(state: CrmDatabaseState, options?: Parameters<typeof syncStateToPostgres>[1]): Promise<void> {
-    await syncStateToPostgres(state, options);
+    const writeStartedAt = Date.now();
+    try {
+      await syncStateToPostgres(state, options);
+    } finally {
+      addPersistMs(Date.now() - writeStartedAt);
+    }
     // Perf 25/11: depois de qualquer gravacao, a impressao digital da carga nao vale mais (nunca
     // pula uma gravacao seguinte comparando com um estado que ja nao e o do banco).
     const sctx = currentStateRequestContext();
@@ -7685,6 +7765,14 @@ export class CrmApiRouter {
    * mudaram; a carga inicial roda em fatias, sem travar o servidor (src/modules/data-health/duplicates-index.ts).
    */
   readonly duplicatesIndex = new DuplicatesIndex();
+  /** Perf 18/12/2026: calculos derivados da ultima abertura (ver buildBootstrapPayload). */
+  private bootstrapDerivedMemo: {
+    key: string;
+    contactDuplicatesTotal: number;
+    companyDuplicatesTotal: number;
+    healthSummary: ReturnType<DataHealthService['generateHealthSummary']>;
+    aiReport: AiInsightsReport;
+  } | null = null;
 
   /** Pares do estado inteiro (resumo do Data Health, IA, bootstrap), esperando o índice ficar em dia. */
   private async fullStateDuplicates(): Promise<DuplicateLists> {
@@ -9664,10 +9752,17 @@ export class CrmApiRouter {
           method === "POST" && typeof body.question === "string"
             ? body.question
             : query.question;
+        // Perf 18/12/2026: mesma versao do estado e nada aplicado pelo journal => reaproveita os
+        // calculos derivados (duplicados, Data Health, IA) da abertura anterior desta instancia.
+        const loadedVersion = currentStateRequestContext()?.kvLoadedVersion;
+        const derivedMemoKey =
+          loadedVersion && !question && reconciliation.appliedCount === 0
+            ? `${loadedVersion}|${Math.floor(Date.now() / BOOTSTRAP_DERIVED_MEMO_WINDOW_MS)}`
+            : undefined;
         return {
           status: 200,
           body: {
-            data: this.scopeBootstrapProposals(this.buildBootstrapPayload(question, this.gestaoClickPrivilege(query, ctx).allowed, this.bootstrapRbacView(query, ctx), { hasChamadosAccess: this.hasChamadosTicketAccess(query, ctx), postgresEnabled: isSetaDeskPostgresEnabled(), setaDeskLoaded: Boolean(ctx.setaDeskLoaded) }), query, ctx),
+            data: this.scopeBootstrapProposals(this.buildBootstrapPayload(question, this.gestaoClickPrivilege(query, ctx).allowed, this.bootstrapRbacView(query, ctx), { hasChamadosAccess: this.hasChamadosTicketAccess(query, ctx), postgresEnabled: isSetaDeskPostgresEnabled(), setaDeskLoaded: Boolean(ctx.setaDeskLoaded) }, derivedMemoKey), query, ctx),
             reconciliation,
           },
         };
