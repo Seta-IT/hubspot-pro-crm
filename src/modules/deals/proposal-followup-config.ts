@@ -89,7 +89,7 @@ export const FOLLOWUP_DEFAULT_TEMPLATES: readonly FollowupTemplateDraft[] = [
     subject: 'Proposta comercial — {empresa}',
     body: `Olá, {contato}. Tudo bem?
 
-Enviei há pouco a proposta comercial da Seta Telecom referente a {negocio}. Queremos só confirmar se chegou bem e se podemos ajudar em alguma dúvida.
+Enviei no dia {data_envio} a proposta comercial da Seta Telecom referente a {solucao}. Queremos só confirmar se recebeu e se podemos ajudar em alguma dúvida.
 
 A proposta está neste link: {link_proposta}
 
@@ -101,12 +101,14 @@ Abraço,
   {
     id: 'tpl-proposta-followup-d05',
     name: 'Follow-up proposta — D5 (1ª semana)',
-    subject: 'Re: Proposta comercial — {empresa}',
+    subject: 'Conseguiu analisar a proposta de {solucao}?',
     body: `Olá, {contato}.
 
-Passando para saber se você ou o time já tiveram a chance de olhar a proposta de {negocio}.
+Passando para saber se você ou o time já tiveram a chance de analisar a proposta de {solucao}.
 
-Se quiser, posso esclarecer algum ponto ou ajustar o escopo. Link: {link_proposta}
+Caso necessite, posso esclarecer algum ponto ou ajustar o escopo.
+
+Link: {link_proposta}
 
 Abraço,
 {vendedor}`,
@@ -115,9 +117,9 @@ Abraço,
     id: 'tpl-proposta-followup-d09',
     name: 'Follow-up proposta — D9 (2ª semana)',
     subject: 'Posso ajudar com a proposta da {empresa}?',
-    body: `Olá, {contato}.
+    body: `Olá, {contato}, tudo bem?
 
-Imaginei que a rotina esteja corrida, então deixo de novo o link da proposta de {negocio}: {link_proposta}
+Imaginei que a agenda esteja corrida, então deixo de novo o link da proposta de {solucao}: {link_proposta}
 
 Se preferir, marcamos 15 minutos para revisar juntos.
 
@@ -127,10 +129,10 @@ Abraço,
   {
     id: 'tpl-proposta-followup-d12',
     name: 'Follow-up proposta — D12 (2ª semana)',
-    subject: 'Re: Proposta Seta Telecom — {empresa}',
+    subject: 'Proposta Seta Telecom — {empresa}',
     body: `Olá, {contato}.
 
-Só confirmando se a proposta de {negocio} segue em avaliação. Há algum ponto técnico ou comercial em que eu possa ajudar?
+Só confirmando se a proposta de {solucao} segue em avaliação. Há algum ponto técnico ou comercial em que eu possa ajudar?
 
 Link: {link_proposta}
 
@@ -143,7 +145,7 @@ Abraço,
     subject: 'Atualização da proposta — {empresa}',
     body: `Olá, {contato}.
 
-A proposta de {negocio} continua válida. Se o contexto mudou, podemos revisar valores, prazo ou escopo sem compromisso.
+A proposta de {solucao} continua válida. Se o contexto mudou, podemos revisar valores, prazo ou escopo sem compromisso.
 
 Link: {link_proposta}
 
@@ -153,10 +155,10 @@ Abraço,
   {
     id: 'tpl-proposta-followup-d24',
     name: 'Follow-up proposta — D24 (4ª semana)',
-    subject: 'Ainda faz sentido seguirmos com {negocio}?',
+    subject: '{contato}, como está a decisão sobre {solucao}?',
     body: `Olá, {contato}.
 
-Queria saber se {negocio} ainda está no radar da {empresa}. Se sim, sigo à disposição para os próximos passos. Se não for o momento, também agradeço o retorno.
+Queria saber se {solucao} ainda está no radar da {empresa}. Se sim, sigo à disposição para os próximos passos. Se não for o momento, também agradeço o retorno.
 
 Link: {link_proposta}
 
@@ -166,10 +168,12 @@ Abraço,
   {
     id: 'tpl-proposta-followup-d32',
     name: 'Follow-up proposta — D32 (5ª semana)',
-    subject: 'Proposta Seta Telecom — {empresa}',
+    subject: 'Proposta Seta Telecom — {solucao}',
     body: `Olá, {contato}.
 
-Deixo este recado curto: a proposta de {negocio} segue disponível em {link_proposta}. Quando fizer sentido retomar, é só responder este e-mail.
+{vantagem}
+
+A proposta de {solucao} segue disponível em {link_proposta}. Quando fizer sentido retomar, é só responder este e-mail.
 
 Abraço,
 {vendedor}`,
@@ -177,10 +181,12 @@ Abraço,
   {
     id: 'tpl-proposta-followup-d40',
     name: 'Follow-up proposta — D40 (6ª semana)',
-    subject: 'Re: {negocio}',
+    subject: '{solucao} — {empresa}',
     body: `Olá, {contato}.
 
-Passando só para não deixar a conversa sem um fechamento. Se a {empresa} quiser retomar {negocio}, estou à disposição.
+{vantagem_2}
+
+Passando só para não deixar a conversa sem um fechamento. Se a {empresa} quiser retomar a proposta, estou à disposição.
 
 Link: {link_proposta}
 
@@ -193,7 +199,9 @@ Abraço,
     subject: 'Último contato sobre a proposta — {empresa}',
     body: `Olá, {contato}.
 
-Este é o último e-mail automático sobre a proposta de {negocio}. Não quero insistir: se o tema voltar à pauta, pode me escrever quando quiser.
+Este é o último e-mail automático sobre a proposta de {solucao}. Caso o tema volte à pauta, pode me escrever quando quiser.
+
+Se vocês já fecharam com outra empresa, agradeço se puder me contar o motivo em poucas palavras. Isso nos ajuda a melhorar nosso processo comercial e a ficar mais competitivos.
 
 Link: {link_proposta}
 
@@ -201,6 +209,89 @@ Obrigado pelo tempo e um abraço,
 {vendedor}`,
   },
 ];
+
+/**
+ * E-mail de feedback (único): sai na próxima execução do cron depois que um negócio
+ * com a sequência ativa ou pausada é marcado como perdido.
+ */
+export const FOLLOWUP_LOST_FEEDBACK_TEMPLATE: FollowupTemplateDraft = {
+  id: 'tpl-proposta-feedback-perdido',
+  name: 'Follow-up proposta — feedback de negócio perdido',
+  subject: 'Um pedido rápido sobre a proposta de {solucao}',
+  body: `Olá, {contato}.
+
+Vi que a proposta de {solucao} não seguiu adiante. Obrigado pela oportunidade de apresentá-la.
+
+Se puder, me conte em poucas palavras por que não fomos a escolha: preço, prazo, escopo ou outro motivo. Esse retorno nos ajuda a melhorar nosso processo comercial e a ficar mais competitivos.
+
+Abraço,
+{vendedor}`,
+};
+
+/** Frases de vantagem por Solução do negócio ({vantagem} no D32, {vantagem_2} no D40). */
+export interface FollowupSolutionAdvantage {
+  /** Trechos (sem acento, minúsculos) que casam com o valor ou o rótulo da Solução. */
+  match: readonly string[];
+  vantagem: string;
+  vantagem2: string;
+}
+
+export const FOLLOWUP_SOLUTION_ADVANTAGES: readonly FollowupSolutionAdvantage[] = [
+  {
+    match: ['seminov'],
+    vantagem: 'Os equipamentos seminovos têm 1 ano de garantia e custam bem menos que os novos.',
+    vantagem2: 'É uma forma de ampliar ou repor a rede com economia, usando equipamento testado.',
+  },
+  {
+    match: ['locacao', 'cisco'],
+    vantagem: 'Na locação, a {empresa} tem os equipamentos sem investimento inicial, com uma mensalidade fixa que entra no orçamento operacional.',
+    vantagem2: 'Com a locação, renovar a tecnologia fica simples: ao fim do contrato, dá para trocar por equipamentos mais novos sem uma nova compra.',
+  },
+  {
+    match: ['venda de equipamentos novos', 'venda de switches', 'venda de produtos'],
+    vantagem: 'Os equipamentos novos vêm com a garantia do fabricante.',
+    vantagem2: 'Garantimos a procedência dos equipamentos e acompanhamos a entrega até a instalação.',
+  },
+  {
+    match: ['smartnet', 'juniper', 'licenca', 'garantia'],
+    vantagem: 'Com o contrato de suporte em dia, a {empresa} tem troca de peças e atualizações do fabricante quando precisar.',
+    vantagem2: 'Evita que um equipamento crítico da rede fique sem cobertura.',
+  },
+  {
+    match: ['spare'],
+    vantagem: 'Ter a peça de reposição à mão reduz o tempo de parada se um equipamento falhar.',
+    vantagem2: 'Sai mais barato manter a peça reserva do que parar a operação esperando a compra.',
+  },
+  {
+    match: ['servico', 'professional'],
+    vantagem: 'Nossa equipe técnica executa o projeto com escopo e prazo definidos na proposta.',
+    vantagem2: 'A {empresa} ganha uma equipe especializada sem precisar contratar para um projeto pontual.',
+  },
+  {
+    match: ['aws'],
+    vantagem: 'Na AWS, a {empresa} paga pelo que usa e cresce sem comprar servidores.',
+    vantagem2: 'Nossa equipe ajuda a dimensionar o ambiente para não pagar por capacidade parada.',
+  },
+];
+
+export const FOLLOWUP_DEFAULT_ADVANTAGE: Omit<FollowupSolutionAdvantage, 'match'> = {
+  vantagem: 'A proposta foi montada para o cenário da {empresa} e podemos ajustá-la se algo mudou.',
+  vantagem2: 'Mantemos as condições da proposta e podemos rever prazo ou escopo se precisar.',
+};
+
+/**
+ * Lista de negócios de teste (ids separados por vírgula ou espaço). Com ela definida, só
+ * esses negócios entram na sequência; vazia = todos os elegíveis.
+ */
+export const FOLLOWUP_ONLY_DEALS_FLAG = 'FOLLOWUP_ONLY_DEAL_IDS';
+
+export function followupOnlyDealIds(env: NodeJS.ProcessEnv = process.env): Set<string> | null {
+  const list = String(env[FOLLOWUP_ONLY_DEALS_FLAG] || '')
+    .split(/[\s,;]+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  return list.length ? new Set(list) : null;
+}
 
 export type FollowupStopReason =
   | 'EMAIL_REPLY'
@@ -219,7 +310,7 @@ export type FollowupStopReason =
 export const FOLLOWUP_STOP_LABEL: Record<FollowupStopReason, string> = {
   EMAIL_REPLY: 'O cliente respondeu ao e-mail',
   EMAIL_CLICK: 'O cliente clicou em um link do e-mail',
-  PROPOSAL_VIEW: 'O cliente visualizou a proposta pelo link',
+  PROPOSAL_VIEW: 'O cliente visualizou a proposta pelo link (não para a sequência)',
   PROPOSAL_ACCEPT: 'O cliente aceitou a proposta',
   STAGE_CHANGED: 'O negócio mudou de etapa',
   DEAL_WON: 'O negócio foi ganho',

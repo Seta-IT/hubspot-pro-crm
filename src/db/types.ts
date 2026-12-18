@@ -2736,6 +2736,9 @@ export interface ProposalFollowupEnrollment {
   stoppedAt: string | null;
   lastError: string | null;
   sentSteps: FollowupSentStep[];
+  /** E-mail de feedback quando o negócio é perdido durante a sequência: quando sai e quando saiu. */
+  feedbackDueAt?: string | null;
+  feedbackSentAt?: string | null;
   createdAt: string;
   updatedAt: string;
 }
