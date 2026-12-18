@@ -25,6 +25,7 @@ import {
   resumeFollowup,
   scheduleFollowupStep,
   stopFollowupForDeal,
+  startFollowupManually,
   stopFollowupForProposal,
   solutionAdvantages,
   type FollowupSendDeps,
@@ -580,5 +581,32 @@ describe('Sequência de follow-up da proposta enviada', () => {
     const again = await processDueFollowups(repo, deps, new Date('2026-11-10T12:00:00.000Z'));
     assert.equal(again.sent, 0);
     assert.equal(deps.sent.length, 2);
+  });
+
+  it('início manual: proposta enviada fora do STI-hub, 1º e-mail agora e {data_envio} com o dia informado', async () => {
+    setFlag(true);
+    const repo = createInMemoryRepository();
+    const contact = repo.createContact({ firstName: 'Ricardo', lastName: 'Teste', email: 'ricardo.manual@empresa-manual.com.br', companyName: 'Manual', lgpdConsent: true, subscriptionStatus: 'SUBSCRIBED' });
+    const d = repo.createDeal({ title: 'Manual', value: 1, pipelineId: 'pipe-enterprise-b2b', stageId: 'stage-discovery', contactId: contact.id, companyId: contact.companyId, ownerId: 'owner-marcello', ownerName: 'Marcelo Lopes Mira', status: 'OPEN' });
+    const now = new Date('2026-11-04T15:00:00.000Z'); // quarta, 12h em SP
+    // fora da etapa: bloqueado
+    assert.match(startFollowupManually(repo, d.id, '2026-11-03', now).error || '', /Proposta Enviada/);
+    setFlag(false);
+    repo.updateDeal(d.id, { stageId: 'stage-proposal' }); // flag desligada: não inscreve sozinho
+    setFlag(true);
+    assert.equal(getFollowupStatus(repo, d.id).canStart, true);
+    assert.match(startFollowupManually(repo, d.id, '2099-01-01', now).error || '', /futuro/);
+    const started = startFollowupManually(repo, d.id, '2026-10-28', now);
+    assert.ok(started.enrollment, started.error);
+    assert.equal(Date.parse(started.enrollment!.nextSendAt!), now.getTime());
+    assert.equal(getFollowupStatus(repo, d.id).canStart, false);
+    assert.match(startFollowupManually(repo, d.id, null, now).error || '', /em andamento/);
+    const deps = mockSend();
+    const run = await processDueFollowups(repo, deps, now);
+    assert.equal(run.sent, 1);
+    assert.match(deps.bodies[0], /Enviei no dia 28\/10\/2026/);
+    const next = repo.getLatestProposalFollowup(d.id)!;
+    // D5 da agenda manual = 3 dias depois de hoje (sábado 07/11 => segunda 09/11)
+    assert.equal(civilDateInTimezone(new Date(next.nextSendAt!)), '2026-11-09');
   });
 });
