@@ -90,6 +90,35 @@ export const BOOTSTRAP_HIDDEN_OPPORTUNITIES_MAX = 25;
  * a lista completa continua em GET /api/ai-insights.
  */
 export const BOOTSTRAP_AI_LIST_MAX = 50;
+
+/**
+ * Perf 18/12/2026 (Marcelo: "enxugue"): cada negocio do bootstrap levava o contato e a empresa
+ * completos (~6 MB com 2,3 mil negocios). A lista/kanban/ficha so usam estes campos; o cadastro
+ * completo vem da lista de empresas do bootstrap, de GET /api/contacts e do detalhe do negocio.
+ */
+export const DEAL_EMBED_CONTACT_FIELDS = [
+  'id', 'firstName', 'lastName', 'email', 'phone', 'normalizedPhone', 'jobTitle', 'companyId',
+  'ownerId', 'ownerName', 'lifecycleStage', 'leadStatus', 'isValidEmail',
+] as const;
+export const DEAL_EMBED_COMPANY_FIELDS = [
+  'id', 'name', 'cnpj', 'domain', 'city', 'state', 'industry', 'ownerId', 'ownerName', 'isTargetAccount', 'icpTier',
+] as const;
+
+function pickFields<T extends object>(rec: T | null | undefined, fields: readonly string[]): T | null {
+  if (!rec) return null;
+  const src = rec as Record<string, unknown>;
+  const out: Record<string, unknown> = {};
+  for (const f of fields) if (f in src) out[f] = src[f];
+  return out as T;
+}
+
+export function dealEmbedContact<T extends object>(c: T | null | undefined): T | null {
+  return pickFields(c, DEAL_EMBED_CONTACT_FIELDS);
+}
+
+export function dealEmbedCompany<T extends object>(c: T | null | undefined): T | null {
+  return pickFields(c, DEAL_EMBED_COMPANY_FIELDS);
+}
 export const BOOTSTRAP_HEALTH_ISSUES_MAX = 100;
 /** Teto de alertas de Data Health guardados no estado persistido (os demais sao recalculados). */
 export const PERSISTED_HEALTH_ISSUES_MAX = 150;

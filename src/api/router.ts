@@ -33,6 +33,8 @@ import {
   BOOTSTRAP_HEALTH_ISSUES_MAX,
   BOOTSTRAP_HIDDEN_OPPORTUNITIES_MAX,
   BOOTSTRAP_AI_LIST_MAX,
+  dealEmbedCompany,
+  dealEmbedContact,
   linkedCompanyIds,
   paginate,
   projectBootstrapCompanies,
@@ -1970,8 +1972,9 @@ export class CrmApiRouter {
         daysInactive,
         isRotting,
         weightedValue: Math.round(d.value * (d.probability / 100)),
-        contact: d.contactId ? contactsMap.get(d.contactId) || null : null,
-        company: d.companyId ? companiesMap.get(d.companyId) || null : null,
+        // Perf 18/12/2026: so os campos que a tela usa (ver DEAL_EMBED_*_FIELDS).
+        contact: d.contactId ? dealEmbedContact(contactsMap.get(d.contactId)) : null,
+        company: d.companyId ? dealEmbedCompany(companiesMap.get(d.companyId)) : null,
       };
     });
 

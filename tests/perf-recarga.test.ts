@@ -12,7 +12,7 @@ import { createInMemoryRepository } from '../src/db/repository';
 import { CrmApiRouter, TRUSTED_INTERNAL_CONTEXT } from '../src/api/router';
 import * as pg from '../src/db/postgres';
 import { kvPersistPayloadText, kvStateJsonSnapshot, kvStateJsonUnchanged } from '../src/db/postgres';
-import { BOOTSTRAP_AI_LIST_MAX } from '../src/modules/bootstrap/lean-payload';
+import { BOOTSTRAP_AI_LIST_MAX, DEAL_EMBED_COMPANY_FIELDS, DEAL_EMBED_CONTACT_FIELDS, dealEmbedCompany, dealEmbedContact } from '../src/modules/bootstrap/lean-payload';
 import type { CrmDatabaseState } from '../src/db/types';
 
 /** Ordem de chaves do JSONB do Postgres: mais curta primeiro, depois bytes. */
@@ -115,5 +115,35 @@ describe('Perf 18/12: bootstrap sem dados repetidos que a tela nao usa', () => {
     assert.equal(res.status, 200);
     const pipes = (res.body as { data: any[] }).data;
     assert.ok(pipes.some((p) => p.stages.some((s: any) => Array.isArray(s.deals))));
+  });
+});
+
+describe('Perf 18/12: negocios do bootstrap com contato e empresa enxutos', () => {
+  it('leva so os campos que a tela usa; o cadastro completo segue na lista de empresas', async () => {
+    const { router } = storeRouter();
+    const data = ((await boot(router)).body as { data: any }).data;
+    const withCompany = data.deals.filter((d: any) => d.company);
+    const withContact = data.deals.filter((d: any) => d.contact);
+    assert.ok(withCompany.length > 0 && withContact.length > 0, 'seed tem negocios com empresa e contato');
+    for (const d of withCompany) {
+      assert.ok(Object.keys(d.company).every((k) => (DEAL_EMBED_COMPANY_FIELDS as readonly string[]).includes(k)), Object.keys(d.company).join(','));
+      assert.equal(d.company.id, d.companyId);
+      assert.equal(typeof d.company.name, 'string');
+      assert.equal('customProperties' in d.company, false);
+      const full = data.companies.find((c: any) => c.id === d.companyId);
+      assert.ok(full, 'empresa completa continua na lista');
+    }
+    for (const d of withContact) {
+      assert.ok(Object.keys(d.contact).every((k) => (DEAL_EMBED_CONTACT_FIELDS as readonly string[]).includes(k)));
+      assert.equal(d.contact.id, d.contactId);
+      assert.equal(typeof d.contact.firstName, 'string');
+      assert.ok('email' in d.contact);
+    }
+  });
+
+  it('negocio sem contato/empresa continua com null', () => {
+    assert.equal(dealEmbedContact(null), null);
+    assert.equal(dealEmbedCompany(undefined), null);
+    assert.deepEqual(dealEmbedCompany({ id: 'c1', name: 'X', cnpj: '1', customProperties: { a: 1 } } as any), { id: 'c1', name: 'X', cnpj: '1' });
   });
 });
